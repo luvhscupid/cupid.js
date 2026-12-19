@@ -251,6 +251,23 @@ class StateAndLockTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # keep checks hold before and after
         self.assertTrue((rd / "evidence" / "base.json").exists())
 
+    def test_relock_mid_run_proves_checks_on_the_base_commit(self):
+        p = Project()
+        self.addCleanup(p.close)
+        rd, wt = p.exec_run()  # Work has committed the fix
+        (rd / "accept" / "check_add2.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(-1, 1) == 0\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([
+            {"id": "C1", "run": "python3 ../accept/check_add.py"}, {"id": "C2", "run": "python3 ../accept/check_add2.py"}]))
+        (rd / "tasks.md").write_text("## T1 fix add\nCriteria: C1, C2\n")
+        self.assertIn("already locked", p.cupid("lock", "checks").stderr)
+        r = p.cupid("lock", "checks", "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["red_first"], {"C1": 1, "C2": 1})  # proven on the base, not Work's fix
+        self.assertTrue((rd / "accept.lock.v1").exists())
+        self.assertFalse((rd / ".basewt").exists())
+        self.assertIn("a + b", (wt / "src" / "add.py").read_text())  # Work's tree untouched
+
     def test_setup_must_work_and_manual_only_is_refused(self):
         rd = self._lockable()
         self.p.cupid("state", "worktree")

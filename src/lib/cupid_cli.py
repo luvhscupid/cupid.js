@@ -602,8 +602,24 @@ def lock_checks(root: Path, rd: Path, force: bool) -> int:
     wt = rd / "wt"
     if not wt.exists():
         die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
+    tmp = None
     if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
-        die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
+        if not force:
+            die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
+        # Re-lock mid-run (after a SPEC_GAP): prove the new checks on a throwaway checkout of the base commit.
+        # It sits beside wt/ so the checks' ../accept/ paths still resolve.
+        tmp = rd / ".basewt"
+        _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
+        _git(["worktree", "add", "--detach", str(tmp), meta["base"]], cwd=root)
+        wt = tmp
+    try:
+        return _prove_and_lock(root, rd, meta, spec, wt, lockf)
+    finally:
+        if tmp is not None:
+            _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
+
+
+def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lockf: Path) -> int:
     setup = run_setup(rd, wt, spec, force=True)
     bad = [f"setup `{r['run']}` exited {r['exit']}" for r in setup if r["exit"] != 0]
     base_runs, wrong = {}, []
