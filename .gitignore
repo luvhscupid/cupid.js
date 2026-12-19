@@ -7,3 +7,8 @@
 # OS and editor clutter
 .DS_Store
 Thumbs.db
+
+# Release builds (tools/release.py) and Python caches
+dist/
+__pycache__/
+*.pyc

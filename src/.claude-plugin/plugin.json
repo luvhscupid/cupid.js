@@ -1,0 +1,10 @@
+{
+  "name": "js",
+  "displayName": "Cupid.js",
+  "version": "0.1.0",
+  "description": "Cupid.js (\"js\" means just): one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence. Modes: /js:think, /js:exec, /js:read, /js:install, /js:evo.",
+  "author": { "name": "luvhscupid" },
+  "repository": "https://github.com/luvhscupid/cupid.js",
+  "license": "UNLICENSED",
+  "keywords": ["agents", "orchestration", "verification"]
+}

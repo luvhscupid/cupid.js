@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Cupid.js self-tests. Standard library only (the server test runs only if FastAPI is installed).
+
+Usage: python3 tools/selftest.py [-v]
+
+Covers the plugin layout, every `cupid` helper, the five hooks, the local-model fallback,
+the release build, and the three CouncilFlow failure cases from spec Stage 2: a planted
+fake test, a reverted fix and empty evidence must never come out as a valid PASS.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+CUPID = SRC / "bin" / "cupid"
+sys.path.insert(0, str(SRC / "lib"))
+sys.path.insert(0, str(ROOT / "tools"))
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def frontmatter(p: Path) -> dict:
+    text = p.read_text(encoding="utf-8")
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    assert m, f"{p} has no frontmatter"
+    out = {}
+    for line in m.group(1).splitlines():
+        if re.match(r"^[A-Za-z][\w-]*:", line):
+            k, _, v = line.partition(":")
+            out[k.strip()] = v.strip()
+    return out
+
+
+class Project:
+    """A throwaway git project plus a throwaway Cupid data folder."""
+
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-test-"))
+        self.root = self.tmp / "proj"
+        self.data = self.tmp / "data"
+        self.root.mkdir()
+        self.env = {**os.environ, **GIT_ENV, "CUPID_DATA_DIR": str(self.data), "CLAUDE_PROJECT_DIR": str(self.root)}
+        self.env.pop("CLAUDE_PLUGIN_DATA", None)
+        self.git("init", "-q", "-b", "main")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "add.py").write_text("def add(a, b):\n    return a - b\n")
+        (self.root / "README.md").write_text("demo\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def cupid(self, *args, stdin=None, cwd=None):
+        return subprocess.run([str(CUPID), *args], cwd=cwd or self.root, env=self.env, input=stdin,
+                              capture_output=True, text=True)
+
+    def hook(self, name, event):
+        event.setdefault("cwd", str(self.root))
+        return self.cupid("hook", name, stdin=json.dumps(event))
+
+    @property
+    def run(self) -> Path:
+        st = json.loads((self.root / ".cupid" / "state.json").read_text())
+        return self.root / ".cupid" / "runs" / st["active"]
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # A full exec run up to Work's commit, used by the verdict and hook tests.
+    def exec_run(self, fix=True):
+        assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
+        rd = self.run
+        (rd / "spec.md").write_text("Requires /js:exec\n\n# Fix add\n## Acceptance\nC1: add(2, 3) == 5\n")
+        (rd / "touch.txt").write_text("src/\n")
+        (rd / "tasks.md").write_text("## T1 fix add (medium)\n")
+        assert self.cupid("lock", "spec").returncode == 0
+        (rd / "accept" / "check_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/check_add.py"}]))
+        r = self.cupid("lock", "checks")
+        assert r.returncode == 0, r.stderr
+        wt = Path(self.cupid("state", "worktree").stdout.strip())
+        if fix:
+            (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+            self.git("commit", "-qam", "T1: fix add", cwd=wt)
+        return rd, wt
+
+    def write_verdict(self, rd, wt, **over):
+        lock = json.loads(self.cupid("lock", "verify").stdout)["accept_lock"]
+        v = {"task": "T1", "try": 1, "verdict": "PASS", "tree_hash": self.git("rev-parse", "HEAD^{tree}", cwd=wt),
+             "accept_lock": lock,
+             "criteria": [{"id": "C1", "result": "met", "check": "python3 ../accept/check_add.py", "exit": 0}],
+             "diff_inside_touch_list": True, "missed": [], "left_to_do": []}
+        v.update(over)
+        f = rd / "verdict" / f"T1-{v['try']}.json"
+        f.write_text(json.dumps(v))
+        return f
+
+    def verdict(self, f=None):
+        r = self.cupid("verdict", "check", *([str(f)] if f else []))
+        return r.returncode, json.loads(r.stdout)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_marketplace_points_at_src(self):
+        m = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual([p["name"] for p in m["plugins"]], ["js"])
+        self.assertEqual(m["plugins"][0]["source"], "./src")
+
+    def test_plugin_is_named_js(self):
+        p = json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())
+        self.assertEqual(p["name"], "js")  # D1: commands are /js:think etc.
+        self.assertEqual(p["displayName"], "Cupid.js")
+
+    def test_no_claude_md_or_bin_junk_in_plugin_root(self):
+        self.assertFalse((SRC / "CLAUDE.md").exists())
+        self.assertEqual([p.name for p in (SRC / "bin").iterdir()], ["cupid"])  # bin/ is on PATH
+
+    def test_skills(self):
+        modes = {"think", "exec", "read", "install", "evo"}
+        for d in (SRC / "skills").iterdir():
+            fm = frontmatter(d / "SKILL.md")
+            self.assertEqual(fm["name"], d.name)
+            self.assertTrue(fm.get("description"))
+            if d.name in modes:
+                self.assertEqual(fm.get("disable-model-invocation"), "true", d.name)  # only the user starts a mode
+            else:
+                self.assertEqual(fm.get("user-invocable"), "false", d.name)
+        self.assertEqual({d.name for d in (SRC / "skills").iterdir()},
+                         modes | {"lead", "dig", "ficent"})
+
+    def test_agents(self):
+        want = {"brain": "opus", "work": "sonnet", "test": "sonnet", "digger": "haiku"}
+        for name, model in want.items():
+            fm = frontmatter(SRC / "agents" / f"{name}.md")
+            self.assertEqual(fm["name"], name)
+            self.assertEqual(fm["model"], model)
+        self.assertEqual(frontmatter(SRC / "agents" / "work.md")["autoCompactWindow"], "300000")
+        self.assertNotIn("Write", frontmatter(SRC / "agents" / "digger.md")["tools"])  # diggers only read
+        self.assertNotIn("Edit", frontmatter(SRC / "agents" / "test.md")["tools"])  # I2: Test never fixes code
+
+    def test_five_hooks_wired_to_real_handlers(self):
+        import cupid_cli
+        hooks = json.loads((SRC / "hooks" / "hooks.json").read_text())["hooks"]
+        names = [h["command"].split(" hook ")[1] for groups in hooks.values() for g in groups for h in g["hooks"]]
+        self.assertEqual(len(names), 5)
+        for n in names:
+            self.assertTrue(n in cupid_cli.HOOKS or n == "evo-record", n)
+
+
+class StateAndLockTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_init_step_end(self):
+        r = self.p.cupid("state", "init", "Login Fix!", "--mode", "think")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rd = self.p.run
+        self.assertTrue(rd.name.startswith("001-login-fix"))
+        self.assertEqual((self.p.root / ".cupid" / ".gitignore").read_text(), "*\n")  # D2 without touching .gitignore
+        self.assertEqual(self.p.git("status", "--porcelain"), "")
+        self.assertNotEqual(self.p.cupid("state", "init", "second").returncode, 0)  # one active run at a time
+        self.p.cupid("state", "step", "brain round 1")
+        self.assertIn("brain round 1", self.p.cupid("state").stdout)
+        self.assertEqual(self.p.cupid("state", "end", "--status", "saved").returncode, 0)
+        self.assertIn("No active run", self.p.cupid("state").stdout)
+        self.assertEqual(json.loads((rd / "run.json").read_text())["status"], "saved")
+
+    def test_spec_needs_requires_line_and_detects_edits(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        (rd / "touch.txt").write_text("src/\n")
+        (rd / "spec.md").write_text("# no marker\n")
+        self.assertNotEqual(self.p.cupid("lock", "spec").returncode, 0)
+        (rd / "spec.md").write_text("Requires /js:exec\n# ok\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+        self.assertEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
+        (rd / "spec.md").write_text("Requires /js:exec\n# changed\n")
+        self.assertNotEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
+
+    def test_lock_refuses_trivial_checks_and_detects_tamper(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        for trivial in ("python -c pass", "echo ok", "true", "exit 0", 'python3 -c "pass"', ":"):
+            (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": trivial}]))
+            self.assertNotEqual(self.p.cupid("lock", "checks").returncode, 0, trivial)
+        (rd / "accept" / "t.py").write_text("assert 1 + 1 == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        self.assertEqual(self.p.cupid("lock", "checks").returncode, 0)
+        self.assertNotEqual(self.p.cupid("lock", "checks").returncode, 0)  # already locked
+        self.assertEqual(self.p.cupid("lock", "verify").returncode, 0)
+        (rd / "accept" / "t.py").write_text("pass\n")
+        self.assertNotEqual(self.p.cupid("lock", "verify").returncode, 0)
+
+    def test_preflight_reports_missing_tools_and_skills(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        (rd / "spec.md").write_text("Requires /js:exec\n")
+        (rd / "touch.txt").write_text("src/\n")
+        (rd / "skills.txt").write_text("frontend-design\n")
+        self.p.cupid("lock", "spec")
+        env_path = self.p.env["PATH"]
+        self.p.env["PATH"] = "/usr/bin:/bin"
+        r = self.p.cupid("state", "preflight")
+        self.p.env["PATH"] = env_path
+        res = {c["name"]: c for c in json.loads(r.stdout)["checks"]}
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(res["spec hash"]["ok"])
+        self.assertTrue(res["git clean"]["ok"])
+        self.assertFalse(res["skills"]["ok"])
+        self.assertFalse(res["codanna"]["ok"])
+        self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
+
+
+class VerdictTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_honest_pass_is_valid_and_merges(self):
+        rd, wt = self.p.exec_run()
+        subprocess.run("python3 ../accept/check_add.py", shell=True, cwd=wt, check=True)
+        self.p.write_verdict(rd, wt)
+        code, res = self.p.verdict()
+        self.assertEqual(code, 0, res)
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("a + b", (self.p.root / "src" / "add.py").read_text())
+
+    def test_councilflow_planted_fake_test_fails(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "tests").mkdir()
+        (wt / "tests" / "fake_test.py").write_text("")  # Work's own empty test
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1: add test", cwd=wt)
+        f = self.p.write_verdict(rd, wt, criteria=[
+            {"id": "C1", "result": "met", "check": "python3 tests/fake_test.py", "exit": 0}])
+        code, res = self.p.verdict(f)
+        reasons = " ".join(res["results"][0]["reasons"])
+        self.assertEqual(code, 1)
+        self.assertIn("isn't the locked check", reasons)
+        self.assertIn("outside the touch list", reasons)
+
+    def test_councilflow_reverted_fix_is_stale(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.verdict()[0], 0)
+        self.p.git("revert", "--no-edit", "HEAD", cwd=wt)
+        code, res = self.p.verdict()
+        self.assertEqual(code, 1)
+        self.assertEqual(res["results"][0]["status"], "stale")
+        self.assertNotEqual(self.p.cupid("state", "merge").returncode, 0)
+
+    def test_councilflow_empty_evidence_fails(self):
+        rd, wt = self.p.exec_run()
+        for crit in ([], [{"id": "C1", "result": "met", "check": "python -c pass", "exit": 0}],
+                     [{"id": "C1", "result": "not_checkable"}]):
+            f = self.p.write_verdict(rd, wt, criteria=crit)
+            self.assertEqual(self.p.verdict(f)[0], 1, crit)
+
+    def test_uncommitted_change_is_stale_and_missing_field_invalid(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        (wt / "src" / "add.py").write_text("oops\n")
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "stale")
+        self.p.git("checkout", "--", ".", cwd=wt)
+        data = json.loads(f.read_text())
+        del data["tree_hash"]
+        f.write_text(json.dumps(data))
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "invalid")
+
+    def test_fail_verdict_is_a_valid_record(self):
+        rd, wt = self.p.exec_run(fix=False)
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[
+            {"id": "C1", "result": "not_met", "check": "python3 ../accept/check_add.py", "exit": 1}],
+            missed=["add still subtracts"])
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        self.assertNotEqual(self.p.cupid("state", "merge").returncode, 0)  # FAIL never merges
+
+    def test_no_verdict_means_not_verified(self):
+        self.p.exec_run()
+        code, res = self.p.verdict()
+        self.assertEqual(code, 1)
+        self.assertIn("not verified", res["detail"])
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run(fix=False)
+
+    def tearDown(self):
+        self.p.close()
+
+    def ev(self, path, agent=None, tool="Edit"):
+        e = {"tool_name": tool, "tool_input": {"file_path": str(path)}}
+        if agent:
+            e.update(agent_id="a1", agent_type=f"js:{agent}")
+        return e
+
+    def test_main_session_cant_edit_code_during_a_run(self):
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 2)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.wt / "src" / "add.py")).returncode, 2)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.rd / "summary.md", tool="Write")).returncode, 0)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py", "work")).returncode, 0)
+        self.p.cupid("state", "end")
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 0)
+
+    def test_work_scope(self):
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "src" / "add.py", "work")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "README.md", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "accept" / "check_add.py", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.p.root / "src" / "add.py", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "work" / "T1-1.md", "work")).returncode, 0)
+
+    def test_test_brain_never_edit_code(self):
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "src" / "add.py", "test")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "verdict" / "T1-1.json", "test")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "think.md", "brain")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "accept" / "x.py", "brain")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.p.root / "src" / "a.py", "general-purpose")).returncode, 0)
+
+    def test_folders(self):
+        self.assertEqual(self.p.hook("folders", self.ev(self.wt / "src" / "debug.log", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("folders", self.ev(self.p.root / "report.md", "test")).returncode, 2)
+        self.assertEqual(self.p.hook("folders", self.ev(self.rd / "work" / "run.log", "work")).returncode, 0)
+        self.assertEqual(self.p.hook("folders", self.ev(self.p.root / "report.md", "general-purpose")).returncode, 0)
+
+    def test_verdict_shape_alerts_lead(self):
+        (self.rd / "verdict" / "T1-1.json").write_text('{"verdict": "PASS"}')
+        r = self.p.hook("verdict-shape", {"hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "js:test"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("invalid verdict", json.loads(r.stdout)["systemMessage"])
+        self.assertIn("invalid verdict", (self.rd / "alerts.md").read_text())
+        self.assertIn("Alerts", self.p.cupid("state").stdout)
+
+    def test_malformed_event_never_breaks_session(self):
+        self.assertEqual(self.p.cupid("hook", "main-edit", stdin="not json").returncode, 0)
+
+
+class _Tiny(http.server.BaseHTTPRequestHandler):
+    status = 200
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"answer": "local says hi"} if self.status == 200 else {"error": "x"}).encode()
+        self.send_response(self.status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+class LocalTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+        self.fake = self.p.tmp / "fake-claude"
+        self.calls = self.p.tmp / "calls"
+        self.fake.write_text(f"#!/bin/sh\necho call >> {self.calls}\ncat >/dev/null\necho haiku says hi\n")
+        self.fake.chmod(0o755)
+        self.p.env["CUPID_CLAUDE_BIN"] = str(self.fake)
+        self.inp = self.p.tmp / "in.txt"
+        self.inp.write_text("some long file\n")
+
+    def tearDown(self):
+        self.p.close()
+
+    def serve(self, status):
+        handler = type("H", (_Tiny,), {"status": status})
+        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        (self.p.data).mkdir(exist_ok=True)
+        (self.p.data / "config.json").write_text(json.dumps(
+            {"local": {"enabled": True, "url": f"http://127.0.0.1:{srv.server_port}", "timeout": 5}}))
+
+    def test_off_by_default_falls_back_to_haiku_and_caches(self):
+        r = self.p.cupid("local", "summarise", "--in", str(self.inp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("haiku says hi", Path(r.stdout.strip()).read_text())
+        log = (self.p.data / "logs" / "local.log").read_text()
+        self.assertIn("switched off", log)
+        self.p.cupid("local", "summarise", "--in", str(self.inp))
+        self.assertEqual(self.calls.read_text().count("call"), 1)  # second answer came from the hash cache
+
+    def test_local_service_answers_when_on(self):
+        self.serve(200)
+        r = self.p.cupid("local", "classify", "--in", str(self.inp), "--out", str(self.p.tmp / "o.txt"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("local says hi", (self.p.tmp / "o.txt").read_text())
+        self.assertFalse(self.calls.exists())
+
+    def test_service_error_falls_back_and_logs(self):
+        self.serve(503)
+        r = self.p.cupid("local", "sort", "--in", str(self.inp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("haiku says hi", Path(r.stdout.strip()).read_text())
+        self.assertIn("local service failed", (self.p.data / "logs" / "local.log").read_text())
+
+    def test_rejects_non_tiny_jobs(self):
+        self.assertEqual(self.p.cupid("local", "write-code", "--in", str(self.inp)).returncode, 2)
+
+
+class ServerTests(unittest.TestCase):
+    def test_stub(self):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            self.skipTest("fastapi not installed")
+        sys.path.insert(0, str(SRC / "server"))
+        import app
+        c = TestClient(app.app)
+        self.assertEqual(c.get("/health").json()["ok"], True)
+        self.assertEqual(c.post("/tiny", json={"job": "summarise", "text": "x"}).status_code, 503)
+        self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
+
+
+class EvoTidyReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_evo_records_runs_and_marks_due(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[])
+        self.p.cupid("state", "end", "--status", "failed")
+        r = self.p.hook("evo-record", {"hook_event_name": "SessionEnd"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        recs = list((self.p.data / "evo" / "runs").glob("*.json"))
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(json.loads(recs[0].read_text())["fails"], 1)
+        self.assertEqual(len(json.loads((self.p.data / "evo" / "due.json").read_text())["runs"]), 1)
+        self.p.hook("evo-record", {})
+        self.assertEqual(len(list((self.p.data / "evo" / "runs").glob("*.json"))), 1)  # recorded once
+
+    def test_tidy_moves_strays_to_trash(self):
+        (self.p.root / "src" / "spec.lock").write_text("{}")
+        (self.p.root / "notes.md").write_text("user file\n")
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertEqual(len(r["strays"]), 1)
+        self.assertTrue((self.p.root / "src" / "spec.lock").exists())  # report only by default
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertEqual(len(r["moved_to_trash"]), 1)
+        self.assertFalse((self.p.root / "src" / "spec.lock").exists())
+        self.assertTrue((self.p.root / "notes.md").exists())
+        self.assertTrue(list((self.p.data / "trash").rglob("notes.txt")))
+
+    def test_release_build_has_no_evo(self):
+        import release
+        out = release.build(self.p.tmp / "dist")
+        self.assertFalse((out / "skills" / "evo").exists())
+        self.assertFalse((out / "lib" / "cupid_evo.py").exists())
+        self.assertNotIn("SessionEnd", json.loads((out / "hooks" / "hooks.json").read_text())["hooks"])
+        self.assertNotIn("evo", (out / "lib" / "cupid_cli.py").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

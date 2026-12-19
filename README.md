@@ -7,7 +7,40 @@ A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans
 
 ## Status
 
-Design is settled; the plugin code is not in this repo yet. Stage 0 (an empty plugin named `js` plus probe skills, see section 12 of the spec) comes next. Per the spec, the plugin lives in `src/` with a `.claude-plugin/marketplace.json` at the repo root.
+Stage 0 skeleton (v0.1.0): the plugin, its four roles, five modes, five guardrail hooks and the `cupid` helper are in `src/`. Self-tests pass in the cloud; the checks that need a real Claude Code session run on your PC (spec section 12, Stage 0).
+
+## Install from this repo
+
+```
+/plugin marketplace add luvhscupid/cupid.js
+/plugin install js@cupid
+```
+
+Or try it without installing: `claude --plugin-dir ./src`.
+
+The helper needs Python 3.9 or newer. The local-model service in `src/server/` needs `pip install -r src/server/requirements.txt` and stays off until Stage 0 shows it matches Haiku (decision D10).
+
+## Layout
+
+```
+.claude-plugin/marketplace.json   install source for Claude Code
+src/                              the plugin "js" (what gets installed)
+  .claude-plugin/plugin.json
+  agents/   brain, work, test, digger
+  skills/   think, exec, read, install, evo (modes) + lead, dig, ficent
+  hooks/    hooks.json: the five guardrails
+  bin/      cupid (lock, verdict check, state, tidy, local)
+  lib/      the helper's Python code (standard library only)
+  server/   FastAPI stub for the local model
+  .mcp.json Codanna
+tools/                            selftest.py, release.py (strips evo), validate.sh
+bin/                              recycle bin, never on PATH
+docs/SPEC.md, site/
+```
+
+## Develop
+
+`tools/validate.sh` runs the self-tests, `claude plugin validate` and the release build.
 
 ## Modes
 
