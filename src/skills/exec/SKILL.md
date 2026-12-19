@@ -1,6 +1,6 @@
 ---
 name: exec
-description: Execute a frozen Cupid.js spec. Preflight, staleness check, spec check and lock by Test, Work builds task by task in a git worktree, Test judges with evidence, Lead reports. Use when the user types /js:exec.
+description: Execute a frozen Cupid.js spec. Preflight, staleness check, worktree, spec check and red-first lock by Test, Work builds task by task, the helper records evidence and Test judges it, a run verdict on the final tree gates the merge. Use when the user types /js:exec.
 argument-hint: "[run id, or a small fix to make]"
 disable-model-invocation: true
 ---
@@ -11,7 +11,8 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 
 ## 0. Which spec
 - A saved run: `cupid state init --resume <run>` (or the run /js:think just froze).
-- No spec (D8): open a run with `cupid state init <slug> --mode exec`, ask Brain for a 3-line micro-spec (still `Requires /js:exec`, still a touch list and checkable criteria), show it to the user and get one yes. Then `cupid lock spec`.
+- A /js:read report: it is input, not a spec. Open a run, give Brain the report path, and Brain writes the spec (D8 flow below). Test never judges a spec Test wrote.
+- No spec (D8): open a run with `cupid state init <slug> --mode exec`, ask Brain for a 3-line micro-spec (still `Requires /js:exec`, a touch list, `deps.txt` and checkable criteria), show it to the user and get one yes. Then `cupid lock spec`.
 
 ## 1. Preflight
 `cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and Headroom are present.
@@ -21,21 +22,26 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 ## 2. Staleness
 If preflight reports the code changed since the spec was frozen, send the spec back to Brain to re-check before going on.
 
-## 3. Spec check and lock (Test)
-Start a Test (`js:test`): pass 1 (spec check), then pass 2 (lock). `SPEC_GAP` goes back to Brain. When Test reports the lock hash, confirm with `cupid lock verify`.
+## 3. Worktree, spec check and lock (Test)
+- `cupid state worktree` creates `.cupid/runs/<run>/wt/` on its own branch, at the base commit.
+- Start a Test (`js:test`): pass 1 (spec check), then pass 2 (lock). `SPEC_GAP` goes back to Brain. `cupid lock checks` proves every check red-first on the base tree; Test fixes any check it refuses.
+- Confirm with `cupid lock verify`.
 
 ## 4. Work loop
-- `cupid state worktree` creates `.cupid/runs/<run>/wt/` on its own branch.
-- Start **one** Work (`js:work`) for the whole run. Send tasks one by one with SendMessage. Every task message starts: "Re-read spec.md and ledger.md first."
+- Start **one** Work (`js:work`) for the whole run. Send tasks one by one with SendMessage, as a task packet:
+  `Task <id> try <n>. Re-read spec.md and ledger.md first. Run folder: <path>. Worktree: <path>. Criteria: <ids>. FAIL evidence to fix: <evidence and verdict paths, or none>.`
 - Pick the model per task tier; risk can only push it up.
-- `BLOCKED` from Work comes to you: decide, or ask the user with options.
+- `BLOCKED` from Work comes to you. A wider touch list that stays inside the spec's What: you may decide, record it with `cupid state step "decision: ..."` and say it in the summary. Anything that changes what gets built or the criteria: ask the user.
+- If Work is lost (your session restarted, the agent id no longer answers), start a fresh Work with the same packet. The files carry the run, not the session.
 
 ## 5. Verdict per task (Test)
-- Test pass 3 writes `verdict/<task>-<try>.json`. A SubagentStop hook checks its shape; you run `cupid verdict check` yourself.
-- FAIL: send the failing evidence to the **same** Work session. Retry budget: 3 tries per task (D5). After the third FAIL, stop and ask the user with options. Never a silent stop.
+- A **fresh** Test per verdict. It runs `cupid verdict run <task>`, reviews, writes `verdict/<task>-<try>.json`. The SubagentStop hook sends an invalid verdict back to Test once; you run `cupid verdict check` yourself.
+- FAIL: send the evidence and verdict paths to the **same** Work session. Retry budget: 3 tries per task (D5). After the third FAIL, stop and ask the user with options. Never a silent stop.
+- SPEC_GAP mid-run: stop the loop. Brain revises the spec, you show the user what changed in the spec and criteria and get a yes, `cupid lock spec`, then Test re-locks with `cupid lock checks --force` (the old lock is kept). Verdicts under the old lock no longer count. A SPEC_GAP doesn't use up Work's retries.
 
-## 6. Merge and summary
-- All tasks PASS and `cupid verdict check` is valid and current: `cupid state merge`.
-- Write `summary.md`: what was built, the verdicts quoted, what wasn't done, what it cost. Tell the user.
+## 6. Run verdict, merge and summary
+- When every task has a PASS: a fresh Test judges the final tree with `cupid verdict run RUN` and writes `verdict/RUN-<try>.json` covering every criterion. Task verdicts are the path; the run verdict is the proof.
+- `cupid verdict check` must report `verified`. Then `cupid state merge`. It refuses if your branch moved or has uncommitted changes; offer the user `cupid state rebase` (then a new run verdict) or waiting.
+- Write `summary.md`: what was built, the run verdict quoted, every `manual` criterion listed as "not verified by a check, needs your eyes", decisions you made, what wasn't done, and the tokens from `cupid state`. Tell the user.
 - A failed run also gets `incident.md`.
 - `cupid state end --status passed|failed|stopped`, then `cupid tidy`.

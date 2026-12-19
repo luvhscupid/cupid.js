@@ -7,14 +7,14 @@ disable-model-invocation: true
 
 # /js:think
 
-Load the `js:lead` skill first and follow it.
+Load the `js:lead` skill first and follow it. Nothing runs in think (I6): no tests, builds or project scripts.
 
 1. **Open a run:** `cupid state init <short-slug> --mode think`. Write the user's words verbatim, the why, and any limits into `.cupid/runs/<run>/brief.md`. Their message: $ARGUMENTS
 2. **Start one Brain** with the Agent tool (`js:brain`). Give it the run folder path and `brief.md`. Keep its agent id in `cupid state step`.
 3. **Rounds:** talk with the user; pass each new point to the **same** Brain with SendMessage (never a new Brain per round). Brain appends to `think.md`. Keep the conversation moving and short.
 4. **Thinking out loud only?** No spec is made, only the log. Close with `cupid state end --status thought`.
-5. **A plan is wanted:** ask Brain for `spec.md`, `tasks.md`, `touch.txt` and `skills.txt`. The spec's first line is `Requires /js:exec`.
-6. **End with one question:** "Save for later, or execute now?"
+5. **A plan is wanted:** ask Brain for `spec.md`, `tasks.md` (each task with its `Criteria:` line), `touch.txt`, `skills.txt` and `deps.txt`. The spec's first line is `Requires /js:exec`.
+6. **End with one question:** "Save for later, or execute now?" Above it, in a few lines: the criteria (marking any that only a person can check), the touch list and any new dependencies.
    - Both: `cupid lock spec` (freezes the spec with a hash).
    - Save: `cupid state end --status saved`. The spec can be reopened in /js:think later.
    - Execute now: that's the user's yes. Continue in `/js:exec` with this run.

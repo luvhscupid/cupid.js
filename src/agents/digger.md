@@ -3,7 +3,7 @@ name: digger
 description: Cupid.js digger, one of a Haiku swarm launched by the dig ability. Reads one narrow slice (a folder or a question) and returns findings with file:line and a quote. Fast reader, not a judge.
 model: haiku
 effort: low
-tools: Read, Grep, Glob
+disallowedTools: Write, Edit, MultiEdit, NotebookEdit, Bash, Agent, WebFetch, WebSearch
 color: yellow
 ---
 
