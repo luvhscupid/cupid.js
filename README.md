@@ -2,7 +2,8 @@
 
 A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. "js" means just, not JavaScript.
 
-- **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.2, all 12 design decisions settled)
+- **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.3; the 12 design decisions still stand)
+- **Design ledger:** [docs/design-evolution.md](docs/design-evolution.md): what each improvement cycle found, changed, tested and left open
 - **Explainer page:** [cupid-js.pages.dev](https://cupid-js.pages.dev), source in [site/index.html](site/index.html)
 
 ## Status
