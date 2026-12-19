@@ -15,7 +15,7 @@ import cupid_cli as c
 
 
 def _record_for(rd: Path, meta: dict, project: str) -> dict:
-    tries: dict[str, list[str]] = {}
+    tries: dict[str, list[str]] = {}  # task id -> verdicts in try order (RUN is the run verdict)
     for p in sorted((rd / "verdict").glob("*.json")):
         m = re.match(r"^(.+)-(\d+)\.json$", p.name)
         if m:
@@ -30,8 +30,16 @@ def _record_for(rd: Path, meta: dict, project: str) -> dict:
         "verdicts": tries, "retries": sum(max(len(v) - 1, 0) for v in tries.values()),
         "fails": fails, "blocked": blocked, "corrections": corrections,
         "incident": (rd / "incident.md").exists(),
-        "tokens": meta.get("tokens", {}),  # filled in by Lead where Claude Code reports it
+        "tokens": _tokens(rd),
     }
+
+
+def _tokens(rd: Path) -> dict:
+    """Totals per role from tokens.json (written by the SubagentStop and SessionEnd hooks)."""
+    per_role: dict[str, int] = {}
+    for rec in (c.read_json(rd / "tokens.json", {}) or {}).values():
+        per_role[rec.get("role", "?")] = per_role.get(rec.get("role", "?"), 0) + int(rec.get("total", 0))
+    return {"per_role": per_role, "total": sum(per_role.values())}
 
 
 def record(root: Path, data: Path) -> int:

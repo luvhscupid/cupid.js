@@ -22,7 +22,18 @@ import urllib.request
 from pathlib import Path
 
 VERDICTS = {"PASS", "FAIL", "SPEC_GAP", "BLOCKED"}
-RESULTS = {"met", "not_met", "not_checkable"}
+RESULTS = {"met", "not_met", "manual"}
+CHECK_KINDS = {"change", "keep"}  # change: fails on the base tree, passes after. keep: passes on both.
+RUN_TASK = "RUN"  # the run verdict: every locked check against the final tree; the only gate to merge
+DEFAULT_TIMEOUT = 600
+DEFAULT_STALE_HOURS = 12
+TAIL_LINES = 15
+# Dependency manifests: a change to one needs a declared dependency in deps.txt (spec 4.2).
+MANIFESTS = {
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml",
+    "poetry.lock", "uv.lock", "Pipfile", "Pipfile.lock", "setup.py", "setup.cfg", "Cargo.toml", "Cargo.lock",
+    "go.mod", "go.sum", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "pom.xml", "build.gradle",
+}
 ROLES = {"brain", "work", "test", "digger"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SPEC_FIRST_LINE = "Requires /js:exec"
@@ -39,7 +50,7 @@ TRIVIAL_CHECK = re.compile(
 
 # File names that only Cupid's roles write; outside Cupid's folders they are strays.
 CUPID_FILE_NAMES = {
-    "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt",
+    "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
     "ledger.md", "summary.md", "incident.md", "report.md", "accept.lock", "spec.lock",
 }
 LOG_PATTERNS = ["*.log", "verdict*.json", "cupid-*"]
@@ -135,6 +146,45 @@ def die(msg: str, code: int = 1):
     sys.exit(code)
 
 
+def config() -> dict:
+    return read_json(data_dir() / "config.json", {}) or {}
+
+
+def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> dict:
+    """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    # PYTHONDONTWRITEBYTECODE: a .pyc left by an earlier run can shadow a same-size edit made in the same second.
+    env = {**os.environ, "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    start = _dt.datetime.now()
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=str(cwd), env=env, capture_output=True, timeout=timeout)
+        raw, code = r.stdout + (b"\n--- stderr ---\n" + r.stderr if r.stderr else b""), r.returncode
+    except subprocess.TimeoutExpired as e:
+        raw, code = (e.stdout or b"") + b"\n--- timed out ---\n", "timeout"
+    out_file.write_bytes(raw)
+    tail = raw.decode("utf-8", errors="replace").splitlines()[-TAIL_LINES:]
+    return {"run": cmd, "exit": code, "seconds": round((_dt.datetime.now() - start).total_seconds(), 2),
+            "output": out_file.name, "output_sha256": sha256_bytes(raw), "tail": tail}
+
+
+def stale_hours() -> float:
+    return float(config().get("stale_hours", DEFAULT_STALE_HOURS))
+
+
+def idle_hours(rd: Path) -> float:
+    """Hours since anything in the run folder (outside the worktree) last changed."""
+    latest = rd.stat().st_mtime
+    for dirpath, dirnames, filenames in os.walk(rd):
+        dirnames[:] = [d for d in dirnames if d != "wt"]
+        for f in filenames:
+            try:
+                latest = max(latest, Path(dirpath, f).stat().st_mtime)
+            except OSError:
+                pass
+    return (_dt.datetime.now().timestamp() - latest) / 3600
+
+
 # ---------------------------------------------------------------- run state
 
 
@@ -173,7 +223,14 @@ def render_state_md(root: Path) -> None:
         ]
         for task, v in sorted(latest_verdicts(rd).items()):
             data = read_json(v, {}) or {}
-            lines.append(f"- {task} try {data.get('try')}: {data.get('verdict')}")
+            label = "run verdict" if task == RUN_TASK else task
+            lines.append(f"- {label} try {data.get('try')}: {data.get('verdict')}")
+        tokens = read_json(rd / "tokens.json", {}) or {}
+        if tokens:
+            per_role: dict[str, int] = {}
+            for rec in tokens.values():
+                per_role[rec.get("role", "?")] = per_role.get(rec.get("role", "?"), 0) + int(rec.get("total", 0))
+            lines += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
         alerts = rd / "alerts.md"
         if alerts.exists():
             lines += ["", "## Alerts", alerts.read_text(encoding="utf-8").strip()]
@@ -215,9 +272,32 @@ def task_ids(rd: Path) -> list[str]:
     return re.findall(r"^#+\s*(T\d+)\b", tf.read_text(encoding="utf-8"), flags=re.M)
 
 
+def task_criteria(rd: Path) -> dict[str, list[str]]:
+    """Map each task to its criteria from a `Criteria: C1, C2` line in its tasks.md section."""
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return {}
+    out, cur = {}, None
+    for line in tf.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^#+\s*(T\d+)\b", line)
+        if m:
+            cur = m.group(1)
+            out.setdefault(cur, [])
+            continue
+        m = re.match(r"^\s*[-*]?\s*Criteria\s*:\s*(.+)$", line, flags=re.I)
+        if m and cur:
+            out[cur] += re.findall(r"\bC\d+\b", m.group(1))
+    return out
+
+
 def tree_dir(rd: Path, root: Path) -> Path:
     wt = rd / "wt"
     return wt if wt.exists() else root
+
+
+def is_ancestor(a: str, b: str, cwd: Path) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(cwd),
+                          capture_output=True).returncode == 0
 
 
 # ---------------------------------------------------------------- cupid state
@@ -264,6 +344,8 @@ def cmd_state(a) -> int:
         return state_worktree(root, rd, meta)
     elif sub == "merge":
         return state_merge(root, rd, meta)
+    elif sub == "rebase":
+        return state_rebase(root, rd, meta)
     render_state_md(root)
     return 0
 
@@ -274,7 +356,11 @@ def state_init(root: Path, a) -> int:
     runs.mkdir(exist_ok=True)
     cur = active_run(root)
     if cur and cur.name != a.resume:
-        die(f"run {cur.name} is still active; end it first with: cupid state end --status <status>")
+        idle = idle_hours(cur)
+        hint = (f" It has been idle for {idle:.0f} hours, so it was probably left behind by a closed session:"
+                " resume it with --resume, or end it with: cupid state end --status abandoned"
+                if idle >= stale_hours() else " End it first with: cupid state end --status <status>")
+        die(f"run {cur.name} is still active.{hint}")
     if a.resume:
         rd = runs / a.resume
         if not rd.is_dir():
@@ -338,34 +424,77 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
         return 0
     branch = f"cupid/{meta['id']}"
     base = _git(["rev-parse", "HEAD"], cwd=root)
+    base_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
     _git(["worktree", "add", "-b", branch, str(wt), base], cwd=root)
-    meta.update(worktree=str(wt), branch=branch, base=base)
+    meta.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch)
     save_meta(rd, meta)
     print(wt)
     return 0
 
 
-def state_merge(root: Path, rd: Path, meta: dict) -> int:
-    tasks = task_ids(rd) or sorted(latest_verdicts(rd))
-    if not tasks:
-        die("no tasks and no verdicts: nothing to merge")
-    lv = latest_verdicts(rd)
+def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
+    """Why the run can't land yet. The run verdict is the proof; task verdicts are the path to it."""
     problems = []
-    for t in tasks:
+    lv = latest_verdicts(rd)
+    for t in task_ids(rd):
         if t not in lv:
             problems.append(f"{t}: no verdict")
-            continue
-        r = check_verdict(lv[t], rd, root)
+        elif (read_json(lv[t], {}) or {}).get("verdict") != "PASS":
+            problems.append(f"{t}: latest verdict is not PASS")
+    if RUN_TASK not in lv:
+        problems.append("no run verdict: Test must judge the final tree (cupid verdict run RUN)")
+    else:
+        r = check_verdict(lv[RUN_TASK], rd, root)
         if r["status"] != "valid" or r["verdict"] != "PASS":
-            problems.append(f"{t}: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
+            problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
+    if not meta.get("branch"):
+        problems.append("no worktree branch to merge")
+        return problems
+    if _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False):
+        problems.append("your working tree has uncommitted changes; commit or stash them first")
+    head = _git(["rev-parse", "HEAD"], cwd=root, check=False)
+    if head != meta.get("base"):
+        problems.append(f"your branch moved since the run started ({meta.get('base', '')[:8]} -> {head[:8]}): "
+                        "run `cupid state rebase`, then a new run verdict, so what lands is what was verified")
+    cur_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
+    if meta.get("base_branch") and cur_branch != meta["base_branch"]:
+        problems.append(f"you are on {cur_branch}, the run started from {meta['base_branch']}")
+    return problems
+
+
+def state_merge(root: Path, rd: Path, meta: dict) -> int:
+    problems = merge_problems(root, rd, meta)
     if problems:
         out({"merged": False, "problems": problems})
         return 1
+    ev = read_json(rd / "evidence" / f"{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", {}) or {}
     _git(["merge", "--no-ff", meta["branch"], "-m", f"cupid: merge run {meta['id']}"], cwd=root)
-    _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
+    landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     meta["merged"] = now()
+    meta["landed_tree_matches_verdict"] = landed == ev.get("tree_hash")
     save_meta(rd, meta)
-    out({"merged": True, "branch": meta["branch"]})
+    _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
+    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": meta["landed_tree_matches_verdict"]})
+    return 0 if meta["landed_tree_matches_verdict"] else 1
+
+
+def state_rebase(root: Path, rd: Path, meta: dict) -> int:
+    """Move the run branch onto your branch's new HEAD. Every verdict before this is stale afterwards."""
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree to rebase")
+    head = _git(["rev-parse", "HEAD"], cwd=root)
+    r = subprocess.run(["git", "rebase", head], cwd=str(wt), capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["git", "rebase", "--abort"], cwd=str(wt), capture_output=True)
+        out({"rebased": False, "detail": "conflict: the run branch and your changes touch the same lines",
+             "options": ["resolve by sending Work a task to redo the change on the new base",
+                         "undo your new commits, then merge", "stop the run"]})
+        return 1
+    meta.setdefault("log", []).append({"at": now(), "step": f"rebased from {meta.get('base', '')[:8]} onto {head[:8]}"})
+    meta.update(base=head, base_branch=_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False))
+    save_meta(rd, meta)
+    out({"rebased": True, "base": head, "next": "run a new run verdict: cupid verdict run RUN"})
     return 0
 
 
@@ -388,6 +517,212 @@ def accept_entries(rd: Path) -> list[str]:
     acc = rd / "accept"
     files = sorted(p for p in acc.rglob("*") if p.is_file())
     return [f"{sha256_file(p)}  {p.relative_to(acc).as_posix()}" for p in files]
+
+
+def load_checks(rd: Path) -> dict:
+    """accept/checks.json: {"setup": [cmd...], "timeout": s, "checks": [{id, run, kind} | {id, manual}]}.
+    A bare list is read as checks of kind "change"."""
+    raw = read_json(rd / "accept" / "checks.json")
+    if isinstance(raw, list):
+        raw = {"checks": raw}
+    if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not raw["checks"]:
+        raise ValueError("accept/checks.json must hold a non-empty list of checks")
+    setup = raw.get("setup", [])
+    if isinstance(setup, str):
+        setup = [setup]
+    checks, seen = [], set()
+    for c in raw["checks"]:
+        if not isinstance(c, dict) or not c.get("id"):
+            raise ValueError(f"bad check entry: {c}")
+        if c["id"] in seen:
+            raise ValueError(f"check id {c['id']} appears twice")
+        seen.add(c["id"])
+        if c.get("manual"):
+            checks.append({"id": c["id"], "manual": str(c["manual"])})
+            continue
+        if not c.get("run"):
+            raise ValueError(f"check {c['id']} needs `run`, or `manual` with the reason it can't be a command")
+        kind = c.get("kind", "change")
+        if kind not in CHECK_KINDS:
+            raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
+        if TRIVIAL_CHECK.match(c["run"]):
+            raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind})
+    if not any("run" in c for c in checks):
+        raise ValueError("every check is manual: at least one criterion has to be a command")
+    return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
+            "checks": checks}
+
+
+def manifest_state(wt: Path) -> str:
+    """Hash of the dependency manifests in the worktree, so setup re-runs only when they change."""
+    files = _git(["ls-files"], cwd=wt, check=False).splitlines()
+    parts = [f"{f}:{sha256_file(wt / f)}" for f in sorted(files) if Path(f).name in MANIFESTS and (wt / f).is_file()]
+    return sha256_bytes("\n".join(parts).encode())
+
+
+def run_setup(rd: Path, wt: Path, spec: dict, force=False) -> list[dict]:
+    """Run the locked setup commands (install the project's own dependencies) when the manifests changed."""
+    if not spec["setup"]:
+        return []
+    mark = rd / "evidence" / "setup.json"
+    state = manifest_state(wt)
+    prev = read_json(mark, {}) or {}
+    if not force and prev.get("manifests") == state and prev.get("ok"):
+        return prev.get("runs", [])
+    runs = [run_cmd(cmd, wt, rd, spec["timeout"], rd / "evidence" / "setup" / f"setup-{i}.out")
+            for i, cmd in enumerate(spec["setup"])]
+    write_json(mark, {"manifests": state, "ok": all(r["exit"] == 0 for r in runs), "runs": runs, "at": now()})
+    return runs
+
+
+def lock_checks(root: Path, rd: Path, force: bool) -> int:
+    """Lock Test's checks, after proving them red-first on the base tree (spec 6)."""
+    lockf = rd / "accept.lock"
+    if lockf.exists() and not force:
+        die("checks are already locked; re-locking needs --force, keeps the old lock and is noted in the run log")
+    try:
+        spec = load_checks(rd)
+    except ValueError as e:
+        die(str(e))
+    ids = {c["id"] for c in spec["checks"]}
+    mapping = task_criteria(rd)
+    if len(mapping) > 1:
+        unmapped_tasks = [t for t, cs in mapping.items() if not cs]
+        if unmapped_tasks:
+            die(f"tasks without a `Criteria:` line: {', '.join(unmapped_tasks)} (Brain maps each task to criteria)")
+    if mapping:
+        unknown = sorted({c for cs in mapping.values() for c in cs} - ids)
+        if unknown:
+            die(f"tasks.md names criteria with no check: {', '.join(unknown)}")
+        orphan = sorted(ids - {c for cs in mapping.values() for c in cs})
+        if orphan and len(mapping) > 1:
+            die(f"criteria no task covers: {', '.join(orphan)}")
+    meta = run_meta(rd)
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
+    if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
+        die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
+    setup = run_setup(rd, wt, spec, force=True)
+    bad = [f"setup `{r['run']}` exited {r['exit']}" for r in setup if r["exit"] != 0]
+    base_runs, wrong = {}, []
+    if not bad:
+        for c in spec["checks"]:
+            if "run" not in c:
+                continue
+            r = run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / "base" / f"{c['id']}.out")
+            base_runs[c["id"]] = {**r, "kind": c["kind"]}
+            if c["kind"] == "change" and (r["exit"] == 0 or r["exit"] == "timeout"):
+                wrong.append(f"{c['id']} (change) {'passes' if r['exit'] == 0 else 'times out'} on the base tree, "
+                             "so it can't tell the change apart; make it fail before the change, or mark it kind keep")
+            if c["kind"] == "keep" and r["exit"] != 0:
+                wrong.append(f"{c['id']} (keep) fails on the base tree (exit {r['exit']}); a keep check must hold "
+                             "before and after")
+    dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False)
+    if dirty:
+        _git(["checkout", "--", "."], cwd=wt, check=False)  # base tree, nothing of Work's yet: safe to restore
+        wrong.append("the checks changed tracked files in the worktree (restored); checks must only read and run")
+    if bad or wrong:
+        out({"locked": False, "problems": bad + wrong})
+        return 1
+    if lockf.exists():
+        n = len(list(rd.glob("accept.lock.v*"))) + 1
+        shutil.move(str(lockf), rd / f"accept.lock.v{n}")
+        meta.setdefault("log", []).append({"at": now(), "step": f"checks re-locked with --force (old lock kept as v{n})"})
+    write_json(rd / "evidence" / "base.json", {"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt),
+                                               "head": meta.get("base"), "checks": base_runs, "at": now()})
+    lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
+    meta["accept_lock"] = sha256_file(lockf)
+    save_meta(rd, meta)
+    out({"locked": True, "accept_lock": meta["accept_lock"], "checks": len(spec["checks"]),
+         "red_first": {k: v["exit"] for k, v in base_runs.items()}})
+    return 0
+
+
+def run_try(rd: Path, task: str) -> int:
+    nums = [int(m.group(1)) for p in (rd / "evidence").glob(f"{task}-*.json")
+            if (m := re.match(rf"^{re.escape(task)}-(\d+)\.json$", p.name))]
+    return max(nums, default=0)
+
+
+def changed_files(wt: Path, base: str) -> list[str]:
+    return [f for f in _git(["diff", "--name-only", base, "HEAD"], cwd=wt, check=False).splitlines() if f]
+
+
+def work_report_commit(rd: Path, task: str) -> str | None:
+    reports = sorted((rd / "work").glob(f"{task}-*.md"),
+                     key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+    if not reports:
+        return None
+    m = re.search(r"^commit:\s*([0-9a-f]{7,40})", reports[-1].read_text(encoding="utf-8", errors="replace"), re.M)
+    return m.group(1) if m else None
+
+
+def evidence_run(root: Path, rd: Path, task: str) -> int:
+    """`cupid verdict run <task>`: the helper, not a model, runs every locked check and records what happened."""
+    meta = run_meta(rd)
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree: nothing to judge")
+    acc = verify_accept(rd)
+    if not acc["ok"]:
+        die(acc["detail"])
+    if task != RUN_TASK and task not in task_ids(rd) and task_ids(rd):
+        die(f"{task} is not a task in tasks.md")
+    if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
+        die("the worktree has uncommitted changes: Work commits before Test judges")
+    spec = load_checks(rd)
+    head = _git(["rev-parse", "HEAD"], cwd=wt)
+    tree = _git(["rev-parse", "HEAD^{tree}"], cwd=wt)
+    base = meta.get("base", "")
+    problems = []
+    if base and not is_ancestor(base, head, wt):
+        problems.append("the worktree no longer contains the base commit (history was rewritten)")
+    for t, f in latest_verdicts(rd).items():
+        if t == RUN_TASK:
+            continue
+        d = read_json(f, {}) or {}
+        ev = read_json(rd / d.get("evidence", "-"), {}) or {}
+        if ev.get("base") != base:
+            continue  # made before `cupid state rebase` moved the run; the new run verdict replaces it
+        if d.get("verdict") == "PASS" and ev.get("head") and not is_ancestor(ev["head"], head, wt):
+            problems.append(f"{t}'s passed commit {ev['head'][:8]} is no longer in the history (reset or rebase?)")
+    reported = work_report_commit(rd, task) if task != RUN_TASK else None
+    if reported and not head.startswith(reported) and not reported.startswith(head[:len(reported)]):
+        problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
+    changed = changed_files(wt, base) if base else []
+    outside = [f for f in changed if not in_touch_list(f, touch_globs(rd))]
+    if outside:
+        problems.append(f"files changed outside the touch list: {', '.join(outside[:5])}")
+    manifests = [f for f in changed if Path(f).name in MANIFESTS]
+    deps = (rd / "deps.txt").read_text(encoding="utf-8").strip() if (rd / "deps.txt").exists() else ""
+    if manifests and not deps:
+        problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
+    n = run_try(rd, task) + 1
+    setup = run_setup(rd, wt, spec)
+    if any(r["exit"] != 0 for r in setup):
+        problems.append("setup failed, so the checks below may fail for the wrong reason")
+    results = {}
+    for c in spec["checks"]:
+        if "run" in c:
+            results[c["id"]] = {**run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / f"{task}-{n}" /
+                                          f"{c['id']}.out"), "kind": c["kind"]}
+        else:
+            results[c["id"]] = {"manual": c["manual"]}
+    if _git(["rev-parse", "HEAD^{tree}"], cwd=wt) != tree or \
+            _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
+        problems.append("running the checks changed tracked files in the worktree")
+    if not verify_accept(rd)["ok"]:
+        problems.append("running the checks changed the locked checks")
+    ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
+          "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
+          "problems": problems, "at": now()}
+    f = rd / "evidence" / f"{task}-{n}.json"
+    write_json(f, ev)
+    out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
+         "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems})
+    return 0
 
 
 def cmd_lock(a) -> int:
@@ -413,25 +748,7 @@ def cmd_lock(a) -> int:
         out(lock)
         return 0
     if a.what == "checks":
-        lockf = rd / "accept.lock"
-        if lockf.exists() and not a.force:
-            die("checks are already locked; re-locking needs --force and is noted in the run log")
-        checks = read_json(rd / "accept" / "checks.json")
-        if not isinstance(checks, list) or not checks:
-            die("accept/checks.json must be a non-empty list of {id, run}")
-        for c in checks:
-            if not isinstance(c, dict) or not c.get("id") or not c.get("run"):
-                die(f"bad check entry: {c}")
-            if TRIVIAL_CHECK.match(c["run"]):
-                die(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
-        lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
-        meta = run_meta(rd)
-        if a.force:
-            meta.setdefault("log", []).append({"at": now(), "step": "checks re-locked with --force"})
-        meta["accept_lock"] = sha256_file(lockf)
-        save_meta(rd, meta)
-        out({"accept_lock": meta["accept_lock"], "checks": len(checks)})
-        return 0
+        return lock_checks(root, rd, a.force)
     # verify
     r = verify_accept(rd)
     out(r)
@@ -473,71 +790,101 @@ def in_touch_list(rel: str, globs: list[str]) -> bool:
     return False
 
 
+def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
+    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it."""
+    all_ids = [c["id"] for c in spec["checks"]]
+    if task == RUN_TASK:
+        return all_ids
+    mapped = task_criteria(rd).get(task)
+    return mapped if mapped else all_ids
+
+
 def check_verdict(path: Path, rd: Path, root: Path) -> dict:
+    """Is this verdict valid, and does it still describe the code? Test judges; the evidence comes from the helper."""
     reasons: list[str] = []
     data = read_json(path)
     if not isinstance(data, dict):
         return {"file": str(path), "verdict": None, "status": "invalid", "reasons": ["not a JSON object"]}
-    verdict = data.get("verdict")
-    for key, typ in (("task", str), ("try", int), ("verdict", str), ("tree_hash", str), ("accept_lock", str),
-                     ("criteria", list), ("diff_inside_touch_list", bool), ("missed", list), ("left_to_do", list)):
+    verdict, task = data.get("verdict"), data.get("task")
+    for key, typ in (("task", str), ("try", int), ("verdict", str), ("criteria", list), ("missed", list),
+                     ("left_to_do", list)):
         if not isinstance(data.get(key), typ) or isinstance(data.get(key), bool) and typ is int:
             reasons.append(f"field {key} missing or not {typ.__name__}")
     if verdict not in VERDICTS:
         reasons.append(f"verdict must be one of {sorted(VERDICTS)}")
+    ev = None
+    if verdict in ("PASS", "FAIL") and not reasons:
+        evf = rd / str(data.get("evidence", ""))
+        if not data.get("evidence") or not evf.is_file():
+            reasons.append("no evidence file: run `cupid verdict run <task>` and cite it (I3)")
+        elif sha256_file(evf) != data.get("evidence_sha256"):
+            reasons.append("evidence_sha256 doesn't match the evidence file (edited after the run?)")
+        else:
+            ev = read_json(evf, {}) or {}
+            if ev.get("task") != task or ev.get("try") != data.get("try"):
+                reasons.append(f"evidence is for {ev.get('task')} try {ev.get('try')}, not {task} try {data.get('try')}")
+            for k in ("tree_hash", "accept_lock"):
+                if k in data and data[k] != ev.get(k):
+                    reasons.append(f"{k} doesn't match the evidence")
+        acc = verify_accept(rd)
+        if not acc["ok"]:
+            reasons.append(acc["detail"])
+        elif ev and ev.get("accept_lock") != acc["accept_lock"]:
+            reasons.append("the evidence was made under a different lock of the checks")
 
-    acc = verify_accept(rd)
-    if not acc["ok"]:
-        reasons.append(acc["detail"])
-    elif data.get("accept_lock") != acc["accept_lock"]:
-        reasons.append("accept_lock doesn't match the current accept.lock")
-
-    if verdict == "PASS" and not reasons:
-        locked = {c.get("id"): c.get("run") for c in (read_json(rd / "accept" / "checks.json", []) or [])}
-        crit = data["criteria"]
-        if not crit:
+    if verdict == "PASS" and ev is not None and not reasons:
+        try:
+            spec = load_checks(rd)
+        except ValueError as e:
+            spec = {"checks": []}
+            reasons.append(str(e))
+        manual_ids = {c["id"] for c in spec["checks"] if "manual" in c}
+        given = {c.get("id"): c for c in data["criteria"] if isinstance(c, dict)}
+        need = required_criteria(rd, task, spec)
+        if not need:
             reasons.append("PASS with no criteria (empty evidence)")
-        met = 0
-        for c in crit:
-            cid, res = c.get("id"), c.get("result")
+        for cid in need:
+            c = given.get(cid)
+            if not c:
+                reasons.append(f"{cid}: missing from the verdict")
+                continue
+            res = c.get("result")
             if res not in RESULTS:
                 reasons.append(f"{cid}: result must be one of {sorted(RESULTS)}")
+            elif cid in manual_ids:
+                if res != "manual":
+                    reasons.append(f"{cid} is locked as manual: result must be manual, the user checks it")
+            elif res == "manual":
+                reasons.append(f"{cid}: only criteria locked as manual can be manual; this one has a check")
             elif res == "not_met":
                 reasons.append(f"{cid}: not met")
-            elif res == "not_checkable":
-                if not c.get("why"):
-                    reasons.append(f"{cid}: not_checkable needs a why")
             else:
-                met += 1
-                cmd = c.get("check", "")
-                if not cmd or TRIVIAL_CHECK.match(cmd):
-                    reasons.append(f"{cid}: check doesn't exercise the change: {cmd!r}")
-                elif locked.get(cid) != cmd:
-                    reasons.append(f"{cid}: check isn't the locked check for this criterion")
-                if c.get("exit") != 0:
-                    reasons.append(f"{cid}: met needs exit 0, got {c.get('exit')!r}")
-        if crit and met == 0:
-            reasons.append("PASS needs at least one met criterion")
+                exit_code = (ev.get("checks", {}).get(cid) or {}).get("exit")
+                if exit_code != 0:
+                    reasons.append(f"{cid}: claimed met, but the evidence shows exit {exit_code!r}")
+        for cid, r in ev.get("checks", {}).items():  # a keep check that broke is a regression, whatever the task
+            if r.get("kind") == "keep" and r.get("exit") != 0 and cid not in need:
+                reasons.append(f"{cid} (keep) broke: exit {r.get('exit')!r}")
+        if not [c for c in need if c not in manual_ids]:
+            reasons.append("PASS needs at least one criterion proven by a check")
+        reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
         if data["missed"]:
             reasons.append("PASS with items in missed")
-        if not data["diff_inside_touch_list"]:
-            reasons.append("diff goes outside the touch list")
-        base = run_meta(rd).get("base")
-        td = tree_dir(rd, root)
-        if base:
-            changed = _git(["diff", "--name-only", base, "HEAD"], cwd=td, check=False).splitlines()
-            outside = [f for f in changed if f and not in_touch_list(f, touch_globs(rd))]
-            if outside:
-                reasons.append(f"files changed outside the touch list: {', '.join(outside[:5])}")
+        review = data.get("review")
+        if not isinstance(review, list) or not review or not all(
+                isinstance(r, dict) and re.search(r".+:\d+", str(r.get("at", ""))) for r in review):
+            reasons.append("PASS needs a diff review: a list of {claim, at: file:line}")
 
     status = "invalid" if reasons else "valid"
-    if not reasons:  # staleness: the verdict must match the code as it is now
-        td = tree_dir(rd, root)
-        cur = _git(["rev-parse", "HEAD^{tree}"], cwd=td, check=False)
-        # Tracked changes only: running checks leaves build output (caches, bytecode) behind.
-        dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=td, check=False)
-        if cur != data["tree_hash"]:
-            status, reasons = "stale", [f"code changed since the verdict (tree {cur[:12]} vs {data['tree_hash'][:12]})"]
+    if not reasons and ev is not None:  # staleness: does the verdict still describe the code?
+        wt = tree_dir(rd, root)
+        head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+        dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False)
+        if ev.get("head") != head:
+            if task != RUN_TASK and ev.get("head") and is_ancestor(ev["head"], head, wt):
+                status, reasons = "superseded", ["later commits build on it; the run verdict decides"]
+            else:
+                status, reasons = "stale", [f"code changed since the verdict ({str(ev.get('head'))[:8]} vs {head[:8]})"]
         elif dirty:
             status, reasons = "stale", ["uncommitted changes in the tree"]
     return {"file": str(path), "verdict": verdict, "status": status, "reasons": reasons}
@@ -546,21 +893,29 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
 def cmd_verdict(a) -> int:
     root = project_root()
     rd = active_run(root)
+    if a.action == "run":
+        if not rd:
+            die("no active run")
+        if not a.file:
+            die("give the task: cupid verdict run T1 (or RUN for the final run verdict)", 2)
+        return evidence_run(root, rd, a.file)
     if a.file:
         p = Path(a.file).resolve()
         rd = rd or p.parent.parent
-        files = [p]
-    else:
-        if not rd:
-            die("no active run")
-        files = list(latest_verdicts(rd).values())
-        if not files:
-            out({"ok": False, "results": [], "detail": "no verdict files: not verified"})
-            return 1
-    results = [check_verdict(f, rd, root) for f in files]
-    ok = all(r["status"] == "valid" for r in results)
-    out({"ok": ok, "results": results})
-    return 0 if ok else 1
+        results = [check_verdict(p, rd, root)]
+        ok = results[0]["status"] in ("valid", "superseded")
+        out({"ok": ok, "results": results})
+        return 0 if ok else 1
+    if not rd:
+        die("no active run")
+    lv = latest_verdicts(rd)
+    results = [check_verdict(f, rd, root) for t, f in sorted(lv.items())]
+    run = next((r for r in results if Path(r["file"]).name.startswith(f"{RUN_TASK}-")), None)
+    verified = bool(run and run["status"] == "valid" and run["verdict"] == "PASS")
+    detail = ("verified: the run verdict is a valid PASS for the current tree" if verified else
+              "not verified: " + ("no run verdict yet" if not run else f"run verdict is {run['verdict']} ({run['status']})"))
+    out({"ok": verified, "detail": detail, "results": results})
+    return 0 if verified else 1
 
 
 # ---------------------------------------------------------------- cupid tidy
@@ -636,7 +991,8 @@ def cmd_local(a) -> int:
     if a.job not in TINY_JOBS:
         die(f"tiny jobs only: {', '.join(TINY_JOBS)}", 2)
     text = Path(a.input).read_text(encoding="utf-8") if a.input != "-" else sys.stdin.read()
-    key = sha256_bytes(f"{a.job}\n{text}".encode())
+    # The key includes the prompt, so changing a job's wording never serves an answer to the old wording.
+    key = sha256_bytes(f"v2\n{a.job}\n{TINY_JOBS[a.job]}\n{text}".encode())
     cache = data_dir() / "cache" / "local" / f"{key}.txt"
     dest = Path(a.output) if a.output else cache
     if cache.exists():  # same job, same content hash: reuse, never stale
@@ -661,8 +1017,8 @@ def cmd_local(a) -> int:
     if answer is None:
         # Plain `claude -p`, not --bare: --bare doesn't use the OAuth sign-in (Stage 0 finding).
         claude = os.environ.get("CUPID_CLAUDE_BIN", "claude")
-        r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[a.job]],
-                           input=text, capture_output=True, text=True, timeout=180)
+        r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[a.job]], input=text, capture_output=True,
+                           text=True, timeout=180, env={**os.environ, "CUPID_NESTED": "1"})
         if r.returncode != 0:
             die(f"haiku fallback failed: {r.stderr.strip()[:300]}")
         answer, source = r.stdout.strip(), "haiku"
@@ -705,13 +1061,20 @@ def hook_main_edit(event: dict, root: Path) -> int:
     """I5: while a run is active, the main session (Lead) edits only inside .cupid/, never a run's worktree."""
     if event.get("agent_id") or event.get("tool_name") not in EDIT_TOOLS:
         return 0
-    if not active_run(root):
+    rd = active_run(root)
+    if not rd:
         return 0
     target = hook_target(event)
+    if target and is_inside(target, rd / "evidence"):
+        return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
     if target and in_cupid_folders(target, root):
         return 0
+    if idle_hours(rd) >= stale_hours():  # a run left behind by a closed session must not lock the project forever
+        print(json.dumps({"systemMessage": f"Cupid.js: run {rd.name} looks abandoned (idle {idle_hours(rd):.0f}h), so "
+                          "this edit is allowed. End it with: cupid state end --status abandoned"}))
+        return 0
     return block(f"Lead can't edit project code during a run (I5). {target} is outside .cupid/. "
-                 "Send the change to Work as a task instead.")
+                 f"Send the change to Work as a task instead, or end run {rd.name} with: cupid state end")
 
 
 def hook_role_scope(event: dict, root: Path) -> int:
@@ -723,6 +1086,8 @@ def hook_role_scope(event: dict, root: Path) -> int:
     if not target:
         return 0
     rd = active_run(root)
+    if rd and is_inside(target, rd / "evidence"):
+        return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
     if role != "work":
         if target and is_inside(target, cupid_dir(root)) and in_cupid_folders(target, root):
             if rd and role != "test" and is_inside(target, rd / "accept"):
@@ -759,18 +1124,70 @@ def hook_folders(event: dict, root: Path) -> int:
     return 0
 
 
-def hook_verdict_shape(event: dict, root: Path) -> int:
-    """I3: when Test stops, check its verdict files; tell Lead through the run's alerts if any is invalid."""
-    if role_of(event) != "test":
-        return 0
+def transcript_usage(path: str | None) -> dict | None:
+    """Sum token usage from a Claude Code transcript (JSONL), counting each API message once."""
+    if not path or not Path(path).is_file():
+        return None
+    seen, tot, models = set(), {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}, set()
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            msg = obj.get("message") if isinstance(obj, dict) else None
+            if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                continue
+            key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
+            if key in seen:
+                continue
+            seen.add(key)
+            u = msg["usage"]
+            tot["input"] += int(u.get("input_tokens") or 0)
+            tot["output"] += int(u.get("output_tokens") or 0)
+            tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
+            tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
+            if msg.get("model"):
+                models.add(msg["model"])
+    tot["total"] = sum(tot.values())
+    tot["models"] = sorted(models)
+    return tot
+
+
+def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
+    """tokens.json in the run folder, keyed per session or subagent, so a repeated hook overwrites, never doubles."""
+    if usage is None:
+        return
+    f = rd / "tokens.json"
+    data = read_json(f, {}) or {}
+    data[key] = {"role": role, **usage, "at": now()}
+    write_json(f, data)
+
+
+def hook_subagent_stop(event: dict, root: Path) -> int:
+    """SubagentStop: record the subagent's tokens; send an invalid verdict back to Test once (I3)."""
     rd = active_run(root)
     if not rd:
         return 0
+    role = role_of(event) or (event.get("agent_type") or "subagent")
+    record_tokens(rd, f"{role}:{event.get('agent_id', '?')}", role,
+                  transcript_usage(event.get("agent_transcript_path")))
+    if role_of(event) != "test":
+        return 0
+    marker = rd / ".verdicts-checked"
+    since = marker.stat().st_mtime if marker.exists() else 0
     bad = []
     for task, f in latest_verdicts(rd).items():
+        if f.stat().st_mtime < since:
+            continue
         r = check_verdict(f, rd, root)
-        if r["status"] != "valid":
-            bad.append(f"{f.name}: {r['status']}: {'; '.join(r['reasons'])}")
+        if r["status"] == "invalid":
+            bad.append(f"{f.name}: {'; '.join(r['reasons'])}")
+    if bad and not event.get("stop_hook_active"):
+        print("Cupid.js: your verdict isn't valid yet. Fix it (or change the verdict), then run "
+              "`cupid verdict check <file>`: " + " | ".join(bad), file=sys.stderr)
+        return 2  # Test keeps going and fixes it; Lead never has to relay
+    marker.write_text(now(), encoding="utf-8")
     if bad:
         with (rd / "alerts.md").open("a", encoding="utf-8") as fh:
             for b in bad:
@@ -780,11 +1197,22 @@ def hook_verdict_shape(event: dict, root: Path) -> int:
     return 0
 
 
+def hook_session_end(event: dict, root: Path) -> int:
+    """SessionEnd: record Lead's own tokens against the active (or last) run."""
+    st = read_json(state_file(root), {}) or {}
+    rid = st.get("active") or st.get("last")
+    rd = cupid_dir(root) / "runs" / rid if rid else None
+    if rd and rd.is_dir():
+        record_tokens(rd, f"lead:{event.get('session_id', '?')}", "lead", transcript_usage(event.get("transcript_path")))
+    return 0
+
+
 HOOKS = {
     "main-edit": hook_main_edit,
     "role-scope": hook_role_scope,
     "folders": hook_folders,
-    "verdict-shape": hook_verdict_shape,
+    "subagent-stop": hook_subagent_stop,
+    "session-end": hook_session_end,
 }
 
 
@@ -793,14 +1221,17 @@ def cmd_hook(a) -> int:
         event = json.loads(sys.stdin.read() or "{}")
     except ValueError:
         return 0  # never break the session on a malformed event
+    if os.environ.get("CUPID_NESTED"):
+        return 0  # a session Cupid itself started (tiny jobs, checks): its guardrails belong to the outer run
     root = project_root(Path(event["cwd"]) if event.get("cwd") else None)
-    # evo:begin (private build only; tools/release.py cuts this block)
-    if a.name == "evo-record":
-        import cupid_evo
-        return cupid_evo.record(root, data_dir())
-    # evo:end
     fn = HOOKS.get(a.name)
-    return fn(event, root) if fn else 0
+    code = fn(event, root) if fn else 0
+    # evo:begin (private build only; tools/release.py cuts this block)
+    if a.name == "session-end":
+        import cupid_evo
+        cupid_evo.record(root, data_dir())
+    # evo:end
+    return code
 
 
 # ---------------------------------------------------------------- main
@@ -812,7 +1243,7 @@ def main(argv=None) -> int:
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
     s.add_argument("sub", nargs="?", choices=["show", "init", "step", "end", "preflight", "worktree", "merge",
-                                              "paths", "read"])
+                                              "rebase", "paths", "read"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -827,7 +1258,7 @@ def main(argv=None) -> int:
     lk.set_defaults(fn=cmd_lock)
 
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
-    vd.add_argument("action", choices=["check"])
+    vd.add_argument("action", choices=["check", "run"])
     vd.add_argument("file", nargs="?")
     vd.set_defaults(fn=cmd_verdict)
 

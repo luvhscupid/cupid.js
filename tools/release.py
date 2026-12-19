@@ -2,7 +2,8 @@
 """Build the public Cupid.js plugin from src/ (decision D7: the public build has no evo code).
 
 Usage: python3 tools/release.py [out_dir]   (default: dist/js)
-Removes skills/evo/, lib/cupid_evo.py and the SessionEnd hook that writes evo records.
+Removes skills/evo/, lib/cupid_evo.py and the evo block in cupid_cli.py. The SessionEnd hook stays:
+in the public build it only records Lead's token use.
 """
 import json
 import re
@@ -28,10 +29,6 @@ def build(out: Path) -> Path:
     text = cli.read_text(encoding="utf-8")
     start, end = text.index("    # evo:begin"), text.index("    # evo:end\n") + len("    # evo:end\n")
     cli.write_text(text[:start] + text[end:], encoding="utf-8")
-    hooks_file = out / "hooks" / "hooks.json"
-    hooks = json.loads(hooks_file.read_text(encoding="utf-8"))
-    hooks["hooks"].pop("SessionEnd", None)
-    hooks_file.write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
     plugin_file = out / ".claude-plugin" / "plugin.json"
     plugin = json.loads(plugin_file.read_text(encoding="utf-8"))
     plugin["description"] = plugin["description"].replace(", /js:evo", "")
