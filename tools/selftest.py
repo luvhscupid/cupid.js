@@ -672,6 +672,17 @@ class EvoTidyReleaseTests(unittest.TestCase):
         self.assertTrue((self.p.root / "notes.md").exists())
         self.assertTrue(list((self.p.data / "trash").rglob("notes.txt")))
 
+    def test_tidy_finds_worktrees_of_ended_runs(self):
+        rd, wt = self.p.exec_run()
+        self.assertEqual(json.loads(self.p.cupid("tidy").stdout)["leftover_worktrees"], [])  # active run: in use
+        self.p.cupid("state", "end", "--status", "stopped")
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertEqual(len(r["leftover_worktrees"]), 1)
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertEqual(len(r["removed_worktrees"]), 1)
+        self.assertFalse(wt.exists())
+        self.assertIn("cupid/", self.p.git("branch", "--list", "cupid/*"))  # the commits stay on the run branch
+
     def test_release_build_has_no_evo(self):
         import release
         out = release.build(self.p.tmp / "dist")

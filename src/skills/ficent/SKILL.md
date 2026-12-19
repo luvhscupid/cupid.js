@@ -12,6 +12,6 @@ user-invocable: false
 - **Read only what's needed:** start from the touch list and Codanna (symbol, callers, impact), then open only the lines you need. Log any full-file fallback.
 - **Caps:** Work's facts report 40 lines, digger findings 40 lines, verdict files only the fields they need.
 - **Reuse only where it saves tokens:** Work and Brain are resumed; Test and /js:read start fresh.
-- **Never delete:** move to the trash in Cupid's data folder with a one-line note why. `cupid tidy --apply` does this.
+- **Never delete:** move to the trash in Cupid's data folder with a one-line note why. `cupid tidy --apply` does this, and removes clean worktrees of ended runs (their branches keep the commits).
 - **One number decides:** tokens per passed task. The hooks count them from the transcripts; `cupid state` shows them.
 - **Codanna sees the main tree:** in a run, read touched files from the worktree directly.

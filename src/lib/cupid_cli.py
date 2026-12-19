@@ -950,7 +950,8 @@ def cmd_tidy(a) -> int:
     cd = cupid_dir(root)
     if cd.is_dir():
         for dirpath, dirnames, filenames in os.walk(cd):
-            dirnames[:] = [d for d in dirnames if d != "wt"]
+            # evidence/ legitimately repeats output across tries; wt/ is project code
+            dirnames[:] = [d for d in dirnames if d not in ("wt", ".basewt", "evidence")]
             if not dirnames and not filenames:
                 empty.append(Path(dirpath))
             for f in filenames:
@@ -962,6 +963,16 @@ def cmd_tidy(a) -> int:
                     dupes.append((p, seen[h]))
                 else:
                     seen[h] = p
+    leftovers, removed = [], []
+    runs = cd / "runs"
+    active = (read_json(state_file(root), {}) or {}).get("active")
+    for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
+        if rd.name != active and (rd / "wt").exists():
+            leftovers.append(str(rd / "wt"))
+            if a.apply:  # the branch keeps the commits; only a clean worktree is removed
+                r = subprocess.run(["git", "worktree", "remove", str(rd / "wt")], cwd=str(root), capture_output=True)
+                if r.returncode == 0:
+                    removed.append(str(rd / "wt"))
     moved = []
     if a.apply and strays:  # duplicates are only flagged: run folders may legitimately repeat a file
         trash = data_dir() / "trash" / now().replace(":", "")
@@ -974,7 +985,8 @@ def cmd_tidy(a) -> int:
             notes.append(f"{dest.name}: {p} ({why})")
         (trash / "notes.txt").write_text("\n".join(notes) + "\n", encoding="utf-8")
     out({"strays": [str(s) for s in strays], "duplicates": [[str(d), str(o)] for d, o in dupes],
-         "empty_folders": [str(e) for e in empty], "moved_to_trash": moved})
+         "empty_folders": [str(e) for e in empty], "moved_to_trash": moved,
+         "leftover_worktrees": leftovers, "removed_worktrees": removed})
     return 0
 
 

@@ -116,8 +116,14 @@ Q1 to Q5 in SPEC section 11. Q1 challenges locked decision D12 for Headroom only
 - Windows path handling in `in_touch_list` and the hooks.
 - The explainer page (`site/`) still describes v0.2 flow; left alone on purpose.
 
-### Where cycle 2 should start
-1. Re-read SPEC v0.3 sections 4 to 7 for anything the run verdict changed that this cycle missed (summary wording, evo's "fails" count now includes run verdicts).
-2. /js:install and skill loading (not yet investigated).
-3. Decide Q3 (fresh checkout) after a real project run; prototype `fresh: true` if caches cause trouble.
-4. Once PC checks 1 to 4 pass, build Q5 (run budget) on the real token numbers.
+### Cycle 2 (same day, short)
+Reread what the run verdict and worktree changes touched elsewhere.
+- **Found:** ended, stopped or abandoned runs left their worktree and branch behind with nothing reporting them; `cupid tidy` flagged identical check output across tries as duplicates (noise).
+- **Changed:** `cupid tidy` lists worktrees of ended runs and `--apply` removes the clean ones (branches keep the commits); `evidence/` is skipped in duplicate detection. SPEC section 3 and the ficent skill updated.
+- **Tested (cloud):** 45 self-tests pass.
+- **Checked and fine:** evo counts run-verdict FAILs as fails (intended); `cupid state` labels the run verdict; the 9.2 rule "Test starts fresh" matches "a fresh Test per verdict".
+
+### Where cycle 3 should start
+1. /js:install and skill loading (not yet investigated).
+2. Decide Q3 (fresh checkout) after a real project run; prototype `fresh: true` if caches cause trouble.
+3. Once PC checks 1 to 4 pass, build Q5 (run budget) on the real token numbers.

@@ -108,7 +108,7 @@ Your version was a goal ("make everything efficient, clean, tidy"). Here it beco
 - Folder rules from section 8. A hook blocks writes of logs or reports outside Cupid's folders.
 - Output budgets: reports stay short, raw logs are written to files and never pasted into Lead's context.
 - **Never delete, move to trash** with a one-line note why. CouncilFlow's 3.0 debate settled on "no auto-deletion of records"; this keeps that.
-- Each run ends with `cupid tidy`: flags stray files, duplicates and empty folders, and lists what it moved.
+- Each run ends with `cupid tidy`: flags stray files, duplicates and empty folders, and lists what it moved. [v0.3] It also lists worktrees left by ended runs; `--apply` removes the clean ones, and the run branch (`cupid/<run>`) keeps their commits.
 
 ---
 
