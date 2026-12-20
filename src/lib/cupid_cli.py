@@ -741,6 +741,37 @@ def verify_spec(rd: Path) -> dict:
     return {"ok": True, "detail": cur}
 
 
+TAGS, CLASSES = {"core", "added", "optional"}, {"guarded", "build", "creative"}
+
+
+def spec_item_problems(spec_text: str) -> list[str]:
+    """The idea tags on `## What` items (ported from CouncilFlow's enhanced prompt, 14 §1a), checked at freeze time.
+    Each item: `- [core|added|optional, guarded|build|creative] what it must achieve`."""
+    m = re.search(r"^##\s*What\b[^\n]*\n(.*?)(?=^##\s|\Z)", spec_text, flags=re.M | re.S)
+    if not m:
+        return ["spec.md has no `## What` section"]
+    items = [ln.strip() for ln in m.group(1).splitlines() if re.match(r"^\s*[-*]\s+", ln)]
+    if not items:
+        return ["`## What` lists no items"]
+    problems, tagged = [], []
+    for ln in items:
+        tm = re.match(r"^[-*]\s+\[\s*(\w+)\s*,\s*(\w+)\s*\]", ln)
+        if not tm or tm.group(1) not in TAGS or tm.group(2) not in CLASSES:
+            problems.append(f"untagged item (needs [core|added|optional, guarded|build|creative]): {ln[:80]}")
+            continue
+        tagged.append((tm.group(1), tm.group(2), ln))
+    added = [x for x in tagged if x[0] == "added"]
+    if len(added) > 3:
+        problems.append(f"{len(added)} added items; at most 3 of Brain's own ideas per spec")
+    problems += [f"an added item can't be guarded (only the user raises a change to a protection): {x[2][:80]}"
+                 for x in added if x[1] == "guarded"]
+    if added and not any(x[0] == "core" and x[1] == "creative" for x in tagged):
+        problems.append("a pure build or fix spec takes no added items; move Brain's ideas to optional")
+    problems += [f"optional item still in the spec: the user approves it (make it core) or it goes: {x[2][:80]}"
+                 for x in tagged if x[0] == "optional"]
+    return problems
+
+
 def accept_entries(rd: Path) -> list[str]:
     acc = rd / "accept"
     files = sorted(p for p in acc.rglob("*") if p.is_file())
@@ -987,6 +1018,9 @@ def cmd_lock(a) -> int:
             die(f"spec.md must open with the line: {SPEC_FIRST_LINE}")
         if not (rd / "touch.txt").exists():
             die("no touch.txt: Brain must list what Work may change")
+        items = spec_item_problems(spec.read_text(encoding="utf-8"))
+        if items:
+            die("the spec's items aren't ready to freeze:\n- " + "\n- ".join(items))
         lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now()}
         write_json(rd / "spec.lock", lock)
         out(lock)

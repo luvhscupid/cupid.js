@@ -27,6 +27,7 @@ CUPID = SRC / "bin" / "cupid"
 sys.path.insert(0, str(SRC / "lib"))
 sys.path.insert(0, str(ROOT / "tools"))
 
+SPEC_OK = "Requires /js:exec\n\n# Demo\n## What\n- [core, build] add() returns the sum\n"
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -84,7 +85,8 @@ class Project:
     def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None):
         assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
         rd = self.run
-        (rd / "spec.md").write_text("Requires /js:exec\n\n# Fix add\n## Acceptance\nC1: add(2, 3) == 5\n")
+        (rd / "spec.md").write_text("Requires /js:exec\n\n# Fix add\n## What\n- [core, build] add() returns the sum\n"
+                                    "## Acceptance\nC1: add(2, 3) == 5\n")
         (rd / "touch.txt").write_text("src/\n")
         (rd / "tasks.md").write_text(tasks)
         assert self.cupid("lock", "spec").returncode == 0
@@ -202,19 +204,40 @@ class StateAndLockTests(unittest.TestCase):
         (rd / "touch.txt").write_text("src/\n")
         (rd / "spec.md").write_text("# no marker\n")
         self.assertNotEqual(self.p.cupid("lock", "spec").returncode, 0)
-        (rd / "spec.md").write_text("Requires /js:exec\n# ok\n")
+        (rd / "spec.md").write_text(SPEC_OK)
         self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
         self.assertEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
-        (rd / "spec.md").write_text("Requires /js:exec\n# changed\n")
+        (rd / "spec.md").write_text(SPEC_OK + "# changed\n")
         self.assertNotEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
 
     def _lockable(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
-        (rd / "spec.md").write_text("Requires /js:exec\n")
+        (rd / "spec.md").write_text(SPEC_OK)
         (rd / "touch.txt").write_text("src/\n")
         self.p.cupid("lock", "spec")
         return rd
+
+    def test_spec_items_need_tags_and_keep_the_users_control(self):
+        # Ported from CouncilFlow's enhanced prompt (14 §1a): Brain's ideas are never passed off as the user's.
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        (rd / "touch.txt").write_text("src/\n")
+        cases = {
+            "- add a dark mode": "untagged item",
+            "- [core, build] fix login\n- [added, build] cache tokens": "pure build or fix",
+            "- [core, creative] new landing page\n- [added, guarded] skip the review step": "can't be guarded",
+            "- [core, creative] page\n" + "".join(f"- [added, creative] idea {i}\n" for i in range(4)): "at most 3",
+            "- [core, build] fix\n- [optional, build] also refactor": "optional item still in the spec",
+        }
+        for items, why in cases.items():
+            (rd / "spec.md").write_text(f"Requires /js:exec\n# T\n## What\n{items}\n## Acceptance\nC1\n")
+            r = self.p.cupid("lock", "spec")
+            self.assertNotEqual(r.returncode, 0, items)
+            self.assertIn(why, r.stderr, items)
+        (rd / "spec.md").write_text("Requires /js:exec\n# T\n## What\n- [core, creative] a new landing page\n"
+                                    "- [added, creative] a subtle hover glow\n## Acceptance\nC1\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
 
     def test_lock_needs_a_worktree_and_refuses_trivial_checks_and_detects_tamper(self):
         rd = self._lockable()
@@ -291,7 +314,7 @@ class StateAndLockTests(unittest.TestCase):
     def test_preflight_reports_missing_tools_and_skills(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
-        (rd / "spec.md").write_text("Requires /js:exec\n")
+        (rd / "spec.md").write_text(SPEC_OK)
         (rd / "touch.txt").write_text("src/\n")
         (rd / "skills.txt").write_text("frontend-design\n")
         self.p.cupid("lock", "spec")

@@ -31,7 +31,7 @@ Requires /js:exec
 
 # <title>
 ## Why            (the user's why, quoted from brief.md)
-## What           (what gets built, in plain words)
+## What           (one tagged item per line, see below)
 ## Acceptance     (C1, C2, ... each one checkable by a command; say which ones are new behaviour
                   and which must keep working; anything only a person can judge is marked manual)
 ## Dependencies   (same as deps.txt, or "none")
@@ -39,6 +39,18 @@ Requires /js:exec
 ## Out of scope
 ## Risks
 ```
+
+## Tagging what gets built (from CouncilFlow's enhanced prompt)
+Every item under `## What` is `- [tag, class] what it must achieve` (what, never how; the how is the plan's job).
+- **tag:** `core` (the user asked for it, or a core item needs it), `added` (your idea; never presented as the user's) or `optional` (not built unless the user approves it). Before the spec is frozen, every optional item is either approved by the user (it becomes core) or removed.
+- **class:** `guarded` (touches a gate, permission, verification step, deletion or deployment: the protection is never weakened), `build` (feature or fix: tight scope) or `creative` (look, experience, concept: explore boldly).
+- An idea is `added` only if it names the intent it serves and what's lost without it, doesn't roughly double the work, and adds no new system (accounts, auth, backend, analytics, a new service or dependency). At most 3.
+- An `added` item is never `guarded`: only the user raises a change to a protection. List any you think is needed under Risks.
+- If no core item is creative (a pure build or fix), there are no added items; your ideas go to optional.
+- Start the spec's Why with the user's strongest words at full ambition. Ambition is for the idea; the build stays minimal.
+- Any claim that something "already exists" cites the `file:line` that proves it, or it's planned as missing.
+- End with `## What the prompt missed`: gaps you found in what the user asked.
+`cupid lock spec` refuses a spec that breaks these.
 
 ## Rules
 - You never run project code (I6): no Bash. Read with Codanna, Read, Grep and Glob.
