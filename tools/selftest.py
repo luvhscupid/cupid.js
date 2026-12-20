@@ -545,6 +545,32 @@ class HookTests(unittest.TestCase):
         self.assertEqual(json.loads((self.rd / "tokens.json").read_text())["lead:s1"]["role"], "lead")
         self.assertIn("Tokens", self.p.cupid("state").stdout)
 
+    def test_parallel_stops_keep_every_token_entry(self):
+        # Ported from CouncilFlow: atomic writes and a lock. Before, 12 diggers stopping together kept as few as 2.
+        tr = self.p.tmp / "t.jsonl"
+        tr.write_text(json.dumps({"message": {"id": "m", "usage": {"input_tokens": 1}}}))
+        procs = [subprocess.Popen([str(CUPID), "hook", "subagent-stop"], stdin=subprocess.PIPE, cwd=self.p.root,
+                                  env=self.p.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(12)]
+        for i, pr in enumerate(procs):
+            pr.stdin.write(json.dumps({"hook_event_name": "SubagentStop", "agent_id": f"d{i}", "agent_type": "js:digger",
+                                       "agent_transcript_path": str(tr), "cwd": str(self.p.root)}).encode())
+            pr.stdin.close()
+        for pr in procs:
+            pr.wait()
+        self.assertEqual(len(json.loads((self.rd / "tokens.json").read_text())), 12)
+        leftovers = list(self.rd.glob("*.tmp")) + list(self.rd.glob(".*.tmp")) + list(self.rd.glob("*.json.lock"))
+        self.assertEqual(leftovers, [])
+
+    def test_a_dead_writers_lock_is_cleared(self):
+        import cupid_cli
+        target = self.p.tmp / "x.json"
+        lock = self.p.tmp / "x.json.lock"
+        lock.write_text("{}")
+        os.utime(lock, (0, 0))  # left by a process that died long ago
+        cupid_cli.update_json(target, lambda d: d.__setitem__("k", 1))
+        self.assertEqual(json.loads(target.read_text()), {"k": 1})
+        self.assertFalse(lock.exists())
+
     def test_abandoned_run_stops_blocking(self):
         self.assertIn("End it first", self.p.cupid("state", "init", "other").stderr)
         self.p.data.mkdir(exist_ok=True)

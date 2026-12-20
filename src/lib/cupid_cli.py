@@ -17,6 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -132,9 +134,67 @@ def read_json(p: Path, default=None):
         return default
 
 
-def write_json(p: Path, obj) -> None:
+def write_text_atomic(p: Path, text: str) -> None:
+    """Write via a temp file and rename, so a crash never leaves half a file (ported from CouncilFlow 3.0's state.py)."""
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def write_json(p: Path, obj) -> None:
+    write_text_atomic(p, json.dumps(obj, indent=2) + "\n")
+
+
+class LockTimeout(Exception):
+    pass
+
+
+LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds; locks only cover a read-modify-write, never a long command
+
+
+@contextmanager
+def locked(p: Path):
+    """Exclusive lock for one read-modify-write of `p` (ported from CouncilFlow's run lock, made short-lived).
+    Parallel hooks (a swarm of diggers stopping at once) otherwise overwrite each other's updates. A lock older than
+    LOCK_STALE belongs to a process that died mid-update and is cleared; no PID probing, which isn't safe on Windows."""
+    lock = p.with_name(p.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > deadline:
+                raise LockTimeout(f"{lock} is held by another process")
+            time.sleep(0.02)
+    try:
+        os.write(fd, json.dumps({"pid": os.getpid(), "at": now()}).encode())
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def update_json(p: Path, change, default=None):
+    """Locked read-modify-write: `change(data)` mutates the loaded object, which is then written atomically."""
+    with locked(p):
+        data = read_json(p, default if default is not None else {})
+        if data is None:
+            data = default if default is not None else {}
+        change(data)
+        write_json(p, data)
+        return data
 
 
 def out(obj) -> None:
@@ -1186,10 +1246,11 @@ def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
     """tokens.json in the run folder, keyed per session or subagent, so a repeated hook overwrites, never doubles."""
     if usage is None:
         return
-    f = rd / "tokens.json"
-    data = read_json(f, {}) or {}
-    data[key] = {"role": role, **usage, "at": now()}
-    write_json(f, data)
+    entry = {"role": role, **usage, "at": now()}
+    try:
+        update_json(rd / "tokens.json", lambda d: d.__setitem__(key, entry))
+    except LockTimeout as e:
+        log_line("hooks.log", f"tokens for {key} not recorded: {e}")
 
 
 def hook_subagent_stop(event: dict, root: Path) -> int:

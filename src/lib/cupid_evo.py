@@ -43,6 +43,16 @@ def _tokens(rd: Path) -> dict:
 
 
 def record(root: Path, data: Path) -> int:
+    """One recorder at a time: two sessions ending together must not lose a run or a count."""
+    try:
+        with c.locked(data / "evo" / "counter.json"):
+            return _record(root, data)
+    except c.LockTimeout as e:
+        c.log_line("hooks.log", f"evo record skipped: {e}")
+        return 0
+
+
+def _record(root: Path, data: Path) -> int:
     runs = root / ".cupid" / "runs"
     if not runs.is_dir():
         return 0
