@@ -29,7 +29,7 @@ Turn each criterion into an executable check that runs from the worktree root (`
             {"id": "C3", "manual": "needs a live payment key"}]}
 ```
 - `setup` installs the project's own dependencies in the fresh worktree (it has no `node_modules`, `.venv` and so on). Leave it out if nothing is needed.
-- `change` checks are for new behaviour: they must fail on the base tree. `keep` checks are for behaviour that must not break: they must pass on the base tree. `manual` is only for what no command can check; the user checks those.
+- `change` checks are for new behaviour: they must fail on the base tree. `keep` checks are for behaviour that must not break: they must pass on the base tree. `manual` only for the criteria the spec marks `(manual)`, no others: the helper refuses a mismatch.
 - `cupid lock checks` runs setup and every check on the untouched base tree first and refuses a `change` check that already passes (it can't tell the change apart) or a `keep` check that fails. Fix the check, never the code.
 - Reply with the lock hash.
 

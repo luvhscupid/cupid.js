@@ -11,6 +11,10 @@ Status words used below:
 
 An implemented feature is not a verified feature. Nothing here has run inside a live Claude Code session yet except the Stage 0 checks listed in SPEC section 12.
 
+## Rule for every cycle: built for cheap models (owner, Dec 20)
+
+Cupid.js exists to make cheap and weak models do the work properly; the rigid structure is the point. Before any change, ask: does this still work when the model filling the role is weak? A step that needs a strong model's judgment becomes a mechanical check or gets rewritten. Any change that loosens structure is listed under "Loosenings" in its cycle, with why and what would tighten it again.
+
 ---
 
 ## Cycle 1 (Dec 19, 2026)
@@ -241,3 +245,44 @@ The 8 checks listed in cycle 1, plus: the three-way token measurement (context-m
 2. With real token numbers: Q5 (run budget), then whether anything beyond context-mode is worth building (squeezing repeated JSON or log lines under its 4 KB trigger).
 3. Q3 (fresh checkout per evidence run) after a real project run shows whether build caches cause trouble.
 4. Update the explainer page (`site/`) to the successor design once the owner wants it changed.
+
+---
+
+## Cycle 6 (Dec 20, 2026): audit against the cheap-model rule
+
+Owner (Dec 20, his words): "the core idea was to make cheap and every dumb model AI work properly hence why the council was rigid because if you use opus, opus says it's hard to do because it can do it by itself and it's forgot about that". Recorded at the top of SPEC.md and of this ledger as the rule above all.
+
+### Audit: where the design leaned on a strong model, and what replaced it
+
+| # | Where | What it trusted | Now | Status |
+|---|---|---|---|---|
+| A1 | Brain's spec | That Brain writes every section, maps tasks and sizes them | `cupid lock spec` refuses missing sections, no criteria ids, unsized or unmapped tasks, unknown or uncovered criteria, touch paths outside the repo, missing skills.txt or deps.txt; tasks.md and deps.txt hashed | Implemented, tested |
+| A2 | Test's lock | That Test writes one check per criterion | checks.json ids must equal the spec's Acceptance ids | Implemented, tested |
+| A3 | Test's lock | That Test only marks truly untestable criteria manual | Manual only where the spec marks `(manual)` | Implemented, tested |
+| A4 | Work's report | Work's own list of changed files and commit | Report required; commit and the exact file list compared with git | Implemented, tested |
+| A5 | Retry budget | Lead counting to 3 | `cupid verdict run` refuses a 4th try without the user's recorded yes | Implemented, tested |
+| A6 | Test's review | That cited lines are real | Every `file:line` in a PASS review must exist in the judged commit | Implemented, tested |
+| A7 | Touch list | Lead judging whether a path "stays inside the spec" (my v0.3 design) | `cupid lock touch --approved "<user's words>"`; hand edits flagged | Implemented, tested |
+| A8 | dig | The root re-reading each digger quote | `cupid state confirm` checks quotes mechanically | Implemented, tested |
+| A9 | Every role | Following steps it might find unnecessary | Each agent file opens with the rule; Lead's loop is fixed (`cupid state next`, do it, repeat) | Text; can only be judged by live runs with weak models |
+
+### Loosenings made earlier on this branch (flagged)
+
+| Cycle | Change | Why it loosened structure | Status |
+|---|---|---|---|
+| 1 (v0.3) | Lead could widen the touch list on its own judgment | A judgment call a weak Lead gets wrong | **Reverted** (A7) |
+| 1 | Agents use `disallowedTools` instead of a `tools` allowlist | Roles see every other tool, so a weak model has more ways to wander | **Open**: done so Codanna's MCP tools reach the roles. On the PC, find the plugin MCP tool prefix, then go back to an allowlist plus `mcp__<prefix>__*` |
+| 1 | A run idle for 12 hours stops blocking edits | A guard that switches itself off | **Kept, flagged**: mechanical (time-based), and the alternative was a forgotten run blocking every edit forever |
+| 5 | `cupid state skip` and every `--approved` record the user's words as Lead reports them | Cupid can't verify the user said them | **Kept, flagged**: the words are stored verbatim for audit; the only way to close it is the user confirming in the app, outside the plugin |
+| 4 | `cupid state next` is a reading, never a gate | A weak Lead can ignore it | **Fine**: the helper's gates (verify, merge, lock, extra-try) still refuse whatever matters |
+
+### Not changed, with reason
+- **Model tiers (9.1)** stay as the owner set them on Dec 19. The rule says structure must hold on the cheapest tier, not that every role must use it.
+- **Brain's ideas and Lead's talk with the user** stay judgment work; the tags and the freeze checks bound them.
+
+### Tests and pushes
+- Self-tests: 66 pass, 1 skipped (FastAPI not installed). Validator passes for src, the marketplace and the release build.
+- Commits: `7d691ea` (mechanical checks), `b19cfd2` (rule in every role, Lead's loop), and the manual-marker check with this documentation.
+
+### Needs the PC to prove the rule
+Run one small task with Work and Test on Haiku (`model:` override per task) and see whether the checks catch what a weak model gets wrong. That is the real test of this cycle; the cloud tests only prove the checks themselves.

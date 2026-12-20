@@ -586,6 +586,17 @@ class CheapModelTests(unittest.TestCase):
         (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
         self.assertIn("missing: C2", self.p.cupid("lock", "checks").stderr)
 
+    def test_test_cant_make_a_hard_criterion_manual(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add works\nC2: sub works", tasks="## T1 fix (tiny)\nCriteria: C1, C2\n")
+        self.p.cupid("lock", "spec")
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps({"checks": [
+            {"id": "C1", "run": "python3 ../accept/t.py"}, {"id": "C2", "manual": "too hard to test"}]}))
+        self.assertIn("marked manual in checks.json only: C2", self.p.cupid("lock", "checks").stderr)
+
     def test_works_self_report_is_compared_with_git(self):
         rd, wt = self.p.exec_run()
         self.assertIn("no Work report for T1", " ".join(self.p.evidence()["problems"]))
@@ -742,7 +753,7 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.p.verdict(f2)[0], 0)
 
     def test_manual_criteria(self):
-        rd, wt = self.p.exec_run(acceptance="C1: add(2, 3) == 5\nC2: looks right on a phone",
+        rd, wt = self.p.exec_run(acceptance="C1: add(2, 3) == 5\nC2 (manual): looks right on a phone",
                                  tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 phone look (tiny)\nCriteria: C2\n",
                                  checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},
                                                     {"id": "C2", "manual": "looks right on a phone"}]})

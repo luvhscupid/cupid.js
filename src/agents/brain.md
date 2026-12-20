@@ -34,8 +34,8 @@ Requires /js:exec
 # <title>
 ## Why            (the user's why, quoted from brief.md)
 ## What           (one tagged item per line, see below)
-## Acceptance     (C1, C2, ... each one checkable by a command; say which ones are new behaviour
-                  and which must keep working; anything only a person can judge is marked manual)
+## Acceptance     (one line each: `C1: ...`; checkable by a command; say which are new behaviour and
+                  which must keep working; write `C3 (manual): ...` for anything only a person can judge)
 ## Dependencies   (same as deps.txt, or "none")
 ## Touch list     (same as touch.txt)
 ## Out of scope

@@ -16,6 +16,14 @@ Your Dec 19 spec, rebuilt to keep its intent and close the holes CouncilFlow fel
 
 ---
 
+## The rule above all: built for cheap models [Dec 20, your words]
+
+Cupid.js exists to make cheap and weak models (Haiku, a local model) do the work properly. The rigid structure is the point, not overhead: a strong model like Opus tends to call it unnecessary because it could do the task alone, and that's exactly how the structure gets lost. So:
+- **Every step is spelled out and checked by the helper**, never left to a model's judgment or self-report. If a rule can only be followed by a smart model, it's rewritten until a weak one can follow it, or it becomes a check.
+- **Roles follow every step as written**, even when they could skip it. Every agent file says so, and Lead's loop is fixed: `cupid state next`, do that step, repeat.
+- **Model choice (9.1) is a cost and quality knob, never a reason to relax structure.** Any role must still work, and fail safely, on the cheapest tier.
+- **A design change is judged by this rule first:** does it still work when the model filling the role is weak? Anything that loosens structure is flagged in design-evolution.md.
+
 ## 0. What Cupid.js is
 
 A Claude Code plugin ("js" means "just") with four roles, two abilities and five modes. It has the same purpose as CouncilFlow, built from scratch: you talk to one Lead, a Brain thinks with you, a Work role builds production-grade code, and a Test role proves or rejects it. The difference from CouncilFlow is that "verified" has to mean the code is right, not that the records agree with each other.
@@ -142,7 +150,7 @@ Steps, in order:
 2. **Staleness check** [NEW]: if the code changed since the spec was written, Brain re-checks the spec first.
 3. **Worktree, spec check and red-first lock** (Test) [v0.3: the worktree comes first, so checks are proven on the base tree].
 4. **Work loop**: tasks one by one in the same Work session, each try its own commit, inside a git worktree (decision D4). Lead sends a fixed task packet (task, try, run folder, worktree, criteria, FAIL evidence paths) [v0.3].
-5. **Verdict** per task (fresh Test, helper evidence). FAIL goes back to Work with evidence. Retry budget 3 per task (D5). Then Lead asks you with options. Never a silent stop.
+5. **Verdict** per task (fresh Test, helper evidence). FAIL goes back to Work with evidence. Retry budget 3 per task (D5), enforced by the helper [Dec 20]: a 4th try needs your yes, recorded with `--extra-try --approved`. Never a silent stop.
 6. **Run verdict** [v0.3]: every criterion against the final tree. Task verdicts that later commits build on are "superseded", not stale; the run verdict is the proof.
 7. **Merge** [v0.3]: only if your branch is still at the run's base commit, on the same branch, with no uncommitted changes. Otherwise Lead offers `cupid state rebase` (then a new run verdict) or waiting. After the merge the helper confirms the landed tree is the verified tree.
 8. **Summary** (Lead): what was built, the run verdict quoted, every manual criterion listed as "needs your eyes", Lead's decisions, what wasn't done, tokens per role.
@@ -158,7 +166,7 @@ Steps, in order:
 
 **SPEC_GAP mid-run** [v0.3]: the loop stops. Brain revises the spec; Lead shows you what changed in the spec and criteria and needs your yes (you approved the old one); the spec is re-frozen and Test re-locks with `--force` (the old lock is kept; the new checks are proven red-first on a throwaway checkout of the base commit, since the worktree already holds Work's commits). Verdicts under the old lock no longer count; Work's commits stay. A SPEC_GAP doesn't use up Work's retries.
 
-**BLOCKED for the touch list** [v0.3]: Lead may approve a wider touch list that stays inside the spec's What, records the decision and reports it in the summary. Anything that changes what gets built or the criteria needs your yes. During a run `touch.txt` is the authoritative touch list (the evidence is checked against it); the copy in `spec.md` is what you approved, and every widening since is a logged decision.
+**BLOCKED for the touch list** [v0.3, tightened Dec 20]: a wider touch list needs your yes, recorded with `cupid lock touch <path> --approved "<your words>"`. v0.3 let Lead decide whether a path "stays inside the spec's What"; that was a judgment call a weak model can't make reliably, so it's gone. A hand edit of `touch.txt` is flagged by the evidence. Anything that changes what gets built or the criteria goes back to Brain and you.
 
 Lead's only job here is holding why the run exists [YOURS]. That's the separation that stops context rot.
 
@@ -248,6 +256,8 @@ Lead's only job here is holding why the run exists [YOURS]. That's the separatio
 - A **task verdict** covers the criteria `tasks.md` maps to that task. The **run verdict** (`task: "RUN"`) covers every criterion on the final tree.
 - `met` needs exit 0 in the evidence. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
 - **A FAIL locks its try** [Dec 20, ported from CouncilFlow]: once a valid FAIL verdict for a task and try has been seen, a PASS for that same try is invalid. Asking Test again until it says PASS isn't a new try; new evidence from a new Work commit is.
+
+**Checked mechanically, so a weak model can't slip** [Dec 20, the cheap-model rule]: the spec's shape (sections, criteria ids, every task sized and mapped, touch paths inside the repo); exactly one check per criterion, and manual only where the spec says `(manual)`; Work's report must name its commit and exactly the files git shows changed; every `file:line` a PASS review cites must exist in the judged commit; digger quotes are confirmed with `cupid state confirm`; the touch list, tasks and dependencies can't change after freezing without a recorded yes.
 
 **Counts as proof**
 - Evidence the helper recorded by running a locked check against the exact commit, with its exit code.

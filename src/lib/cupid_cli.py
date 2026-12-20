@@ -1113,6 +1113,16 @@ def lock_checks(root: Path, rd: Path, force: bool) -> int:
         missing, extra = sorted(want - ids), sorted(ids - want)
         die("checks.json must have exactly one check per criterion in the spec's Acceptance"
             + (f"; missing: {', '.join(missing)}" if missing else "") + (f"; not in the spec: {', '.join(extra)}" if extra else ""))
+    # Only the spec the user approved decides what a person checks by eye; Test can't make a hard criterion manual.
+    sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") or "" if (rd / "spec.md").exists() else ""
+    spec_manual = {c for ln in sec.splitlines() if re.search(r"\bmanual\b", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    check_manual = {c["id"] for c in spec["checks"] if "manual" in c}
+    if want and check_manual != spec_manual:
+        die("manual checks must match the criteria the spec marks manual"
+            + (f"; marked manual in checks.json only: {', '.join(sorted(check_manual - spec_manual))}"
+               if check_manual - spec_manual else "")
+            + (f"; manual in the spec but given a command: {', '.join(sorted(spec_manual - check_manual))}"
+               if spec_manual - check_manual else ""))
     mapping = task_criteria(rd)
     if len(mapping) > 1:
         unmapped_tasks = [t for t, cs in mapping.items() if not cs]
