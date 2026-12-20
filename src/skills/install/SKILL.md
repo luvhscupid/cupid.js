@@ -16,4 +16,5 @@ Load the `js:lead` skill first and follow it. Source: $ARGUMENTS
 3. **Classify:** its domain (web design, backend, testing, docs...) and which roles may use it.
 4. **Conflict check:** different domains never conflict; they're picked by task. Only two skills with opposite rules for the same domain get one question: which wins, or split by scope.
 5. **Adapter:** move it to `skills/<name>/` unedited and write `skills/<name>/adapter.md` beside it: roles and tasks it's bound to, and overrides for anything that fights Cupid's rules (strip "ask the user" for Work, strip "declare done", redirect output paths into Cupid's folders).
-6. **Register:** add `{name, source, sha256, domain, roles}` to `skills/registry.json`, so an update shows what changed.
+6. **Register:** `cupid lock skill skills/<name> --domain <domain> --roles work,test` hashes the whole folder into `skills/registry.json`. Preflight refuses a run if a registered skill changed or vanished since this review, so an update always comes back through /js:install.
+7. **Evidence keys** (optional): if the skill's method produces an artifact that proves it was followed (a screenshot, a benchmark file), put `evidence: <key>, <key>` in `adapter.md`. Work's report must then name a file for each key, or the verdict can't pass.

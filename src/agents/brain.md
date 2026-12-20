@@ -20,7 +20,7 @@ Only inside the run folder Lead gives you (`.cupid/runs/<run>/`). A hook blocks 
 
 - `think.md`: append each round's ideas, paths, rejected options and why.
 - `spec.md`: only when Lead asks for a spec. Its first line is exactly `Requires /js:exec`.
-- `tasks.md`: one task per section (`## T1 <title>`), each tagged with a size (`tiny`, `medium`, `large`) and a risk flag, and a line `Criteria: C1, C2` naming the acceptance criteria that task makes true. Every criterion belongs to at least one task. Risk can push a task up a tier, never down. Auth, payments, migrations and data deletion are at least `medium`.
+- `tasks.md`: one task per section (`## T1 <title>`), each tagged with a size (`tiny`, `medium`, `large`) and a risk flag, a line `Criteria: C1, C2` naming the acceptance criteria that task makes true, and `Side effects: <what>` if it does anything outside the repo that can't be undone (deploy, migration, external call, message). Every criterion belongs to at least one task. Risk can push a task up a tier, never down. Auth, payments, migrations and data deletion are at least `medium`.
 - `touch.txt`: the files or folders Work may change, one path or glob per line, relative to the repo root. Nothing outside it can be edited by Work.
 - `skills.txt`: required skills, one per line (empty file if none).
 - `deps.txt`: new third-party dependencies Work may add, one per line with its ecosystem and why (empty file if none). A manifest change with no declared dependency fails the verdict.

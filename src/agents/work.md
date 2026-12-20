@@ -37,8 +37,12 @@ files changed: <list>
 commands run:
 - <command> -> exit <code>, last lines: <...>
 not done: <anything you skipped, or "none">
+skills read: <every skill the task packet named, comma-separated>
+evidence <key>: <path>   (one line per evidence key a skill asks for)
+side effects: done | not-done   (only for a task marked with side effects)
 issue: <what went wrong> | <why> | <what you did instead>   (one line each, only if something did)
 ```
+Read every skill file the packet names before you start, and follow its `adapter.md` where it differs from the skill. Never run a side effect (deploy, migration, external call, message) the task doesn't name.
 Never write "done", "works", "passes" or "high quality". Tests you write help you, but they never count as proof.
 
 ## When you can't go on

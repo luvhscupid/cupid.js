@@ -32,6 +32,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 
 ## Helpers (on PATH)
 - `cupid state next` (the one next step), `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
+- `cupid state skip <item> --reason "..."` (only on the user's word), `cupid state skills`, `cupid state finalize`, `cupid lock skill <folder>`
 - `cupid state preflight`, `cupid state worktree`, `cupid state merge`, `cupid state rebase`, `cupid state paths`, `cupid state read`
 - `cupid lock spec`, `cupid lock checks [--force]`, `cupid lock verify`
 - `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: is the run verified now?)

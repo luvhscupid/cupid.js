@@ -18,6 +18,7 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 `cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present.
 - Missing skills: ask the user once, here, then run the /js:install flow. No downloads later in the run.
 - Codanna or context-mode missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
+- If the user chooses to go on without a missing tool or skill: `cupid state skip <item> --reason "<their words>"`. Only that item is waived; state.md and the summary then lead with what the run lost ("Degraded guarantees"). The spec, the locks, the checks and the verdicts can never be skipped.
 
 ## 2. Staleness
 If preflight reports the code changed since the spec was frozen, send the spec back to Brain to re-check before going on.
@@ -29,7 +30,8 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 
 ## 4. Work loop
 - Start **one** Work (`js:work`) for the whole run. Send tasks one by one with SendMessage, as a task packet:
-  `Task <id> try <n>. Re-read spec.md and ledger.md first. Run folder: <path>. Worktree: <path>. Criteria: <ids>. FAIL evidence to fix: <evidence and verdict paths, or none>.`
+  `Task <id> try <n>. Re-read spec.md and ledger.md first. Run folder: <path>. Worktree: <path>. Criteria: <ids>. Skills to read: <files from cupid state skills>. Side effects: <from tasks.md, or none>. FAIL evidence to fix: <evidence and verdict paths, or none>.`
+- **Side effects** (a deploy, migration, external call or message, marked in tasks.md): before a retry, ask the user what actually happened in the last try and log it: `cupid state step "side effects T<n> try <k>: done|not-done|unknown"`. Unknown stops the run with options; a retry could repeat it. `cupid state next` won't move on without the answer.
 - Pick the model per task tier; risk can only push it up.
 - `BLOCKED` from Work comes to you. A wider touch list that stays inside the spec's What: you may decide, record it with `cupid state step "decision: ..."` and say it in the summary. Anything that changes what gets built or the criteria: ask the user.
 - If Work is lost (your session restarted, the agent id no longer answers), start a fresh Work with the same packet. The files carry the run, not the session.
@@ -42,6 +44,7 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 ## 6. Run verdict, merge and summary
 - When every task has a PASS: a fresh Test judges the final tree with `cupid verdict run RUN` and writes `verdict/RUN-<try>.json` covering every criterion. Task verdicts are the path; the run verdict is the proof.
 - `cupid verdict check` must report `verified`. Then `cupid state merge`. It refuses if your branch moved or has uncommitted changes; offer the user `cupid state rebase` (then a new run verdict) or waiting.
-- Write `summary.md`: what was built, the run verdict quoted, every `manual` criterion listed as "not verified by a check, needs your eyes", decisions you made, what wasn't done, and the tokens from `cupid state`. Tell the user.
+- **Finalize (report only):** refresh Codanna's index (`codanna index`), then start Brain with the architecture skills if installed (`codebase-design`, `improve-codebase-architecture`): a read-only review into a file, its questions written down, never asked live. Then `cupid state finalize --review <file> [--backlog <file>] --reindexed done|unavailable`, or `--skip` for a quick run. It refuses if any code changed since the merge. A proposal the user wants becomes a new run.
+- Write `summary.md`: degraded guarantees first if any, what was built, the run verdict quoted, every `manual` criterion listed as "not verified by a check, needs your eyes", decisions you made, what wasn't done, the review's top proposals, and the tokens from `cupid state`. Tell the user.
 - A failed run also gets `incident.md`.
 - `cupid state end --status passed|failed|stopped` writes `lessons.md` (what went wrong and why, from verdicts, evidence, Work's `issue:` lines, alerts and your logged corrections and decisions) and adds it once to `.cupid/lessons.md`. Show the user the lessons as a short "fix it?" list; a yes becomes a new run, never a silent edit. Then `cupid tidy`.
