@@ -146,12 +146,12 @@ Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successo
 | "No core gate depends on a hook" | Silent loss of guarantees when hooks don't fire or differ by host | **Adopt** as a principle; already true of Cupid's verify and merge | **Written into SPEC section 7** |
 | `checkpoint.md` (2 KB or less) and `cf next` (pointer-only next step) | Lead context rot; slow resume after compaction | **Port**: cap `state.md`, add the exact next step | **Ported** `0db597f` (cycle 4); tested |
 | Lessons: every role's `issues` plus pauses, gaps and failed attempts, collected for the Lead's "fix it?" list | Repeating the same mistake across runs | **Port**: from verdicts, evidence, BLOCKED reports, alerts, Lead's log | **Ported** `7abcc2a` (cycle 4); tested |
-| Pause and resume (`retry`, `skip` with override, `abort`) with a "Degraded guarantees" list | Losing work when a tool breaks; silent degradation | **Adapt**: D12 already pauses; add the recorded skip override and the summary list | Open |
-| Interrupted attempt (`tree_state_id`, `partial_state`) and the side-effect rule (resume refused until the owner says what happened) | Re-running half-done work blindly; repeating a deploy or migration | **Adapt**: the worktree keeps Work's edits; port the side-effect rule into the task packet | Open |
+| Pause and resume (`retry`, `skip` with override, `abort`) with a "Degraded guarantees" list | Losing work when a tool breaks; silent degradation | **Adapt**: D12 already pauses; add the recorded skip override and the summary list | **Ported** `0d83259` (cycle 5); tested |
+| Interrupted attempt (`tree_state_id`, `partial_state`) and the side-effect rule (resume refused until the owner says what happened) | Re-running half-done work blindly; repeating a deploy or migration | **Adapt**: the worktree keeps Work's edits; port the side-effect rule into the task packet | **Ported** `0d83259`, `c829bf0` (cycle 5); tested |
 | Enhanced prompt tags (`core`/`added`/`optional`; `guarded`/`build`/`creative`; at most 3 `added`) | Lead ideas passed off as owner requirements; protection weakened in "creative" work | **Port** into Brain's spec format, with the control-protecting rules checked at freeze | **Ported** `7e03e44` (cycle 4); tested |
 | Findings cache with file-hash staleness, "advice, never evidence" | Fresh roles re-exploring the same code | **Adapt** with the cache rules in SPEC 9.4; overlaps context-mode's index, so measure first | Deferred |
-| `FINALIZE`: re-index and a report-only architecture review (owner's OD-1) | The codebase drifting messier run by run | **Port** later; the owner asked for it in CouncilFlow | Deferred |
-| Skills profile, delivery and acknowledgement (`skills_read`), skill evidence keys, `cf skills add` adapter | A chosen skill silently not used | **Adapt** into /js:install (not yet investigated in Cupid) | Next after the checkpoint |
+| `FINALIZE`: re-index and a report-only architecture review (owner's OD-1) | The codebase drifting messier run by run | **Port**; the owner asked for it in CouncilFlow | **Ported** `0d83259` (cycle 5); tested |
+| Skills profile, delivery and acknowledgement (`skills_read`), skill evidence keys, `cf skills add` adapter | A chosen skill silently not used | **Adapt** into /js:install: register with a hash, deliver in the packet, confirm, evidence keys | **Ported** `0d83259` (cycle 5); tested. Profile merge (global plus repo), conditional skills and conflict detection not ported: /js:install's own conflict check covers the case the owner described |
 | Mutation probe (revert the change; every command must fail) | Tautological checks | **Equivalent already**: red-first proves the same on the base tree, earlier and cheaper. Keep mutation as a deferred opt-in | Not ported |
 | Criteria pin, start snapshot, scope gate | Weakened criteria; blaming the owner's dirty files on the Worker; edits out of scope | **Equivalent already**: `spec.lock` and `accept.lock`, the worktree plus clean preflight, the touch-list check in evidence | Not needed |
 | Nonce bound to a dispatch | Stale or hand-written verdicts | **Mostly equivalent**: verdicts must cite helper evidence by sha256. A nonce would also prove which Test wrote it; deferred | Deferred |
@@ -200,9 +200,44 @@ Owner (Dec 20): keep using context-mode, don't rebuild it; go ahead with the nex
 
 **Self-tests:** 53 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
 
-### Where cycle 5 should start
-1. /js:install with CouncilFlow's skill delivery and acknowledgement (`skills_read`), skill evidence keys and its `cf skills add` adapter.
-2. Pause and resume: a recorded skip override and a "Degraded guarantees" list in the summary.
-3. The side-effect rule in the task packet (resume refused until the user says what happened).
-4. FINALIZE: re-index and a report-only architecture review (the owner's CouncilFlow OD-1).
-5. On the PC: the 8 checks from cycle 1 and the three-way token measurement.
+
+---
+
+## Cycle 5 (Dec 20, 2026): the last planned ports, then a review pass
+
+Owner (Dec 20): yes to this stage, then keep going to the end without asking between stages unless his approval is really needed.
+
+| Port | From CouncilFlow | How it landed | Tested (cloud) |
+|---|---|---|---|
+| Skill delivery | Skills profile, `skills_read`, evidence keys, `strict_pins` | `cupid lock skill` registers a reviewed skill from the store with a hash over its files, roles and evidence keys; preflight refuses changed or missing skills (pins always on: cheap, and the owner wanted updates to come back through review); `cupid state skills` lists what goes in the packet; evidence flags unconfirmed skills and missing evidence files | Register, refuse from quarantine, deliver, flag, accept, refuse a changed skill |
+| Skip with override | `cf resume --decision skip --override`, "Degraded guarantees" | `cupid state skip <item> --reason`, only for Codanna, context-mode or a run skill; state.md leads with what was lost; logged as a decision so lessons carry it | Refuses without a reason and for non-skippable items; waives only the named item |
+| Side effects | `side_effect: true`, resume refused until the owner states what happened | `Side effects:` in tasks.md; Work's report must say done or not-done; no retry until Lead logs the user's answer; unknown stops | Flag, wait, stop on unknown, go on after not-done |
+| Finalize | FINALIZE (OD-1) | `cupid state finalize` after the merge: keeps the review, appends backlog proposals once, refuses if code changed since the merge; `--skip` | Before merge refused, tamper refused, review and backlog kept |
+| Work lost mid-edit | Interrupted attempt | `cupid state next` names the uncommitted files; nothing reset | Files named, edit left in place |
+
+**Found while doing it:** `_git()` strips its output, so the first line of `git status --porcelain` loses its leading space; file names cut by position came out wrong ("rc/add.py"). Fixed by splitting on whitespace; caught by the new test.
+
+**Self-tests:** 58 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
+
+### Carry-over status at the end of the planned ports
+
+Ported (10): atomic writes and locks, locked FAIL, the `lead_answer` source rule, the 2 KB hand-off and next step, lessons, idea tags, skill delivery, skip with degraded guarantees, side effects with the interrupted-Work rule, finalize. Adopted as a principle: no gate depends on a hook.
+
+Already covered another way (5): criteria pin, start snapshot, scope gate, mutation probe (red-first), most of the nonce (evidence sha256).
+
+Deferred, each waiting on evidence rather than a decision: the findings cache (overlaps context-mode's index; measure first), a mutation probe opt-in, the nonce, the ledger hash chain, skill profile merging and conditional skills.
+
+Left behind on purpose: the Codex adapter, the installer interview and release zip, the large `cf` CLI, the dashboard, category agents, parallel Workers, the mandatory Headroom gate.
+
+### Still needs the owner
+- Merging `claude/project-thread-x87r5d` into main (his call; Cloudflare deploys `site/` from main).
+- Open questions Q2 to Q5 in SPEC section 11 (Q1 settled Dec 20).
+
+### Still needs the PC (unverified until run there)
+The 8 checks listed in cycle 1, plus: the three-way token measurement (context-mode alone, Headroom wrapped, neither); context-mode's hooks beside Cupid's; Test reading raw evidence by line range under context-mode; `codanna index` from Lead at finalize; one real /js:install of a skill with an evidence key.
+
+### Where the next cycle should start
+1. Run the PC checks; feed any failure back here before building more.
+2. With real token numbers: Q5 (run budget), then whether anything beyond context-mode is worth building (squeezing repeated JSON or log lines under its 4 KB trigger).
+3. Q3 (fresh checkout per evidence run) after a real project run shows whether build caches cause trouble.
+4. Update the explainer page (`site/`) to the successor design once the owner wants it changed.

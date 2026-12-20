@@ -8,7 +8,9 @@ A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans
 
 ## Status
 
-Stage 0 skeleton (v0.1.0): the plugin, its four roles, five modes, five guardrail hooks and the `cupid` helper are in `src/`. Self-tests pass in the cloud; the checks that need a real Claude Code session run on your PC (spec section 12, Stage 0).
+Cupid.js is CouncilFlow's successor (Dec 20, 2026): the Stage 0 skeleton plus the fixes from the design cycles and the CouncilFlow 3.0 parts ported so far (crash-safe writes, locked FAIL verdicts, a 2 KB hand-off note, lessons, idea tags, skill delivery, skips with degraded guarantees, the side-effect rule, report-only finalize). Self-tests pass in the cloud; the checks that need a real Claude Code session run on your PC (spec section 12, and the list in `docs/design-evolution.md`).
+
+Needs, on your machine: Codanna and context-mode (checked before every run), Python 3.9+ for the helper.
 
 ## Install from this repo
 

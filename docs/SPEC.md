@@ -147,7 +147,14 @@ Steps, in order:
 7. **Merge** [v0.3]: only if your branch is still at the run's base commit, on the same branch, with no uncommitted changes. Otherwise Lead offers `cupid state rebase` (then a new run verdict) or waiting. After the merge the helper confirms the landed tree is the verified tree.
 8. **Summary** (Lead): what was built, the run verdict quoted, every manual criterion listed as "needs your eyes", Lead's decisions, what wasn't done, tokens per role.
 8b. **Lessons** [Dec 20, ported from CouncilFlow]: ending the run writes `lessons.md` (what went wrong and why, read from the run's files) and adds it once to `.cupid/lessons.md`. Lead offers them as a short "fix it?" list; a yes becomes a new run.
+8c. **Finalize, report only** [Dec 20, ported from CouncilFlow's FINALIZE, your OD-1]: after the merge, Codanna's index is refreshed and Brain writes a read-only architecture review (with `codebase-design` and `improve-codebase-architecture` if installed; their questions written down, not asked). `cupid state finalize` keeps it, appends proposals to `.cupid/backlog.md`, and refuses if any code changed since the merge. A proposal you want becomes a new run. `--skip` for quick runs.
 9. **Evo record** (your build).
+
+**Skipping a missing tool or skill** [Dec 20, ported from CouncilFlow]: if you choose to go on without Codanna, context-mode or one of the run's skills, Lead records it (`cupid state skip <item> --reason`). Only that item is waived; state.md and the summary lead with "Degraded guarantees", naming what each skip removed. The spec, the locks, the checks and the verdicts can never be skipped.
+
+**Side effects** [Dec 20, ported from CouncilFlow]: a task that does something outside the repo that can't be undone (deploy, migration, external call, message) is marked `Side effects:` in tasks.md. Work's report says whether it ran. Before any retry of such a task, Lead asks you what actually happened and logs it; "unknown" stops the run with options, because a retry could repeat it.
+
+**Work lost mid-edit** [Dec 20, from CouncilFlow's interrupted attempt]: uncommitted edits in the worktree are never reset automatically. `cupid state next` names the files; a fresh Work gets the same packet plus those partial edits.
 
 **SPEC_GAP mid-run** [v0.3]: the loop stops. Brain revises the spec; Lead shows you what changed in the spec and criteria and needs your yes (you approved the old one); the spec is re-frozen and Test re-locks with `--force` (the old lock is kept; the new checks are proven red-first on a throwaway checkout of the base commit, since the worktree already holds Work's commits). Verdicts under the old lock no longer count; Work's commits stay. A SPEC_GAP doesn't use up Work's retries.
 
@@ -170,7 +177,8 @@ Lead's only job here is holding why the run exists [YOURS]. That's the separatio
 3. **Classify**: its domain (web design, backend, testing, docs...) and which roles may use it.
 4. **Conflict check** [YOURS]: different domains never conflict, they're picked by task (your web-design vs coding example). Only real clashes, two skills with opposite rules for the same domain, get a question: which one wins, or split them by scope ("A for React, B for Python").
 5. **Adapter**: a small `adapter.md` beside it that binds it to roles and tasks and overrides anything that fights Cupid's rules. Examples: strip "ask the user" (Work never asks), strip "declare done" (Test grades), redirect its output paths into Cupid's folders.
-6. **Register** in `registry.json` with a hash, so an update shows what changed.
+6. **Register** in `registry.json` with a hash (`cupid lock skill`), so an update shows what changed. [Dec 20, ported from CouncilFlow] The hash covers every file of the skill; preflight refuses a run when a registered skill changed or vanished, so changes come back through review.
+7. **Deliver and confirm** [Dec 20, ported from CouncilFlow]: Lead puts each required skill's files in the task packet (`cupid state skills`), Work's report confirms with `skills read: ...`, and a skill whose method leaves an artifact declares `evidence: <key>` in its adapter, so Work's report must point to that file. The evidence run flags anything missing, so a chosen skill can't be silently ignored. Confirming a skill was read isn't proof it was applied; only evidence keys check that.
 
 ### 4.5 /js:evo: self-improvement, your build only [YOURS + CHANGED]
 - **Record every run** [YOURS, made cheap]: a hook writes a run record without any model call: verdicts, retries, BLOCKED reports, tokens per role where available, your corrections, the incident note.
@@ -269,7 +277,7 @@ CouncilFlow's reviews kept finding rules that existed only as prose. Here the ha
 
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed in Stage 0 on your PC. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
 
-Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. worktree, merge, rebase), `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice [v0.3].
+Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. next, worktree, merge, rebase, skip, skills, finalize, lessons), with `cupid lock skill` for /js:install, `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice [v0.3].
 
 **No gate depends on a hook** [Dec 20, from CouncilFlow's design principles]: "verified" and the merge are decided by the helper (`cupid verdict check`, `cupid state merge`), which reads the files on disk. The hooks block mistakes early and count tokens; if a hook doesn't fire, nothing false becomes verified, it's just caught later.
 
