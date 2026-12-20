@@ -27,7 +27,12 @@ CUPID = SRC / "bin" / "cupid"
 sys.path.insert(0, str(SRC / "lib"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-SPEC_OK = "Requires /js:exec\n\n# Demo\n## What\n- [core, build] add() returns the sum\n"
+def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5"):
+    return (f"Requires /js:exec\n\n# Demo\n## Why\n> make add() add\n## What\n{what}\n## Acceptance\n{acceptance}\n"
+            "## Touch list\nsrc/\n## Out of scope\nnothing else\n## Risks\nnone\n")
+
+
+SPEC_OK = spec_text()
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -81,15 +86,23 @@ class Project:
     def close(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def write_spec(self, rd, what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5",
+                   tasks="## T1 fix add (medium)\nCriteria: C1\n", touch="src/\n"):
+        (rd / "spec.md").write_text(spec_text(what, acceptance))
+        (rd / "tasks.md").write_text(tasks)
+        (rd / "touch.txt").write_text(touch)
+        for f in ("skills.txt", "deps.txt"):
+            if not (rd / f).exists():
+                (rd / f).write_text("")
+
     # A full exec run up to Work's commit, used by the verdict and hook tests.
-    def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None):
+    def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None,
+                 acceptance="C1: add(2, 3) == 5"):
         assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
         rd = self.run
-        (rd / "spec.md").write_text("Requires /js:exec\n\n# Fix add\n## What\n- [core, build] add() returns the sum\n"
-                                    "## Acceptance\nC1: add(2, 3) == 5\n")
-        (rd / "touch.txt").write_text("src/\n")
-        (rd / "tasks.md").write_text(tasks)
-        assert self.cupid("lock", "spec").returncode == 0
+        self.write_spec(rd, tasks=tasks, acceptance=acceptance)
+        r = self.cupid("lock", "spec")
+        assert r.returncode == 0, r.stderr
         wt = Path(self.cupid("state", "worktree").stdout.strip())
         (rd / "accept" / "check_add.py").write_text(
             "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
@@ -107,7 +120,23 @@ class Project:
         assert r.returncode == 0, r.stdout + r.stderr
         return json.loads(r.stdout)
 
+    def work_report(self, rd, wt, task="T1", n=None, extra=""):
+        """Work's facts report for the current commit, with the files git says changed since the last judged one."""
+        n = n or len(list((rd / "work").glob(f"{task}-*.md"))) + 1
+        import cupid_cli
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        since = cupid_cli.last_judged_head(rd, wt, head) or json.loads((rd / "run.json").read_text())["base"]
+        files = self.git("diff", "--name-only", since, "HEAD", cwd=wt).split()
+        f = rd / "work" / f"{task}-{n}.md"
+        f.write_text(f"commit: {head}\nfiles changed: {', '.join(files) or 'none'}\n{extra}")
+        return f
+
     def write_verdict(self, rd, wt, task="T1", **over):
+        if task != "RUN":
+            head = self.git("rev-parse", "HEAD", cwd=wt)
+            reports = list((rd / "work").glob(f"{task}-*.md"))
+            if not any(head in r.read_text() or r.read_text().startswith("commit: 0") for r in reports):
+                self.work_report(rd, wt, task)
         ev = self.evidence(task)
         v = {"task": task, "try": ev["try"], "verdict": "PASS", "evidence": ev["evidence"],
              "evidence_sha256": ev["evidence_sha256"], "criteria": [{"id": "C1", "result": "met"}],
@@ -201,7 +230,7 @@ class StateAndLockTests(unittest.TestCase):
     def test_spec_needs_requires_line_and_detects_edits(self):
         self.p.cupid("state", "init", "x", "--mode", "think")
         rd = self.p.run
-        (rd / "touch.txt").write_text("src/\n")
+        self.p.write_spec(rd)
         (rd / "spec.md").write_text("# no marker\n")
         self.assertNotEqual(self.p.cupid("lock", "spec").returncode, 0)
         (rd / "spec.md").write_text(SPEC_OK)
@@ -213,16 +242,15 @@ class StateAndLockTests(unittest.TestCase):
     def _lockable(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
-        (rd / "spec.md").write_text(SPEC_OK)
-        (rd / "touch.txt").write_text("src/\n")
-        self.p.cupid("lock", "spec")
+        self.p.write_spec(rd)
+        assert self.p.cupid("lock", "spec").returncode == 0
         return rd
 
     def test_spec_items_need_tags_and_keep_the_users_control(self):
         # Ported from CouncilFlow's enhanced prompt (14 §1a): Brain's ideas are never passed off as the user's.
         self.p.cupid("state", "init", "x", "--mode", "think")
         rd = self.p.run
-        (rd / "touch.txt").write_text("src/\n")
+        self.p.write_spec(rd)
         cases = {
             "- add a dark mode": "untagged item",
             "- [core, build] fix login\n- [added, build] cache tokens": "pure build or fix",
@@ -231,12 +259,11 @@ class StateAndLockTests(unittest.TestCase):
             "- [core, build] fix\n- [optional, build] also refactor": "optional item still in the spec",
         }
         for items, why in cases.items():
-            (rd / "spec.md").write_text(f"Requires /js:exec\n# T\n## What\n{items}\n## Acceptance\nC1\n")
+            (rd / "spec.md").write_text(spec_text(items))
             r = self.p.cupid("lock", "spec")
             self.assertNotEqual(r.returncode, 0, items)
             self.assertIn(why, r.stderr, items)
-        (rd / "spec.md").write_text("Requires /js:exec\n# T\n## What\n- [core, creative] a new landing page\n"
-                                    "- [added, creative] a subtle hover glow\n## Acceptance\nC1\n")
+        (rd / "spec.md").write_text(spec_text("- [core, creative] a new landing page\n- [added, creative] a subtle hover glow"))
         self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
 
     def test_lock_needs_a_worktree_and_refuses_trivial_checks_and_detects_tamper(self):
@@ -282,7 +309,9 @@ class StateAndLockTests(unittest.TestCase):
             "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(-1, 1) == 0\n")
         (rd / "accept" / "checks.json").write_text(json.dumps([
             {"id": "C1", "run": "python3 ../accept/check_add.py"}, {"id": "C2", "run": "python3 ../accept/check_add2.py"}]))
-        (rd / "tasks.md").write_text("## T1 fix add\nCriteria: C1, C2\n")
+        self.assertIn("not in the spec: C2", p.cupid("lock", "checks", "--force").stderr)  # the spec decides the criteria
+        p.write_spec(rd, acceptance="C1: add(2, 3) == 5\nC2: add(-1, 1) == 0", tasks="## T1 fix add (medium)\nCriteria: C1, C2\n")
+        self.assertEqual(p.cupid("lock", "spec").returncode, 0)  # SPEC_GAP: Brain revised, the user said yes
         self.assertIn("already locked", p.cupid("lock", "checks").stderr)
         r = p.cupid("lock", "checks", "--force")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -314,10 +343,9 @@ class StateAndLockTests(unittest.TestCase):
     def test_preflight_reports_missing_tools_and_skills(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
-        (rd / "spec.md").write_text(SPEC_OK)
-        (rd / "touch.txt").write_text("src/\n")
+        self.p.write_spec(rd)
         (rd / "skills.txt").write_text("frontend-design\n")
-        self.p.cupid("lock", "spec")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
         env_path = self.p.env["PATH"]
         self.p.env["PATH"] = "/usr/bin:/bin"
         r = self.p.cupid("state", "preflight")
@@ -453,13 +481,12 @@ class Stage5Tests(unittest.TestCase):
         (rd / "skills.txt").write_text("ui-shots\n")
         self.assertEqual(json.loads(self.p.cupid("state", "skills").stdout)["skills"][0]["files"][0],
                          str(d / "SKILL.md"))
-        head = self.p.git("rev-parse", "HEAD", cwd=wt)
-        (rd / "work" / "T1-1.md").write_text(f"commit: {head}\n")
+        self.p.work_report(rd, wt, n=1)
         probs = " ".join(self.p.evidence()["problems"])
         self.assertIn("doesn't confirm reading required skills: ui-shots", probs)
         self.assertIn("needs evidence `screenshot`", probs)
         (rd / "work" / "shot.png").write_text("png")
-        (rd / "work" / "T1-1.md").write_text(f"commit: {head}\nskills read: ui-shots\nevidence screenshot: work/shot.png\n")
+        self.p.work_report(rd, wt, n=1, extra="skills read: ui-shots\nevidence screenshot: work/shot.png\n")
         self.assertEqual(self.p.evidence()["problems"], [])
         (d / "SKILL.md").write_text("changed after review\n")  # a registered skill changes behind our back
         checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
@@ -483,7 +510,7 @@ class Stage5Tests(unittest.TestCase):
                       else json.dumps(json.loads((rd / "run.json").read_text())["log"]))
 
     def test_side_effect_task_waits_for_the_user_before_a_retry(self):
-        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add\nCriteria: C1\nSide effects: runs the migration\n")
+        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add (medium)\nCriteria: C1\nSide effects: runs the migration\n")
         (wt / "src" / "x.py").write_text("x = 1\n")
         self.p.git("add", "-A", cwd=wt)
         self.p.git("commit", "-qm", "T1 try 1", cwd=wt)
@@ -515,6 +542,94 @@ class Stage5Tests(unittest.TestCase):
         self.assertIn("one math module", (self.p.root / ".cupid" / "backlog.md").read_text())
 
 
+class CheapModelTests(unittest.TestCase):
+    """The cheap-model rule (Dec 20): every step a weak model takes is checked mechanically, so Haiku or a local
+    model can fill a role without anyone trusting its judgment or its self-report."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_spec_shape_is_checked_with_exact_errors(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        bad = {
+            "no `## Risks` section": dict(spec="Requires /js:exec\n## Why\nx\n## What\n- [core, build] y\n"
+                                              "## Acceptance\nC1: z\n## Touch list\nsrc/\n## Out of scope\nn\n"),
+            "names no criteria": dict(acceptance="it works"),
+            "T1 has no size": dict(tasks="## T1 fix add\nCriteria: C1\n"),
+            "criteria no task covers: C2": dict(acceptance="C1: a\nC2: b"),
+            "names criteria that aren't in": dict(tasks="## T1 fix (tiny)\nCriteria: C1, C7\n"),
+            "relative path inside the repo": dict(touch="/etc/passwd\n"),
+        }
+        for why, kw in bad.items():
+            spec = kw.pop("spec", None)
+            self.p.write_spec(rd, **kw)
+            if spec:
+                (rd / "spec.md").write_text(spec)
+            r = self.p.cupid("lock", "spec")
+            self.assertNotEqual(r.returncode, 0, why)
+            self.assertIn(why, r.stderr, why)
+        self.p.write_spec(rd)
+        (rd / "deps.txt").unlink()
+        self.assertIn("no deps.txt", self.p.cupid("lock", "spec").stderr)
+
+    def test_one_check_per_criterion_exactly(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add works\nC2: sub works", tasks="## T1 fix (tiny)\nCriteria: C1, C2\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        self.assertIn("missing: C2", self.p.cupid("lock", "checks").stderr)
+
+    def test_works_self_report_is_compared_with_git(self):
+        rd, wt = self.p.exec_run()
+        self.assertIn("no Work report for T1", " ".join(self.p.evidence()["problems"]))
+        (rd / "work" / "T1-1.md").write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=wt)}\nfiles changed: README.md\n")
+        self.assertIn("disagree on the files changed", " ".join(self.p.evidence()["problems"]))
+
+    def test_retry_budget_is_enforced_not_just_advised(self):
+        rd, wt = self.p.exec_run(fix=False)
+        for n in range(3):
+            (wt / "src" / f"f{n}.py").write_text("x = 1\n")
+            self.p.git("add", "-A", cwd=wt)
+            self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=wt)
+            self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.assertIn("used its 3 tries", self.p.cupid("verdict", "run", "T1").stderr)
+        self.assertIn("needs --approved", self.p.cupid("verdict", "run", "T1", "--extra-try").stderr)
+        r = self.p.cupid("verdict", "run", "T1", "--extra-try", "--approved", "one more try is fine")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads((rd / "run.json").read_text())["extra_tries"], {"T1": 1})
+
+    def test_a_made_up_citation_fails_the_pass(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt, review=[{"claim": "handles overflow", "at": "src/add.py:40"}])
+        self.assertIn("has no line 40", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, review=[{"claim": "tested", "at": "tests/test_add.py:3"}])
+        self.assertIn("isn't in the judged commit", self.p.reasons(f))
+
+    def test_hand_edited_touch_list_is_flagged(self):
+        rd, wt = self.p.exec_run()
+        (rd / "touch.txt").write_text("src/\nREADME.md\n")
+        self.assertIn("edited by hand", " ".join(self.p.evidence()["problems"]))
+
+    def test_digger_findings_are_confirmed_mechanically(self):
+        findings = self.p.tmp / "dig.md"
+        findings.write_text('src/add.py:2 | "return a - b" | add subtracts\n'
+                            'src/add.py:1 | "def multiply(a, b):" | invented by the digger\n'
+                            'src/none.py:1 | "x" | no such file\nfree text stays as it is\n')
+        r = json.loads(self.p.cupid("state", "confirm", str(findings)).stdout)
+        self.assertEqual((r["confirmed"], r["unconfirmed"]), (1, 2))
+        text = Path(r["file"]).read_text()
+        self.assertIn('[confirmed] src/add.py:2 | "return a - b"', text)
+        self.assertIn("[unconfirmed (haiku only)] src/add.py:1", text)
+        self.assertIn("free text stays as it is", text)
+
+
 class VerdictTests(unittest.TestCase):
     def setUp(self):
         self.p = Project()
@@ -538,7 +653,8 @@ class VerdictTests(unittest.TestCase):
 
     def test_two_task_run_merges(self):
         rd, wt = self.p.exec_run(
-            tasks="## T1 fix add\nCriteria: C1\n## T2 add mul\nCriteria: C2\n",
+            tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 add mul (tiny)\nCriteria: C2\n",
+            acceptance="C1: add(2, 3) == 5\nC2: mul(2, 3) == 6",
             checks=[{"id": "C1", "run": "python3 ../accept/check_add.py"},
                     {"id": "C2", "run": "python3 -c 'import sys; sys.path.insert(0, \"src\"); from mul import mul; assert mul(2, 3) == 6'"}])
         self.p.write_verdict(rd, wt)  # T1 passes while C2 still fails: C2 belongs to T2
@@ -626,7 +742,9 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.p.verdict(f2)[0], 0)
 
     def test_manual_criteria(self):
-        rd, wt = self.p.exec_run(checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+        rd, wt = self.p.exec_run(acceptance="C1: add(2, 3) == 5\nC2: looks right on a phone",
+                                 tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 phone look (tiny)\nCriteria: C2\n",
+                                 checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},
                                                     {"id": "C2", "manual": "looks right on a phone"}]})
         self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt))[0], 0)  # T1 maps only to C1
         f = self.p.write_verdict(rd, wt, task="RUN")  # the run verdict covers every criterion
@@ -643,7 +761,9 @@ class VerdictTests(unittest.TestCase):
 
     def test_undeclared_dependency_and_work_report_mismatch(self):
         rd, wt = self.p.exec_run()
-        (rd / "touch.txt").write_text("src/\nrequirements.txt\n")  # touch list widened by Lead; deps still undeclared
+        self.assertIn("outside the touch list", self.p.cupid("lock", "touch", "requirements.txt").stderr)
+        r = self.p.cupid("lock", "touch", "requirements.txt", "--approved", "yes add requirements.txt")
+        self.assertEqual(r.returncode, 0, r.stderr)  # widened on the user's recorded words; deps still undeclared
         (wt / "requirements.txt").write_text("leftpad\n")
         self.p.git("add", "-A", cwd=wt)
         self.p.git("commit", "-qm", "T1: dep", cwd=wt)
@@ -651,8 +771,11 @@ class VerdictTests(unittest.TestCase):
         reasons = self.p.reasons(self.p.write_verdict(rd, wt))
         self.assertIn("declares no dependencies", reasons)
         self.assertIn("Work reported commit 0000000", reasons)
-        (rd / "deps.txt").write_text("leftpad (pip): approved in the spec\n")
-        (rd / "work" / "T1-1.md").write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=wt)}\n")
+        (rd / "deps.txt").write_text("leftpad (pip): approved by the user\n")
+        self.p.work_report(rd, wt, n=1)
+        self.assertIn("deps.txt changed after the spec was frozen", self.p.reasons(self.p.write_verdict(rd, wt)))
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)  # the user's yes: re-freeze with the new dependency
+        self.p.cupid("lock", "touch", "requirements.txt", "--approved", "yes add requirements.txt")
         self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt))[0], 0)
 
     def test_merge_waits_for_a_moved_branch_and_rebase_needs_a_new_run_verdict(self):

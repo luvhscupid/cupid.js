@@ -620,6 +620,8 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "confirm":  # works with or without a run: diggers can serve /js:read and /js:think too
+        return state_confirm(root, a)
     if sub == "show":
         if cupid_dir(root).is_dir():
             render_state_md(root)
@@ -756,6 +758,34 @@ def state_skip(root: Path, rd: Path, a) -> int:
     update_json(rd / "run.json", add)
     render_state_md(root)
     out({"skipped": item, "degraded": degraded(run_meta(rd))})
+    return 0
+
+
+def state_confirm(root: Path, a) -> int:
+    """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
+    really in that file within 3 lines of the cited one. A weak root model gets a checked list instead of re-reading
+    (the dig ability's "the root confirms every finding", made cheap)."""
+    src = Path(a.slug or "")
+    if not src.is_file():
+        die("give the findings file: cupid state confirm <file>", 2)
+    base = Path(a.root).resolve() if getattr(a, "root", None) else root
+    lines_out, ok, bad = [], 0, 0
+    for ln in src.read_text(encoding="utf-8").splitlines():
+        m = re.match(r'^\s*([^|:\s][^|:]*):(\d+)\s*\|\s*"(.*?)"\s*\|?(.*)$', ln)
+        if not m:
+            lines_out.append(ln)
+            continue
+        f, n, quote = base / m.group(1).strip(), int(m.group(2)), " ".join(m.group(3).split())
+        hit = False
+        if f.is_file() and quote:
+            text = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            window = " ".join(" ".join(text[max(0, n - 4):n + 3]).split())
+            hit = quote in window
+        ok, bad = ok + hit, bad + (not hit)
+        lines_out.append(("[confirmed] " if hit else "[unconfirmed (haiku only)] ") + ln.strip())
+    dest = src.with_name(src.stem + ".confirmed" + src.suffix)
+    write_text_atomic(dest, "\n".join(lines_out) + "\n")
+    out({"confirmed": ok, "unconfirmed": bad, "file": str(dest)})
     return 0
 
 
@@ -914,6 +944,8 @@ def verify_spec(rd: Path) -> dict:
     cur = sha256_file(spec)
     if cur != lock.get("sha256"):
         return {"ok": False, "detail": "spec.md changed since it was frozen"}
+    if lock.get("tasks_sha256") and (rd / "tasks.md").exists() and sha256_file(rd / "tasks.md") != lock["tasks_sha256"]:
+        return {"ok": False, "detail": "tasks.md changed since the spec was frozen"}
     return {"ok": True, "detail": cur}
 
 
@@ -946,6 +978,61 @@ def spec_item_problems(spec_text: str) -> list[str]:
     problems += [f"optional item still in the spec: the user approves it (make it core) or it goes: {x[2][:80]}"
                  for x in tagged if x[0] == "optional"]
     return problems
+
+
+SPEC_SECTIONS = ("Why", "What", "Acceptance", "Touch list", "Out of scope", "Risks")
+SIZES = ("tiny", "medium", "large")
+
+
+def spec_section(text: str, name: str) -> str | None:
+    m = re.search(rf"^##\s*{re.escape(name)}\b[^\n]*\n(.*?)(?=^##\s|\Z)", text, flags=re.M | re.S)
+    return m.group(1) if m else None
+
+
+def acceptance_ids(rd: Path) -> list[str]:
+    sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") if (rd / "spec.md").exists() else None
+    return list(dict.fromkeys(re.findall(r"\bC\d+\b", sec or "")))
+
+
+def spec_shape_problems(rd: Path) -> list[str]:
+    """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
+    on it (the cheap-model rule, Dec 20). Every rule is mechanical: nothing here needs judgment."""
+    text = (rd / "spec.md").read_text(encoding="utf-8")
+    probs = [f"spec.md has no `## {s}` section" for s in SPEC_SECTIONS if spec_section(text, s) is None]
+    for s in ("Why", "Acceptance"):
+        if spec_section(text, s) is not None and not spec_section(text, s).strip():
+            probs.append(f"`## {s}` is empty")
+    ids = acceptance_ids(rd)
+    if spec_section(text, "Acceptance") is not None and not ids:
+        probs.append("`## Acceptance` names no criteria (C1, C2, ...)")
+    touch = touch_globs(rd)
+    if not touch:
+        probs.append("touch.txt lists nothing Work may change")
+    probs += [f"touch.txt entry must be a relative path inside the repo: {g}" for g in touch
+              if g.startswith("/") or ".." in g.split("/") or re.match(r"^[A-Za-z]:", g)]
+    for f in ("skills.txt", "deps.txt"):
+        if not (rd / f).exists():
+            probs.append(f"no {f} (write it empty if there's nothing to list)")
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return probs + ["no tasks.md"]
+    tasks = task_criteria(rd)
+    if not tasks:
+        probs.append("tasks.md has no `## T1 ...` task")
+    body = tf.read_text(encoding="utf-8")
+    for task in tasks:
+        sec = re.search(rf"^#+\s*{task}\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S).group(0)
+        if not re.search(rf"\b({'|'.join(SIZES)})\b", sec):
+            probs.append(f"{task} has no size (tiny, medium or large)")
+        if not tasks[task]:
+            probs.append(f"{task} has no `Criteria:` line")
+        unknown = [c for c in tasks[task] if c not in ids]
+        if unknown:
+            probs.append(f"{task} names criteria that aren't in `## Acceptance`: {', '.join(unknown)}")
+    uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
+    if tasks and uncovered:
+        probs.append(f"criteria no task covers: {', '.join(uncovered)}")
+    return probs
 
 
 def accept_entries(rd: Path) -> list[str]:
@@ -1021,6 +1108,11 @@ def lock_checks(root: Path, rd: Path, force: bool) -> int:
     except ValueError as e:
         die(str(e))
     ids = {c["id"] for c in spec["checks"]}
+    want = set(acceptance_ids(rd))
+    if want and ids != want:
+        missing, extra = sorted(want - ids), sorted(ids - want)
+        die("checks.json must have exactly one check per criterion in the spec's Acceptance"
+            + (f"; missing: {', '.join(missing)}" if missing else "") + (f"; not in the spec: {', '.join(extra)}" if extra else ""))
     mapping = task_criteria(rd)
     if len(mapping) > 1:
         unmapped_tasks = [t for t, cs in mapping.items() if not cs]
@@ -1110,6 +1202,16 @@ def work_report_commit(rd: Path, task: str) -> str | None:
     return m.group(1) if m else None
 
 
+def last_judged_head(rd: Path, wt: Path, head: str) -> str | None:
+    """The newest commit an earlier evidence run judged that's still in the history (the start of this try)."""
+    best = None
+    for f in sorted((rd / "evidence").glob("*-*.json"), key=lambda p: p.stat().st_mtime):
+        h = (read_json(f, {}) or {}).get("head")
+        if h and h != head and is_ancestor(h, head, wt):
+            best = h
+    return best
+
+
 def evidence_run(root: Path, rd: Path, task: str) -> int:
     """`cupid verdict run <task>`: the helper, not a model, runs every locked check and records what happened."""
     meta = run_meta(rd)
@@ -1142,6 +1244,27 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     reported = work_report_commit(rd, task) if task != RUN_TASK else None
     if reported and not head.startswith(reported) and not reported.startswith(head[:len(reported)]):
         problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
+    if task != RUN_TASK:
+        fails = sum(1 for f in (rd / "verdict").glob(f"{task}-*.json") if (read_json(f, {}) or {}).get("verdict") == "FAIL")
+        allowed = 3 + int(meta.get("extra_tries", {}).get(task, 0))
+        if fails >= allowed and not getattr(_ARGS, "extra_try", False):
+            die(f"{task} has used its {allowed} tries (D5). Ask the user; on their yes: "
+                f"cupid verdict run {task} --extra-try --approved \"<their words>\"")
+        if fails >= allowed:
+            if not getattr(_ARGS, "approved", None):
+                die("--extra-try needs --approved \"<the user's words>\"", 2)
+
+            def more(m):
+                m.setdefault("extra_tries", {})[task] = int(m.get("extra_tries", {}).get(task, 0)) + 1
+                m.setdefault("log", []).append({"at": now(), "step": f"decision: extra try for {task} (user: {_ARGS.approved})"})
+            update_json(rd / "run.json", more)
+            meta = run_meta(rd)
+    lock = read_json(rd / "spec.lock", {}) or {}
+    if lock.get("deps_sha256") and (rd / "deps.txt").exists() and sha256_file(rd / "deps.txt") != lock["deps_sha256"]:
+        problems.append("deps.txt changed after the spec was frozen; new dependencies need the user's yes and a re-freeze")
+    want_touch = current_touch_sha(rd)
+    if want_touch and (rd / "touch.txt").exists() and sha256_file(rd / "touch.txt") != want_touch:
+        problems.append("touch.txt was edited by hand; widen it only with cupid lock touch")
     changed = changed_files(wt, base) if base else []
     outside = [f for f in changed if not in_touch_list(f, touch_globs(rd))]
     if outside:
@@ -1154,6 +1277,22 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         report = sorted((rd / "work").glob(f"{task}-*.md"),
                         key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
         text = report[-1].read_text(encoding="utf-8", errors="replace") if report else ""
+        if not report:
+            problems.append(f"no Work report for {task} (work/{task}-<try>.md)")
+        elif not re.search(r"^commit:\s*\S+", text, flags=re.M):
+            problems.append(f"Work's report {report[-1].name} has no `commit:` line")
+        else:
+            # Never trust a self-report: the files Work says it changed must be what git says changed.
+            fm = re.search(r"^files changed:\s*(.*)$", text, flags=re.M | re.I)
+            if not fm:
+                problems.append(f"Work's report {report[-1].name} has no `files changed:` line")
+            else:
+                said = {x.strip() for x in re.split(r"[,\s]+", fm.group(1)) if x.strip() and x.strip() != "none"}
+                since = last_judged_head(rd, wt, head) or base
+                actual = set(changed_files(wt, since)) if since else set()
+                if said != actual:
+                    problems.append("Work's report and git disagree on the files changed: report "
+                                    f"{sorted(said)[:6]}, git {sorted(actual)[:6]}")
         skipped, reg = overrides(meta), registry()
         work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
         m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
@@ -1194,6 +1333,33 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     write_json(f, ev)
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
          "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems})
+    return 0
+
+
+def current_touch_sha(rd: Path) -> str | None:
+    return run_meta(rd).get("touch_sha256") or (read_json(rd / "spec.lock", {}) or {}).get("touch_sha256")
+
+
+def lock_touch(root: Path, rd: Path, a) -> int:
+    """Widen the touch list mid-run, only with the user's words recorded (the cheap-model rule: no judgment call
+    about whether a path "stays inside the spec"). Hand edits to touch.txt are flagged by the evidence."""
+    path = (a.path or "").strip().replace("\\", "/")
+    if not path or path.startswith("/") or ".." in path.split("/"):
+        die("give a relative path inside the repo: cupid lock touch <path> --approved \"<the user's words>\"", 2)
+    if in_touch_list(path.rstrip("/") + ("/x" if path.endswith("/") else ""), touch_globs(rd)):
+        out({"added": False, "detail": f"{path} is already in the touch list"})
+        return 0
+    if not a.approved:
+        die(f"{path} is outside the touch list. Ask the user; on their yes run this again with "
+            "--approved \"<their words>\"")
+    tf = rd / "touch.txt"
+    write_text_atomic(tf, tf.read_text(encoding="utf-8").rstrip("\n") + f"\n{path}\n")
+
+    def rec(meta):
+        meta["touch_sha256"] = sha256_file(tf)
+        meta.setdefault("log", []).append({"at": now(), "step": f"decision: touch list + {path} (user: {a.approved})"})
+    update_json(rd / "run.json", rec)
+    out({"added": path})
     return 0
 
 
@@ -1242,17 +1408,22 @@ def cmd_lock(a) -> int:
             die(f"spec.md must open with the line: {SPEC_FIRST_LINE}")
         if not (rd / "touch.txt").exists():
             die("no touch.txt: Brain must list what Work may change")
-        items = spec_item_problems(spec.read_text(encoding="utf-8"))
+        items = spec_shape_problems(rd) + spec_item_problems(spec.read_text(encoding="utf-8"))
         if items:
-            die("the spec's items aren't ready to freeze:\n- " + "\n- ".join(items))
-        lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now()}
+            die("the spec isn't ready to freeze:\n- " + "\n- ".join(items))
+        lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
+                "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
+                "deps_sha256": sha256_file(rd / "deps.txt")}
+        meta = run_meta(rd)
+        if meta.pop("touch_sha256", None):  # a re-freeze resets the touch list to what the spec now says
+            save_meta(rd, meta)
         write_json(rd / "spec.lock", lock)
         out(lock)
         return 0
     if a.what == "checks":
         return lock_checks(root, rd, a.force)
-    if a.what == "skill":
-        return lock_skill(a)
+    if a.what == "touch":
+        return lock_touch(root, rd, a)
     # verify
     r = verify_accept(rd)
     out(r)
@@ -1381,6 +1552,15 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         if not isinstance(review, list) or not review or not all(
                 isinstance(r, dict) and re.search(r".+:\d+", str(r.get("at", ""))) for r in review):
             reasons.append("PASS needs a diff review: a list of {claim, at: file:line}")
+        else:
+            wt = tree_dir(rd, root)
+            for r in review:  # a cited line has to exist in the judged commit: catches a made-up citation
+                fpath, _, line = str(r["at"]).rpartition(":")
+                shown = subprocess.run(["git", "show", f"{ev.get('head')}:{fpath}"], cwd=str(wt), capture_output=True)
+                if shown.returncode != 0:
+                    reasons.append(f"review cites {r['at']}, but {fpath} isn't in the judged commit")
+                elif int(line) < 1 or int(line) > len(shown.stdout.decode("utf-8", "replace").splitlines()):
+                    reasons.append(f"review cites {r['at']}, but {fpath} has no line {line}")
 
     status = "invalid" if reasons else "valid"
     if not reasons and ev is not None:  # staleness: does the verdict still describe the code?
@@ -1779,12 +1959,15 @@ def cmd_hook(a) -> int:
 # ---------------------------------------------------------------- main
 
 
+_ARGS = None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="cupid", description="Cupid.js helpers")
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
-    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills",
+    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
@@ -1796,10 +1979,12 @@ def main(argv=None) -> int:
     s.add_argument("--backlog")
     s.add_argument("--reindexed")
     s.add_argument("--skip", action="store_true")
+    s.add_argument("--root")
     s.set_defaults(fn=cmd_state)
 
     lk = sp.add_parser("lock", help="freeze the spec or lock the acceptance checks")
-    lk.add_argument("what", choices=["spec", "checks", "verify", "skill"])
+    lk.add_argument("what", choices=["spec", "checks", "verify", "skill", "touch"])
+    lk.add_argument("--approved")
     lk.add_argument("path", nargs="?")
     lk.add_argument("--domain")
     lk.add_argument("--roles")
@@ -1810,6 +1995,8 @@ def main(argv=None) -> int:
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
     vd.add_argument("action", choices=["check", "run"])
     vd.add_argument("file", nargs="?")
+    vd.add_argument("--extra-try", action="store_true")
+    vd.add_argument("--approved")
     vd.set_defaults(fn=cmd_verdict)
 
     td = sp.add_parser("tidy", help="flag stray files, duplicates and empty folders")
@@ -1827,6 +2014,8 @@ def main(argv=None) -> int:
     hk.set_defaults(fn=cmd_hook)
 
     a = ap.parse_args(argv)
+    global _ARGS
+    _ARGS = a
     if a.cmd == "state" and a.sub == "step":
         a.text = [x for x in [a.slug, *a.text] if x]
     return a.fn(a)
