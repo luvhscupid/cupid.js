@@ -465,8 +465,10 @@ def state_preflight(root: Path, rd: Path) -> int:
     reg = read_json(data_dir() / "skills" / "registry.json", {}) or {}
     missing = [s for s in needed if s not in reg]
     add("skills", not missing, ", ".join(missing), "" if not missing else "ask the user once, then /js:install")
+    # D12 as changed on Dec 20: Codanna and context-mode are required; Headroom is no longer used.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
-                      ("headroom", "install Headroom, then re-run preflight")):
+                      ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
+                                       "then re-run preflight")):
         found = shutil.which(tool)
         add(tool, bool(found), found or "not on PATH", "" if found else fix)
     if (root / ".codanna").is_dir():
@@ -908,6 +910,9 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         elif ev and ev.get("accept_lock") != acc["accept_lock"]:
             reasons.append("the evidence was made under a different lock of the checks")
 
+    if verdict == "PASS" and not reasons and run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}") == "FAIL":
+        # Ported from CouncilFlow (locked outcome): asking Test again until it says PASS is not a new try.
+        reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
     if verdict == "PASS" and ev is not None and not reasons:
         try:
             spec = load_checks(rd)
@@ -966,6 +971,19 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
     return {"file": str(path), "verdict": verdict, "status": status, "reasons": reasons}
 
 
+def note_locked(rd: Path, results: list[dict]) -> None:
+    """Remember every valid FAIL verdict, so the same try can't later be rewritten as PASS."""
+    fails = []
+    for r in results:
+        if r["verdict"] == "FAIL" and r["status"] in ("valid", "superseded", "stale"):
+            d = read_json(Path(r["file"]), {}) or {}
+            fails.append(f"{d.get('task')}-{d.get('try')}")
+    if fails:
+        def add(meta):
+            meta.setdefault("locked", {}).update({k: "FAIL" for k in fails})
+        update_json(rd / "run.json", add)
+
+
 def cmd_verdict(a) -> int:
     root = project_root()
     rd = active_run(root)
@@ -979,6 +997,7 @@ def cmd_verdict(a) -> int:
         p = Path(a.file).resolve()
         rd = rd or p.parent.parent
         results = [check_verdict(p, rd, root)]
+        note_locked(rd, results)
         ok = results[0]["status"] in ("valid", "superseded")
         out({"ok": ok, "results": results})
         return 0 if ok else 1
@@ -986,6 +1005,7 @@ def cmd_verdict(a) -> int:
         die("no active run")
     lv = latest_verdicts(rd)
     results = [check_verdict(f, rd, root) for t, f in sorted(lv.items())]
+    note_locked(rd, results)
     run = next((r for r in results if Path(r["file"]).name.startswith(f"{RUN_TASK}-")), None)
     verified = bool(run and run["status"] == "valid" and run["verdict"] == "PASS")
     detail = ("verified: the run verdict is a valid PASS for the current tree" if verified else
@@ -1176,6 +1196,8 @@ def hook_role_scope(event: dict, root: Path) -> int:
     rd = active_run(root)
     if rd and is_inside(target, rd / "evidence"):
         return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
+    if rd and is_inside(target, rd / "verdict") and run_meta(rd).get("locked", {}).get(target.stem) == "FAIL":
+        return block(f"{target.name} is a FAIL verdict and is locked; a new try needs new evidence (cupid verdict run).")
     if role != "work":
         if target and is_inside(target, cupid_dir(root)) and in_cupid_folders(target, root):
             if rd and role != "test" and is_inside(target, rd / "accept"):
@@ -1265,13 +1287,18 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
         return 0
     marker = rd / ".verdicts-checked"
     since = marker.stat().st_mtime if marker.exists() else 0
-    bad = []
+    bad, seen = [], []
     for task, f in latest_verdicts(rd).items():
         if f.stat().st_mtime < since:
             continue
         r = check_verdict(f, rd, root)
+        seen.append(r)
         if r["status"] == "invalid":
             bad.append(f"{f.name}: {'; '.join(r['reasons'])}")
+    try:
+        note_locked(rd, seen)
+    except LockTimeout as e:
+        log_line("hooks.log", f"locked outcomes not recorded: {e}")
     if bad and not event.get("stop_hook_active"):
         print("Cupid.js: your verdict isn't valid yet. Fix it (or change the verdict), then run "
               "`cupid verdict check <file>`: " + " | ".join(bad), file=sys.stderr)

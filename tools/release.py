@@ -38,7 +38,7 @@ def build(out: Path) -> Path:
         "Work builds and Test proves the result with evidence tied to the exact code state.\n\n"
         "Modes: /js:think (plan), /js:exec (build and verify), /js:read (review with evidence), "
         "/js:install (add a skill through quarantine and an adapter).\n\n"
-        "Needs Python 3.9+ for the cupid helper. Codanna and Headroom are checked before every run.\n",
+        "Needs Python 3.9+ for the cupid helper. Codanna and context-mode are checked before every run.\n",
         encoding="utf-8")
     leftovers = [str(p) for p in out.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
                  and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]

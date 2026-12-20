@@ -15,9 +15,9 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 - No spec (D8): open a run with `cupid state init <slug> --mode exec`, ask Brain for a 3-line micro-spec (still `Requires /js:exec`, a touch list, `deps.txt` and checkable criteria), show it to the user and get one yes. Then `cupid lock spec`.
 
 ## 1. Preflight
-`cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and Headroom are present.
+`cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present.
 - Missing skills: ask the user once, here, then run the /js:install flow. No downloads later in the run.
-- Codanna or Headroom missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
+- Codanna or context-mode missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
 
 ## 2. Staleness
 If preflight reports the code changed since the spec was frozen, send the spec back to Brain to re-check before going on.

@@ -305,6 +305,8 @@ class StateAndLockTests(unittest.TestCase):
         self.assertTrue(res["git clean"]["ok"])
         self.assertFalse(res["skills"]["ok"])
         self.assertFalse(res["codanna"]["ok"])
+        self.assertFalse(res["context-mode"]["ok"])
+        self.assertNotIn("headroom", res)  # D12 changed Dec 20: Cupid no longer depends on Headroom
         self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
 
 
@@ -402,6 +404,21 @@ class VerdictTests(unittest.TestCase):
         ev = {"tool_name": "Write", "tool_input": {"file_path": str(evf)}}
         self.assertEqual(self.p.hook("main-edit", ev).returncode, 2)
         self.assertEqual(self.p.hook("role-scope", {**ev, "agent_id": "a", "agent_type": "js:test"}).returncode, 2)
+
+    def test_a_fail_verdict_locks_its_try(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                                 missed=["looked wrong to this Test"])
+        self.assertEqual(self.p.verdict(f)[0], 0)  # a valid FAIL is recorded
+        data = json.loads(f.read_text())
+        f.write_text(json.dumps({**data, "verdict": "PASS", "criteria": [{"id": "C1", "result": "met"}], "missed": [],
+                                 "review": [{"claim": "fine", "at": "src/add.py:2"}]}))
+        self.assertIn("already has a FAIL verdict", self.p.reasons(f))  # asking again isn't a new try
+        ev = {"tool_name": "Write", "tool_input": {"file_path": str(f)}, "agent_id": "t2", "agent_type": "js:test"}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+        f2 = self.p.write_verdict(rd, wt)  # a new evidence run is a new try and can pass
+        self.assertEqual(json.loads(f2.read_text())["try"], 2)
+        self.assertEqual(self.p.verdict(f2)[0], 0)
 
     def test_manual_criteria(self):
         rd, wt = self.p.exec_run(checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},

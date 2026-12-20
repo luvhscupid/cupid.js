@@ -8,10 +8,11 @@ user-invocable: false
 
 - **Cupid's folders only:** run files go in `.cupid/` in the project; global things in Cupid's data folder (`cupid state paths`). A hook blocks logs and reports anywhere else.
 - **Files, not context:** raw logs, command output and diffs go to files. Pass a path and a 5-line summary, never the whole thing.
-- **Evidence stays raw:** the helper writes check output to `evidence/`; Test reads it uncompressed. If something was compressed by Headroom, pull the original with its retrieve tool first. Nobody edits `evidence/` by hand (a hook blocks it).
+- **Evidence stays raw:** the helper writes check output to `evidence/`; Test reads it uncompressed. context-mode may swap a big output for a summary and send a full-file Read of a big file to its sandbox; for evidence, read the raw `.out` file by line range (a ranged Read runs as usual). Nobody edits `evidence/` by hand (a hook blocks it).
 - **Read only what's needed:** start from the touch list and Codanna (symbol, callers, impact), then open only the lines you need. Log any full-file fallback.
 - **Caps:** Work's facts report 40 lines, digger findings 40 lines, verdict files only the fields they need.
 - **Reuse only where it saves tokens:** Work and Brain are resumed; Test and /js:read start fresh.
 - **Never delete:** move to the trash in Cupid's data folder with a one-line note why. `cupid tidy --apply` does this, and removes clean worktrees of ended runs (their branches keep the commits).
 - **One number decides:** tokens per passed task. The hooks count them from the transcripts; `cupid state` shows them.
+- **Big tool output belongs to context-mode:** it keeps large results out of context and indexes them for search. Cupid doesn't duplicate that; it adds the caps, the evidence files and the token count.
 - **Codanna sees the main tree:** in a run, read touched files from the worktree directly.
