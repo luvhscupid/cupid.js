@@ -354,6 +354,27 @@ class NextAndHandoffTests(unittest.TestCase):
             self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
         self.assertIn("failed 3 tries", self.nxt())
 
+    def test_lessons_collect_what_went_wrong_once_per_run(self):
+        # Ported from CouncilFlow's `cf lessons`.
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "x.py").write_text("x = 1\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1", cwd=wt)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                             missed=["add still subtracts"],
+                             issues=[{"what": "check output was long", "why": "no -q", "instead": "read the tail"}])
+        (rd / "work" / "T1-1.md").write_text("commit: abc1234\nissue: Codanna had no index | first run | used Grep\n")
+        self.p.cupid("state", "step", "correction: the user wants subtraction kept as sub()")
+        self.p.cupid("state", "end", "--status", "failed")
+        text = (rd / "lessons.md").read_text()
+        for want in ("T1 try 1 ended FAIL", "add still subtracts", "check output was long", "Codanna had no index",
+                     "used Grep", "correction: the user wants"):
+            self.assertIn(want, text)
+        self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec")
+        self.p.cupid("state", "lessons")
+        log = (self.p.root / ".cupid" / "lessons.md").read_text()
+        self.assertEqual(log.count(f"## {rd.name} "), 1)  # appended once, however often it's asked
+
     def test_state_md_stays_under_2_kb(self):
         rd, wt = self.p.exec_run()
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n" + "make it fast " * 500 + "\n## Why\n")

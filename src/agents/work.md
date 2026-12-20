@@ -37,6 +37,7 @@ files changed: <list>
 commands run:
 - <command> -> exit <code>, last lines: <...>
 not done: <anything you skipped, or "none">
+issue: <what went wrong> | <why> | <what you did instead>   (one line each, only if something did)
 ```
 Never write "done", "works", "passes" or "high quality". Tests you write help you, but they never count as proof.
 

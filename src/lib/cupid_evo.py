@@ -30,6 +30,7 @@ def _record_for(rd: Path, meta: dict, project: str) -> dict:
         "verdicts": tries, "retries": sum(max(len(v) - 1, 0) for v in tries.values()),
         "fails": fails, "blocked": blocked, "corrections": corrections,
         "incident": (rd / "incident.md").exists(),
+        "lessons": len(c.collect_lessons(rd)),
         "tokens": _tokens(rd),
     }
 

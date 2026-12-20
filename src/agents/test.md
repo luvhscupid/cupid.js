@@ -40,9 +40,10 @@ Turn each criterion into an executable check that runs from the worktree root (`
  "evidence": "evidence/T1-1.json", "evidence_sha256": "<from cupid verdict run>",
  "criteria": [{"id": "C1", "result": "met|not_met|manual", "why": "..."}],
  "review": [{"claim": "the new branch handles empty input", "at": "src/a.py:42"}],
- "missed": [], "left_to_do": []}
+ "missed": [], "left_to_do": [],
+ "issues": [{"what": "...", "why": "...", "instead": "..."}]}
 ```
-   A task verdict covers the criteria `tasks.md` maps to that task; the run verdict covers all of them. `met` needs exit 0 in the evidence. `manual` is only for criteria locked as manual.
+   `issues` (optional) is for anything that got in your way, so the next run avoids it. A task verdict covers the criteria `tasks.md` maps to that task; the run verdict covers all of them. `met` needs exit 0 in the evidence. `manual` is only for criteria locked as manual.
 4. Run `cupid verdict check <file>` and fix the file until it reports valid (or change the verdict). If you stop with an invalid verdict, you are sent back once to fix it.
 
 Work's report and any test Work wrote never count as proof. Only the helper's evidence for the locked checks, plus diff claims with `file:line`.

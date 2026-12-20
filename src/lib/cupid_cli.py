@@ -52,7 +52,7 @@ TRIVIAL_CHECK = re.compile(
 
 # File names that only Cupid's roles write; outside Cupid's folders they are strays.
 CUPID_FILE_NAMES = {
-    "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
+    "lessons.md", "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
     "ledger.md", "summary.md", "incident.md", "report.md", "accept.lock", "spec.lock",
 }
 LOG_PATTERNS = ["*.log", "verdict*.json", "cupid-*"]
@@ -350,6 +350,69 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     return "cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
 
 
+def collect_lessons(rd: Path) -> list[dict]:
+    """What went wrong in a run and why (ported from CouncilFlow's `cf lessons`): role issues, failed tries, BLOCKED
+    and SPEC_GAP, evidence problems, hook alerts, the user's corrections, Lead's decisions, an abandoned end.
+    Read from the files; feeds the Lead's end-of-run "fix it?" list and the incident note."""
+    out = []
+    for f in sorted((rd / "verdict").glob("*.json")):
+        v = read_json(f, {}) or {}
+        src = f"verdict/{f.name}"
+        for i in v.get("issues") or []:
+            if isinstance(i, dict) and i.get("what"):
+                out.append({"role": "test", "what": i["what"], "why": i.get("why", ""), "instead": i.get("instead", ""),
+                            "source": src})
+        if v.get("verdict") in ("FAIL", "SPEC_GAP", "BLOCKED"):
+            missed = "; ".join(str(m) for m in (v.get("missed") or [])[:3])
+            out.append({"role": "test", "what": f"{v.get('task')} try {v.get('try')} ended {v.get('verdict')}",
+                        "why": missed or "see the verdict", "source": src})
+    for f in sorted((rd / "evidence").glob("*.json")):
+        for prob in (read_json(f, {}) or {}).get("problems") or []:
+            out.append({"role": "helper", "what": prob, "why": "found by cupid verdict run", "source": f"evidence/{f.name}"})
+    for f in sorted((rd / "work").glob("*.md")):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if text.lstrip().startswith("BLOCKED"):
+            out.append({"role": "work", "what": "BLOCKED", "why": " ".join(text.split())[8:200], "source": f"work/{f.name}"})
+        for line in re.findall(r"^issue:\s*(.+)$", text, flags=re.M):
+            parts = [x.strip() for x in line.split("|")]
+            out.append({"role": "work", "what": parts[0], "why": parts[1] if len(parts) > 1 else "",
+                        "instead": parts[2] if len(parts) > 2 else "", "source": f"work/{f.name}"})
+    if (rd / "alerts.md").exists():
+        for line in (rd / "alerts.md").read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                out.append({"role": "hook", "what": line.lstrip("- ")[:200], "why": "a guardrail hook flagged it",
+                            "source": "alerts.md"})
+    meta = run_meta(rd)
+    for e in meta.get("log", []):
+        step = str(e.get("step", ""))
+        if step.lower().startswith(("correction", "decision")):
+            out.append({"role": "lead", "what": step[:200], "why": "logged by Lead", "source": "run.json"})
+    if meta.get("status") == "abandoned":
+        out.append({"role": "lead", "what": "the run was abandoned", "why": "left active by a closed session",
+                    "source": "run.json"})
+    return out
+
+
+def write_lessons(root: Path, rd: Path) -> dict:
+    items = collect_lessons(rd)
+    meta = run_meta(rd)
+    head = f"## {rd.name} ({meta.get('status', 'active')})"
+    lines = [head, ""] + ([f"- [{i['role']}] {i['what']}. Why: {i['why']}" + (f". Instead: {i['instead']}"
+                                                                         if i.get("instead") else "")
+                          for i in items] or ["- nothing went wrong"])
+    text = "\n".join(lines) + "\n"
+    write_text_atomic(rd / "lessons.md", "# Lessons\n\n" + text)
+    log = cupid_dir(root) / "lessons.md"
+
+    def add_once():  # once per run, however often it's asked
+        old = log.read_text(encoding="utf-8") if log.is_file() else "# Cupid.js lessons\n"
+        if f"## {rd.name} " not in old:
+            write_text_atomic(log, old.rstrip("\n") + "\n\n" + text)
+    with locked(log):
+        add_once()
+    return {"lessons": len(items), "file": str(rd / "lessons.md"), "log": str(log)}
+
+
 def render_state_md(root: Path) -> None:
     """state.md, at most STATE_CAP bytes for any run size: the user's words, where the run is, the next step."""
     rd = active_run(root)
@@ -496,6 +559,11 @@ def cmd_state(a) -> int:
         meta.update(status=a.status, ended=now())
         save_meta(rd, meta)
         write_json(state_file(root), {"active": None, "last": meta["id"]})
+        if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
+            write_lessons(root, rd)
+    elif sub == "lessons":
+        out(write_lessons(root, rd))
+        return 0
     elif sub == "preflight":
         return state_preflight(root, rd)
     elif sub == "worktree":
@@ -1456,8 +1524,8 @@ def main(argv=None) -> int:
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
-    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "preflight", "worktree",
-                                              "merge", "rebase", "paths", "read"])
+    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "preflight",
+                                              "worktree", "merge", "rebase", "paths", "read"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])

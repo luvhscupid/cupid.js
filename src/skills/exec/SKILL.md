@@ -44,4 +44,4 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 - `cupid verdict check` must report `verified`. Then `cupid state merge`. It refuses if your branch moved or has uncommitted changes; offer the user `cupid state rebase` (then a new run verdict) or waiting.
 - Write `summary.md`: what was built, the run verdict quoted, every `manual` criterion listed as "not verified by a check, needs your eyes", decisions you made, what wasn't done, and the tokens from `cupid state`. Tell the user.
 - A failed run also gets `incident.md`.
-- `cupid state end --status passed|failed|stopped`, then `cupid tidy`.
+- `cupid state end --status passed|failed|stopped` writes `lessons.md` (what went wrong and why, from verdicts, evidence, Work's `issue:` lines, alerts and your logged corrections and decisions) and adds it once to `.cupid/lessons.md`. Show the user the lessons as a short "fix it?" list; a yes becomes a new run, never a silent edit. Then `cupid tidy`.
