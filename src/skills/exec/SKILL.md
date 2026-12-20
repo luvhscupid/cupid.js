@@ -33,12 +33,12 @@ If preflight reports the code changed since the spec was frozen, send the spec b
   `Task <id> try <n>. Re-read spec.md and ledger.md first. Run folder: <path>. Worktree: <path>. Criteria: <ids>. Skills to read: <files from cupid state skills>. Side effects: <from tasks.md, or none>. FAIL evidence to fix: <evidence and verdict paths, or none>.`
 - **Side effects** (a deploy, migration, external call or message, marked in tasks.md): before a retry, ask the user what actually happened in the last try and log it: `cupid state step "side effects T<n> try <k>: done|not-done|unknown"`. Unknown stops the run with options; a retry could repeat it. `cupid state next` won't move on without the answer.
 - Pick the model per task tier; risk can only push it up.
-- `BLOCKED` from Work comes to you. A wider touch list that stays inside the spec's What: you may decide, record it with `cupid state step "decision: ..."` and say it in the summary. Anything that changes what gets built or the criteria: ask the user.
+- `BLOCKED` from Work comes to you. A wider touch list needs the user's yes: `cupid lock touch <path> --approved "<their words>"` (a hand edit of touch.txt is flagged by the evidence). Anything that changes what gets built or the criteria goes back to Brain and the user.
 - If Work is lost (your session restarted, the agent id no longer answers), start a fresh Work with the same packet. The files carry the run, not the session.
 
 ## 5. Verdict per task (Test)
 - A **fresh** Test per verdict. It runs `cupid verdict run <task>`, reviews, writes `verdict/<task>-<try>.json`. The SubagentStop hook sends an invalid verdict back to Test once; you run `cupid verdict check` yourself.
-- FAIL: send the evidence and verdict paths to the **same** Work session. Retry budget: 3 tries per task (D5). After the third FAIL, stop and ask the user with options. Never a silent stop.
+- FAIL: send the evidence and verdict paths to the **same** Work session. Retry budget: 3 tries per task (D5), enforced by the helper: after the third FAIL, `cupid verdict run` refuses until the user agrees to more, then `cupid verdict run <task> --extra-try --approved "<their words>"`. Never a silent stop.
 - SPEC_GAP mid-run: stop the loop. Brain revises the spec, you show the user what changed in the spec and criteria and get a yes, `cupid lock spec`, then Test re-locks with `cupid lock checks --force` (the old lock is kept). Verdicts under the old lock no longer count. A SPEC_GAP doesn't use up Work's retries.
 
 ## 6. Run verdict, merge and summary
