@@ -2,6 +2,8 @@
 
 Status: v0.3, Dec 19, 2026. The 12 design decisions settled on Dec 19 still stand (section 11). v0.3 closes gaps found by reading the Stage 0 skeleton and running its tests: evidence is now recorded by the helper, a run verdict gates the merge, checks are proven red-first, and section 11 lists the open questions that need your call. Every change and its reasoning is in [design-evolution.md](design-evolution.md).
 
+**Dec 20:** Cupid.js is now CouncilFlow's successor, not a separate project. It keeps its name and this design, and brings over CouncilFlow 3.0's proven parts one at a time, each tested before the next (carry-over list in design-evolution.md, cycle 3). Headroom is out (D11 retired, D12 changed); context-mode, Codanna and Ponytail stay.
+
 Your Dec 19 spec, rebuilt to keep its intent and close the holes CouncilFlow fell into.
 
 **Tags used below**
@@ -17,6 +19,8 @@ Your Dec 19 spec, rebuilt to keep its intent and close the holes CouncilFlow fel
 ## 0. What Cupid.js is
 
 A Claude Code plugin ("js" means "just") with four roles, two abilities and five modes. It has the same purpose as CouncilFlow, built from scratch: you talk to one Lead, a Brain thinks with you, a Work role builds production-grade code, and a Test role proves or rejects it. The difference from CouncilFlow is that "verified" has to mean the code is right, not that the records agree with each other.
+
+**Successor, not a restart** [Dec 20]: Cupid.js replaces CouncilFlow. What CouncilFlow 3.0 proved (crash-safe writes and locks, locked FAIL outcomes, pause and resume, lessons, small checkpoints, the enhanced-prompt tags) comes over as it's needed, adapted to this design and ported with its tests. What failed or grew into ceremony stays behind.
 
 ---
 
@@ -233,6 +237,7 @@ Lead's only job here is holding why the run exists [YOURS]. That's the separatio
 ```
 - A **task verdict** covers the criteria `tasks.md` maps to that task. The **run verdict** (`task: "RUN"`) covers every criterion on the final tree.
 - `met` needs exit 0 in the evidence. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
+- **A FAIL locks its try** [Dec 20, ported from CouncilFlow]: once a valid FAIL verdict for a task and try has been seen, a PASS for that same try is invalid. Asking Test again until it says PASS isn't a new try; new evidence from a new Work commit is.
 
 **Counts as proof**
 - Evidence the helper recorded by running a locked check against the exact commit, with its exit code.
@@ -255,6 +260,7 @@ CouncilFlow's reviews kept finding rules that existed only as prose. Here the ha
 |---|---|---|
 | PreToolUse, main session, while a run is active | Edit or Write outside `.cupid/`; any hand edit to `evidence/`. A run idle longer than `stale_hours` (default 12) no longer blocks [v0.3] | I5, I3 |
 | PreToolUse, Work | Edits to locked checks, evidence, or outside the touch list | I4, scope |
+| PreToolUse, Test | Rewriting a verdict that is a locked FAIL [Dec 20, CouncilFlow port] | I3 |
 | PreToolUse, any role | Logs or reports written outside Cupid's folders | I7 |
 | SubagentStop | Records the subagent's tokens from its transcript; for Test, an invalid verdict sends Test back once to fix it (exit 2), then alerts Lead [v0.3] | I3, 9.2 |
 | SessionEnd | Records Lead's tokens; in your build also writes the evo run record [v0.3: the public build keeps the token part] | 9.2, evo |
@@ -262,6 +268,8 @@ CouncilFlow's reviews kept finding rules that existed only as prose. Here the ha
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed in Stage 0 on your PC. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
 
 Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. worktree, merge, rebase), `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice [v0.3].
+
+**No gate depends on a hook** [Dec 20, from CouncilFlow's design principles]: "verified" and the merge are decided by the helper (`cupid verdict check`, `cupid state merge`), which reads the files on disk. The hooks block mistakes early and count tokens; if a hook doesn't fire, nothing false becomes verified, it's just caught later.
 
 **What the hooks can't stop, and how it's caught anyway** [v0.3]: the hooks watch the edit tools, not Bash, and parsing shell commands reliably isn't possible. So the guarantees are built to detect rather than prevent: a Bash edit to the locked checks breaks `accept.lock`; an edit to the code after a verdict changes the commit; a reset loses a passed commit; an edit to the evidence breaks its sha256; a change in your branch during the run blocks the merge. Brain has no Bash at all. What stays open: a role that writes fake evidence with Bash and recomputes the hash. That's a deliberate attack, not a mistake, and is out of scope for v1 (see design-evolution.md).
 
@@ -311,7 +319,7 @@ your-project/.cupid/          ignores itself with its own .gitignore (Codanna's 
 ~/.claude/plugins/data/js/
 ├── skills/   _incoming/  <skill>/ (original + adapter.md)  registry.json
 ├── evo/      runs/  proposals/        (your build)
-├── cache/    hash-keyed summaries (and Codanna answers keyed by commit), Headroom stats
+├── cache/    hash-keyed summaries (and Codanna answers keyed by commit)
 ├── logs/     local.log (which model answered each tiny job, every fallback)
 ├── config.json  local model switch and URL, stale_hours [v0.3]
 └── trash/    what ficent moved, with notes
@@ -352,23 +360,28 @@ Each agent file sets a default `model` and `effort` (verified fields), and Lead 
 - **Why behind FastAPI:** one fixed endpoint (`/tiny`) means the model behind it can be swapped (Qwen today, something else later) without touching Cupid.
 - **Proof before trust:** it starts switched off (decision D10). Stage 0 runs the same tiny jobs through Haiku and through the local model; it's switched on only if the answers hold up and it saves tokens.
 
-### 9.4 Reading, caching and compression: plug in your tools, don't rebuild them [YOURS, added Dec 19]
+### 9.4 Reading, caching and compression: plug in your tools, don't rebuild them [YOURS, added Dec 19; changed Dec 20]
 
-Your rule: local caching and compression like Headroom, read files with Codanna, and if they can't be used as they are, build them *into* Cupid.js instead of making a new tool. So Cupid owns the wiring and the rules about who uses what. Codanna and Headroom do the actual work.
+Your rule: local caching and compression, read files with Codanna, and if a tool can't be used as it is, build it *into* Cupid.js instead of making a new tool. On Dec 20 you asked whether Cupid could do Headroom's job itself, and said Codanna, Ponytail and context-mode stay. So Cupid owns the wiring and the rules about who uses what; the tools below do the work, and Headroom is no longer one of them.
 
-| Tool | What it does (checked in its README on Dec 19, 2026) | Who uses it in Cupid | How it's wired in |
+| Tool | What it does (from its own README) | Who uses it in Cupid | How it's wired in |
 |---|---|---|---|
-| **Codanna** | Local code index with symbol lookup, callers and callees, impact analysis and semantic search; the embedding model runs locally; watch mode keeps the index current | Brain, Work, Test, diggers: the default way to read code | Declared as an MCP server in the plugin (`codanna serve --watch`), so every role gets its tools without setup |
-| **Headroom** | Compresses tool output, logs, files and history on your machine; keeps the originals in a local cache and lets the model pull the full text back on demand | Lead and long Brain sessions always; other roles for big logs and outputs | Its MCP tools (compress, retrieve, stats), or wrapping the whole session (decision D11) |
+| **Codanna** | Local code index with symbol lookup, callers and callees, impact analysis and semantic search; the embedding model runs locally; watch mode keeps the index current (read Dec 19) | Brain, Work, Test, diggers: the default way to read code | Declared as an MCP server in the plugin (`codanna serve --watch`), so every role gets its tools without setup |
+| **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual (read Dec 20) | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed by you; preflight checks its `context-mode` command is on PATH (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Preloaded as a skill on Work: may simplify *how*, never *what* you asked for |
 
-**Cupid's own part (thin glue, not a new tool) [NEW]**
+**Why Cupid doesn't build its own Headroom** [Dec 20, reasoning in design-evolution.md cycle 3]: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash). That is exactly what context-mode already does, with a search index and compaction recovery on top, so a second Cupid version would run twice on every output and could fight it. What Headroom does beyond that (rewriting the whole conversation, including history, through a local proxy) can't be done from a plugin's hooks, and a proxy is a separate runtime, which Cupid deliberately isn't. So Cupid's own part is the glue below plus the measurement that decides whether anything else is worth building.
+
+**Cupid's own part (thin glue, not a new tool)**
 - **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged so evo can see where Codanna wasn't enough.
-- **Cupid's local cache:** in Cupid's data folder. Single-file answers (tiny-tier summaries) are keyed by the file's content hash plus the job's prompt. [v0.3] **Codanna answers can't use a file hash:** callers and impact depend on other files, so a caller list keyed by one file's hash goes stale when a caller changes. Codanna answers are keyed by the commit they were asked against (the tree hash) instead, or not cached at all; Codanna's own index is already a cache.
-- **Codanna and the worktree** [v0.3]: Codanna indexes the project's main tree, and Work edits a worktree (D4), so Codanna can't see Work's changes. Rule: Codanna for finding your way around unchanged code; the worktree copy, read directly, for every file in the touch list. A per-run index of the worktree is deferred (cost of re-indexing).
-- **Evidence stays raw:** Test reads command output and diffs uncompressed. If anything Test sees was compressed, Test pulls the original through Headroom's retrieve first. A compressed log can hide the one failing line.
-- **Codanna's index folder:** Codanna keeps its index in `.codanna/` in the project. Cupid adds it to `.gitignore` next to `.cupid/`. I don't know yet whether the index can live inside `.cupid/` instead (Stage 0 checks).
-- **When a tool is missing or broken:** preflight checks both before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12, decided Dec 19).
+- **Evidence never goes through compression** [v0.3, Dec 20]: the helper writes check output to `evidence/` with exit codes and the last lines in JSON, so Test rarely needs more; when it does, it reads the raw `.out` file by line range, which context-mode leaves alone. A compressed log can hide the one failing line.
+- **Caps and pointers:** Work's facts report, digger findings and verdicts have line limits; roles pass paths and 5-line summaries (9.2).
+- **Small hand-off for Lead** (next CouncilFlow port): `state.md` capped at 2 KB with the exact next step, so a compacted or fresh Lead resumes from it alone. context-mode's `ctx_resume` is a second, advisory memory; Cupid's run files stay the truth.
+- **Cupid's local cache:** in Cupid's data folder. Single-file answers (tiny-tier summaries) are keyed by the file's content hash plus the job's prompt. [v0.3] **Codanna answers can't use a file hash:** callers and impact depend on other files, so they're keyed by the commit they were asked against, or not cached at all; Codanna's own index is already a cache.
+- **Codanna and the worktree** [v0.3]: Codanna indexes the project's main tree, and Work edits a worktree (D4), so Codanna can't see Work's changes. Rule: Codanna for finding your way around unchanged code; the worktree copy, read directly, for every file in the touch list.
+- **Codanna's index folder:** Codanna keeps its index in `.codanna/` in the project, gitignored next to `.cupid/`.
+- **When a tool is missing or broken:** preflight checks Codanna and context-mode before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12).
+- **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode alone, with Headroom wrapped, and with neither, and compares tokens per passed task. Anything further Cupid builds (for example squeezing repeated JSON or log lines that are under context-mode's 4 KB trigger) comes only after that shows a gap.
 
 **One code reader, not two:** Codanna and Codebase Memory both index your code. Running both means indexing everything twice and two tools that can disagree. Since you named Codanna for reading, Codebase Memory is out of v1. Tell me if you want it back for something Codanna can't do.
 
@@ -399,6 +412,8 @@ Whether each tool pays for itself is measured, not assumed. If one doesn't impro
 | v0.2: trivial-command blacklist | [v0.3] Red-first on the base tree, blacklist kept as a second net | A blacklist misses `assert True`, `pytest --co`, tests of the wrong thing |
 | v0.2: `not_checkable` decided in the verdict | [v0.3] `manual` declared at lock time | Test could dodge a hard criterion at verdict time |
 | v0.2: merge after PASS | [v0.3] Merge only onto the unchanged base; rebase means a new run verdict | Otherwise the merged code was never the verified code |
+| Dec 20: Headroom for compression | context-mode for tool output, Cupid's glue and token measurement for the rest | You asked to stop relying on Headroom and keep context-mode; hooks can do what context-mode already does, and the rest needs a proxy |
+| Dec 20: Cupid.js as a new project | CouncilFlow's successor, porting its proven parts with their tests | You asked to build on what CouncilFlow learned rather than start over |
 
 ---
 
@@ -416,8 +431,8 @@ Whether each tool pays for itself is measured, not assumed. If one doesn't impro
 | D8 | `/js:exec` without a spec | A: Brain writes a 3-line micro-spec, one yes from you · B: refuse, use /js:think first | **DECIDED Dec 19: A.** Small fixes stay quick but still get locked checks |
 | D9 | /js:read's root model | A: Sonnet default, Opus on `/js:read deep` · B: always Opus | **DECIDED Dec 19: A** |
 | D10 | Local model via FastAPI | A: built in Stage 0, switched on only after it matches Haiku on test jobs · B: on from day one for all tiny jobs · C: leave it out of v1 | **DECIDED Dec 19: A.** You get the local option without trusting it blind |
-| D11 | How Headroom runs | A: roles call its compress and retrieve tools when output is big; Test always reads raw · B: wrap the whole session (your Nov 28 lean), and Test pulls originals with retrieve | **DECIDED Dec 19: A.** Compression goes where it pays, and nothing Test judges is compressed by default. Evo can switch to B if the numbers say so |
-| D12 | Codanna or Headroom missing or broken at preflight | A: pause, offer the fix or the install, carry on once it's fixed · B: run without it and log that | **DECIDED Dec 19: A.** The run pauses, offers the fix, and carries on once it's fixed |
+| D11 | How Headroom runs | A: roles call its compress and retrieve tools when output is big; Test always reads raw · B: wrap the whole session (your Nov 28 lean), and Test pulls originals with retrieve | DECIDED Dec 19: A. **RETIRED Dec 20:** Cupid no longer uses Headroom (your word: build our own instead of relying on it; context-mode stays). Its rule that nothing Test judges is compressed carries on in 9.4 |
+| D12 | Codanna or Headroom missing or broken at preflight | A: pause, offer the fix or the install, carry on once it's fixed · B: run without it and log that | DECIDED Dec 19: A. **CHANGED Dec 20:** the tools are now Codanna and context-mode; A still applies to both. Headroom is no longer checked. This also settles open question Q1 |
 
 ---
 
@@ -425,7 +440,7 @@ Whether each tool pays for itself is measured, not assumed. If one doesn't impro
 
 | # | Question | Options | My recommendation and why |
 |---|---|---|---|
-| Q1 | **Challenge to D12 for Headroom.** Under D11 (A), roles call Headroom only for big outputs, but section 9.2 already sends big outputs to files and passes a path plus 5 lines, which solves the same problem. D12 still makes a missing Headroom pause every run, so a tool that may add little becomes a single point of failure. | A: keep D12 as is · B: Codanna stays a hard requirement, Headroom becomes optional (preflight reports it, the run goes on, evo measures whether it pays) · C: drop Headroom from v1 until a measured run shows a saving | **B.** Keeps your tool in the stack and keeps your reading rule (Codanna), but stops an optional optimiser from blocking work. Revisit if Stage 0 shows Headroom saving tokens under D11 (A) |
+| Q1 | ~~Challenge to D12 for Headroom~~ | | **Settled Dec 20 by you:** Headroom is out; see D11 and D12 |
 | Q2 | Where the worktree lives | A: `.cupid/runs/<run>/wt/` inside the project (now) · B: Cupid's data folder · C: a sibling folder next to the project | **A for now.** B and C may hit Claude Code's working-folder permission prompts for Work. Risk of A: some tools scan dot-folders (test runners, bundlers, indexers) and may pick up the second copy; Stage 0 should check Codanna and the project's test runner ignore `.cupid/` |
 | Q3 | Evidence in a fresh checkout | A: run checks in the worktree, reusing build caches (now) · B: a clean detached checkout per evidence run, setup every time | **A by default, B as an opt-in `fresh: true` in checks.json later.** The self-tests caught a stale `.pyc` hiding a fix; Python bytecode is now off for checks, but other build caches could do the same. B is rigorous and slow |
 | Q4 | Binding a run to the session that started it | A: idle timeout only (now: a run idle 12h stops blocking edits) · B: also bind to the Lead's session id, so your other sessions are never blocked | **B if Stage 0 shows the helper can see the session id;** hooks get it, Bash may not |
@@ -437,7 +452,7 @@ Whether each tool pays for itself is measured, not assumed. If one doesn't impro
 
 | Stage | Build | Done when |
 |---|---|---|
-| 0 | Empty plugin + a probe skill | On your machine: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on yours; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; Headroom's retrieve returns an original after compression; `claude plugin validate` passes. [v0.3] Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
+| 0 | Empty plugin + a probe skill | On your machine: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on yours; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; context-mode's hooks run beside Cupid's without clashing, and Test can read raw evidence by line range under it; `claude plugin validate` passes. [v0.3] Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; tokens per passed task on one task with context-mode alone, with Headroom wrapped, and with neither (the D12 change is judged by this); a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
 | 1 | Lead + Brain + /js:think | A think session keeps the same Brain across 3 rounds and ends with save-or-execute and a hashed spec |
 | 2 | /js:exec with lock, verdict and hooks | A planted fake test, a reverted fix, an empty evidence list and a made-up exit code all end as FAIL; a two-task run merges only through a run verdict (all covered by the self-tests in the cloud; a live run on your PC still to do) |
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |
