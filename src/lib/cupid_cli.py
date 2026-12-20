@@ -306,9 +306,11 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not (rd / "spec.lock").exists():
         return ("freeze the spec: Brain writes it (a 3-line micro-spec needs one yes from the user), then "
                 "cupid lock spec" + alerts, r("spec.md", "touch.txt"))
+    if meta.get("merged") and not meta.get("finalized"):
+        return FINALIZE_STEPS + alerts, r(f"verdict/")
     if meta.get("merged"):
-        return ("write summary.md (run verdict quoted, manual criteria, decisions, tokens), tell the user, then "
-                "cupid state end --status passed and cupid tidy" + alerts, r("summary.md"))
+        return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens), tell "
+                "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
     wt = rd / "wt"
     if not wt.exists():
         return "cupid state preflight; fix anything it flags (D12 pauses); then cupid state worktree" + alerts, []
@@ -332,6 +334,16 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
             return (f"{task} is {v['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
                     "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
+        se = task_side_effects(rd).get(task)
+        if se and fails:
+            ans = side_effect_answer(meta, task, fails)
+            if ans is None:
+                return (f"{task} has side effects ({se[:80]}): before try {fails + 1}, ask the user what actually happened "
+                        f"in try {fails}, then cupid state step \"side effects {task} try {fails}: done|not-done|unknown\""
+                        + alerts, r(f"verdict/{lv[task].name}"))
+            if ans == "unknown":
+                return (f"{task}'s side effects in try {fails} are unknown: stop and give the user options; a retry "
+                        "could repeat a deploy, migration or message" + alerts, r(f"verdict/{lv[task].name}"))
         if fails >= 3:
             return (f"{task} failed 3 tries (D5): stop and give the user options (more tries, change the spec, "
                     "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
@@ -430,7 +442,8 @@ def render_state_md(root: Path) -> None:
     alerts = (rd / "alerts.md").read_text(encoding="utf-8").strip().splitlines()[-3:] if (rd / "alerts.md").exists() else []
 
     def body(words: str, vs: list[str], al: list[str]) -> str:
-        out = ["# Cupid.js state", "", f"Run: {m.get('id')} ({m.get('mode')}, {m.get('status')})",
+        out = ["# Cupid.js state", ""] + (["## Degraded guarantees", *[f"- {g[:200]}" for g in degraded(m)], ""]
+                                          if degraded(m) else []) + [f"Run: {m.get('id')} ({m.get('mode')}, {m.get('status')})",
                f"Step: {str(m.get('step', ''))[:200]}", "", "## The user's words", words, "", "## Verdicts", *(vs or ["- none yet"])]
         if per_role:
             out += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
@@ -484,6 +497,66 @@ def task_ids(rd: Path) -> list[str]:
     if not tf.exists():
         return []
     return re.findall(r"^#+\s*(T\d+)\b", tf.read_text(encoding="utf-8"), flags=re.M)
+
+
+SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (more tokens, no impact analysis)",
+                   "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
+
+
+def run_skills(rd: Path) -> list[str]:
+    f = rd / "skills.txt"
+    return [s.strip() for s in f.read_text(encoding="utf-8").splitlines() if s.strip()] if f.exists() else []
+
+
+def registry() -> dict:
+    return read_json(data_dir() / "skills" / "registry.json", {}) or {}
+
+
+def skill_hash(d: Path) -> str:
+    """One hash over every file of a skill folder (path and content), so any change shows."""
+    parts = [f"{p.relative_to(d).as_posix()}:{sha256_file(p)}" for p in sorted(d.rglob("*")) if p.is_file()]
+    return sha256_bytes("\n".join(parts).encode())
+
+
+def overrides(meta: dict) -> dict:
+    return {o["item"]: o for o in meta.get("overrides", [])}
+
+
+def degraded(meta: dict, rd: Path | None = None) -> list[str]:
+    """What the run lost by each item the user chose to skip (CouncilFlow's "Degraded guarantees")."""
+    out = []
+    for item, o in overrides(meta).items():
+        lost = SKIPPABLE_TOOLS.get(item) or f"skill {item} was not delivered, so its method and evidence weren't required"
+        out.append(f"{item} skipped ({o.get('reason', 'no reason given')}): {lost}")
+    return out
+
+
+def task_side_effects(rd: Path) -> dict[str, str]:
+    """Tasks with effects outside the repo (deploy, migration, external call, email): `Side effects: ...` in tasks.md."""
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return {}
+    out, cur = {}, None
+    for line in tf.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^#+\s*(T\d+)\b", line)
+        if m:
+            cur = m.group(1)
+            continue
+        m = re.match(r"^\s*[-*]?\s*Side effects?\s*:\s*(.+)$", line, flags=re.I)
+        if m and cur and m.group(1).strip().lower() not in ("none", "no", "-"):
+            out[cur] = m.group(1).strip()
+    return out
+
+
+def side_effect_answer(meta: dict, task: str, n: int) -> str | None:
+    """What the user said happened to a side-effect task's try, from Lead's log: done, not-done or unknown."""
+    ans = None
+    for e in meta.get("log", []):
+        m = re.match(rf"^side effects {re.escape(task)} try {n}\s*:\s*(done|not-done|unknown)\b",
+                     str(e.get("step", "")), flags=re.I)
+        if m:
+            ans = m.group(1).lower()
+    return ans
 
 
 def task_criteria(rd: Path) -> dict[str, list[str]]:
@@ -564,6 +637,12 @@ def cmd_state(a) -> int:
     elif sub == "lessons":
         out(write_lessons(root, rd))
         return 0
+    elif sub == "skip":
+        return state_skip(root, rd, a)
+    elif sub == "skills":
+        return state_skills(rd)
+    elif sub == "finalize":
+        return state_finalize(root, rd, a)
     elif sub == "preflight":
         return state_preflight(root, rd)
     elif sub == "worktree":
@@ -625,24 +704,114 @@ def state_preflight(root: Path, rd: Path) -> int:
     fresh = not lock.get("head") or lock.get("head") == head
     add("spec fresh", fresh, "" if fresh else f"code moved from {lock.get('head', '')[:8]} to {head[:8]}",
         "" if fresh else "Brain re-checks the spec before Work starts")
-    needed = []
-    if (rd / "skills.txt").exists():
-        needed = [s.strip() for s in (rd / "skills.txt").read_text(encoding="utf-8").splitlines() if s.strip()]
-    reg = read_json(data_dir() / "skills" / "registry.json", {}) or {}
+    meta = run_meta(rd)
+    skipped = overrides(meta)
+    reg = registry()
+    needed = [s for s in run_skills(rd) if s not in skipped]
     missing = [s for s in needed if s not in reg]
     add("skills", not missing, ", ".join(missing), "" if not missing else "ask the user once, then /js:install")
+    changed = [s for s in needed if s in reg and Path(reg[s].get("path", "")).is_dir()
+               and skill_hash(Path(reg[s]["path"])) != reg[s].get("sha256")]
+    gone = [s for s in needed if s in reg and not Path(reg[s].get("path", "")).is_dir()]
+    add("skills unchanged", not changed and not gone, ", ".join(changed + gone),
+        "" if not (changed or gone) else "a registered skill changed or vanished since /js:install reviewed it: "
+                                         "re-run /js:install for it")
     # D12 as changed on Dec 20: Codanna and context-mode are required; Headroom is no longer used.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
                       ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
                                        "then re-run preflight")):
         found = shutil.which(tool)
-        add(tool, bool(found), found or "not on PATH", "" if found else fix)
+        if not found and tool in skipped:
+            add(tool, True, f"skipped by the user: {skipped[tool].get('reason', '')}", "")
+            continue
+        add(tool, bool(found), found or "not on PATH",
+            "" if found else fix + f"; or, on the user's word, cupid state skip {tool} --reason \"...\"")
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
     ok = all(c["ok"] for c in checks)
     out({"ok": ok, "checks": checks})
     return 0 if ok else 1
+
+
+def state_skip(root: Path, rd: Path, a) -> int:
+    """Record the user's choice to go on without a missing tool or skill (CouncilFlow's skip with override).
+    Only tools and skills can be skipped; specs, locks, checks and verdicts never can."""
+    item = a.slug
+    if not item or not a.reason:
+        die("give the item and the user's reason: cupid state skip <codanna|context-mode|skill> --reason \"...\"", 2)
+    if item not in SKIPPABLE_TOOLS and item not in run_skills(rd):
+        die(f"{item} can't be skipped: only {', '.join(sorted(SKIPPABLE_TOOLS))} or a skill this run lists. "
+            "The spec, the locked checks and the verdicts are never skippable")
+
+    def add(meta):
+        meta.setdefault("overrides", []).append({"item": item, "reason": a.reason, "at": now()})
+        meta.setdefault("log", []).append({"at": now(), "step": f"decision: skipped {item} on the user's word ({a.reason})"})
+    update_json(rd / "run.json", add)
+    render_state_md(root)
+    out({"skipped": item, "degraded": degraded(run_meta(rd))})
+    return 0
+
+
+def state_skills(rd: Path) -> int:
+    """What to hand each role: every skill this run needs, its files and its evidence keys."""
+    reg, skipped = registry(), overrides(run_meta(rd))
+    res = []
+    for s in run_skills(rd):
+        e = reg.get(s, {})
+        res.append({"skill": s, "skipped": s in skipped, "registered": bool(e), "roles": e.get("roles", []),
+                    "files": [f for f in (str(Path(e["path"]) / "SKILL.md"), str(Path(e["path"]) / "adapter.md"))
+                              if Path(f).exists()] if e.get("path") else [],
+                    "evidence_keys": e.get("evidence_keys", [])})
+    out({"skills": res})
+    return 0
+
+
+FINALIZE_STEPS = ("finalize (report only, never edit code): re-index (codanna index), have Brain run the architecture "
+                  "review read-only into a file, then cupid state finalize --review <file> [--backlog <file>] "
+                  "--reindexed done|unavailable; or cupid state finalize --skip")
+
+
+def state_finalize(root: Path, rd: Path, a) -> int:
+    """After the merge: keep the re-index and the architecture review as records, and prove no code changed
+    (ported from CouncilFlow's FINALIZE, the owner's OD-1). Proposals go to the backlog, never into the code."""
+    meta = run_meta(rd)
+    if not meta.get("merged"):
+        die("finalize comes after the merge: nothing verified to review yet")
+    if meta.get("finalized"):
+        die("already finalized")
+    landed = meta.get("landed_tree")
+    now_tree = _git(["rev-parse", "HEAD^{tree}"], cwd=root, check=False)
+    dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False)
+    if landed and (now_tree != landed or dirty):
+        die("the code changed since the merge, so this isn't report-only any more. Undo the edit; a proposal "
+            "the user wants becomes a new run with its own checks")
+    rec = {"at": now()}
+    if a.skip:
+        rec["skipped"] = True
+    else:
+        if not a.review or not Path(a.review).is_file():
+            die("give the review file: --review <file> (or --skip)", 2)
+        if a.reindexed not in ("done", "unavailable"):
+            die("say whether the index was refreshed: --reindexed done|unavailable", 2)
+        write_text_atomic(rd / "arch-review.md", Path(a.review).read_text(encoding="utf-8"))
+        rec.update(review="arch-review.md", reindexed=a.reindexed)
+        if a.backlog and Path(a.backlog).is_file():
+            items = [ln.strip() for ln in Path(a.backlog).read_text(encoding="utf-8").splitlines() if ln.strip()]
+            log = cupid_dir(root) / "backlog.md"
+            with locked(log):
+                old = log.read_text(encoding="utf-8") if log.is_file() else "# Cupid.js backlog (proposals only)\n"
+                if f"## {rd.name}" not in old:
+                    write_text_atomic(log, old.rstrip("\n") + f"\n\n## {rd.name}\n" +
+                                      "\n".join(i if i.startswith("-") else f"- {i}" for i in items) + "\n")
+            rec["backlog_items"] = len(items)
+
+    def setf(m):
+        m["finalized"] = rec
+    update_json(rd / "run.json", setf)
+    render_state_md(root)
+    out({"finalized": rec})
+    return 0
 
 
 def state_worktree(root: Path, rd: Path, meta: dict) -> int:
@@ -699,6 +868,7 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     _git(["merge", "--no-ff", meta["branch"], "-m", f"cupid: merge run {meta['id']}"], cwd=root)
     landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     meta["merged"] = now()
+    meta["landed_tree"] = landed
     meta["landed_tree_matches_verdict"] = landed == ev.get("tree_hash")
     save_meta(rd, meta)
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
@@ -974,6 +1144,27 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     deps = (rd / "deps.txt").read_text(encoding="utf-8").strip() if (rd / "deps.txt").exists() else ""
     if manifests and not deps:
         problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
+    if task != RUN_TASK:
+        report = sorted((rd / "work").glob(f"{task}-*.md"),
+                        key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+        text = report[-1].read_text(encoding="utf-8", errors="replace") if report else ""
+        skipped, reg = overrides(meta), registry()
+        work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
+        m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
+        read = {x.strip() for x in (m.group(1).split(",") if m else []) if x.strip()}
+        unread = [s for s in work_skills if s not in read]
+        if unread:
+            problems.append(f"Work's report doesn't confirm reading required skills: {', '.join(unread)}")
+        for s in work_skills:
+            for key in reg.get(s, {}).get("evidence_keys", []):
+                km = re.search(rf"^evidence {re.escape(key)}:\s*(\S+)", text, flags=re.M)
+                if not km or not ((wt / km.group(1)).exists() or (rd / km.group(1)).exists()):
+                    problems.append(f"skill {s} needs evidence `{key}`: Work's report has no `evidence {key}: <path>` "
+                                    "to an existing file")
+        if task in task_side_effects(rd) and not re.search(r"^side effects:\s*(done|not-done)\b", text,
+                                                            flags=re.M | re.I):
+            problems.append(f"{task} has side effects ({task_side_effects(rd)[task]}): Work's report must say "
+                            "`side effects: done` or `side effects: not-done`")
     n = run_try(rd, task) + 1
     setup = run_setup(rd, wt, spec)
     if any(r["exit"] != 0 for r in setup):
@@ -1000,8 +1191,35 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     return 0
 
 
+def lock_skill(a) -> int:
+    """Register a reviewed skill: hash its folder into the registry so a later change shows (/js:install step 6)."""
+    if not a.path:
+        die("give the skill folder: cupid lock skill <folder> --domain <d> --roles work,test", 2)
+    d = Path(a.path).expanduser().resolve()
+    store = (data_dir() / "skills").resolve()
+    if not is_inside(d, store) or is_inside(d, store / "_incoming"):
+        die(f"register a skill from Cupid's skill store ({store}), after quarantine and review, not from {d}")
+    if not (d / "SKILL.md").is_file() or not (d / "adapter.md").is_file():
+        die("a registered skill needs its SKILL.md (unedited) and Cupid's adapter.md beside it")
+    roles = [r.strip() for r in (a.roles or "").split(",") if r.strip()]
+    bad = [r for r in roles if r not in ROLES | {"lead"}]
+    if not roles or bad:
+        die(f"--roles must name roles from {sorted(ROLES | {'lead'})}")
+    m = re.search(r"^name:\s*(\S+)", (d / "SKILL.md").read_text(encoding="utf-8", errors="replace"), re.M)
+    name = m.group(1) if m else d.name
+    ev = re.search(r"^evidence:\s*(.+)$", (d / "adapter.md").read_text(encoding="utf-8", errors="replace"), re.M)
+    keys = [k.strip() for k in ev.group(1).split(",") if k.strip()] if ev else []
+    entry = {"path": str(d), "sha256": skill_hash(d), "domain": a.domain or "general", "roles": roles,
+             "evidence_keys": keys, "at": now()}
+    update_json(store / "registry.json", lambda r: r.__setitem__(name, entry))
+    out({"registered": name, **entry})
+    return 0
+
+
 def cmd_lock(a) -> int:
     root = project_root()
+    if a.what == "skill":
+        return lock_skill(a)
     rd = active_run(root)
     if not rd:
         die("no active run")
@@ -1027,6 +1245,8 @@ def cmd_lock(a) -> int:
         return 0
     if a.what == "checks":
         return lock_checks(root, rd, a.force)
+    if a.what == "skill":
+        return lock_skill(a)
     # verify
     r = verify_accept(rd)
     out(r)
@@ -1558,17 +1778,25 @@ def main(argv=None) -> int:
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
-    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "preflight",
-                                              "worktree", "merge", "rebase", "paths", "read"])
+    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills",
+                                              "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
     s.add_argument("--resume")
     s.add_argument("--status", default="stopped")
+    s.add_argument("--reason")
+    s.add_argument("--review")
+    s.add_argument("--backlog")
+    s.add_argument("--reindexed")
+    s.add_argument("--skip", action="store_true")
     s.set_defaults(fn=cmd_state)
 
     lk = sp.add_parser("lock", help="freeze the spec or lock the acceptance checks")
-    lk.add_argument("what", choices=["spec", "checks", "verify"])
+    lk.add_argument("what", choices=["spec", "checks", "verify", "skill"])
+    lk.add_argument("path", nargs="?")
+    lk.add_argument("--domain")
+    lk.add_argument("--roles")
     lk.add_argument("--verify", action="store_true")
     lk.add_argument("--force", action="store_true")
     lk.set_defaults(fn=cmd_lock)

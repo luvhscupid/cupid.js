@@ -365,6 +365,8 @@ class NextAndHandoffTests(unittest.TestCase):
         self.p.write_verdict(rd, wt, task="RUN")
         self.assertEqual(self.nxt(), "cupid state merge")
         self.p.cupid("state", "merge")
+        self.assertIn("finalize (report only", self.nxt())
+        self.assertEqual(self.p.cupid("state", "finalize", "--skip").returncode, 0)
         self.assertIn("summary.md", self.nxt())
         self.assertIn("## Next", (self.p.root / ".cupid" / "state.md").read_text())
 
@@ -410,6 +412,99 @@ class NextAndHandoffTests(unittest.TestCase):
         self.assertIn(b"## Next", text)
         self.assertIn(b"make it fast", text)
         self.assertLessEqual(len(self.p.cupid("state", "next").stdout.encode()), 1100)
+
+
+class Stage5Tests(unittest.TestCase):
+    """Ported from CouncilFlow 3.0: skill delivery and acknowledgement, skip with override and its degraded
+    guarantees, the side-effect rule, and FINALIZE (report only)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def skill(self, name="ui-shots", evidence="screenshot"):
+        d = self.p.data / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nTake screenshots.\n")
+        (d / "adapter.md").write_text(f"roles: work\nevidence: {evidence}\n")
+        return d
+
+    def test_register_deliver_and_acknowledge_a_skill(self):
+        inc = self.p.data / "skills" / "_incoming" / "raw"
+        inc.mkdir(parents=True)
+        (inc / "SKILL.md").write_text("x")
+        (inc / "adapter.md").write_text("x")
+        self.assertIn("skill store", self.p.cupid("lock", "skill", str(inc), "--roles", "work").stderr)  # not from quarantine
+        d = self.skill()
+        r = self.p.cupid("lock", "skill", str(d), "--domain", "frontend", "--roles", "work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["evidence_keys"], ["screenshot"])
+        rd, wt = self.p.exec_run()
+        (rd / "skills.txt").write_text("ui-shots\n")
+        self.assertEqual(json.loads(self.p.cupid("state", "skills").stdout)["skills"][0]["files"][0],
+                         str(d / "SKILL.md"))
+        head = self.p.git("rev-parse", "HEAD", cwd=wt)
+        (rd / "work" / "T1-1.md").write_text(f"commit: {head}\n")
+        probs = " ".join(self.p.evidence()["problems"])
+        self.assertIn("doesn't confirm reading required skills: ui-shots", probs)
+        self.assertIn("needs evidence `screenshot`", probs)
+        (rd / "work" / "shot.png").write_text("png")
+        (rd / "work" / "T1-1.md").write_text(f"commit: {head}\nskills read: ui-shots\nevidence screenshot: work/shot.png\n")
+        self.assertEqual(self.p.evidence()["problems"], [])
+        (d / "SKILL.md").write_text("changed after review\n")  # a registered skill changes behind our back
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertFalse(checks["skills unchanged"]["ok"])
+
+    def test_skip_only_tools_or_skills_and_list_what_is_lost(self):
+        rd, wt = self.p.exec_run()
+        self.assertNotEqual(self.p.cupid("state", "skip", "codanna").returncode, 0)  # needs the user's reason
+        self.assertIn("never skippable", self.p.cupid("state", "skip", "accept.lock", "--reason", "x").stderr)
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed on this laptop")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.p.env["PATH"] = "/usr/bin:/bin"
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertTrue(checks["codanna"]["ok"])
+        self.assertIn("skipped by the user", checks["codanna"]["detail"])
+        self.assertFalse(checks["context-mode"]["ok"])  # only the named item is waived
+        state = (self.p.root / ".cupid" / "state.md").read_text()
+        self.assertIn("Degraded guarantees", state)
+        self.assertIn("without Codanna", state)
+        self.assertIn("skipped codanna", (rd / "lessons.md").read_text() if (rd / "lessons.md").exists()
+                      else json.dumps(json.loads((rd / "run.json").read_text())["log"]))
+
+    def test_side_effect_task_waits_for_the_user_before_a_retry(self):
+        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add\nCriteria: C1\nSide effects: runs the migration\n")
+        (wt / "src" / "x.py").write_text("x = 1\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1", cwd=wt)
+        self.assertIn("must say `side effects: done`", " ".join(self.p.evidence()["problems"]))
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        nxt = lambda: json.loads(self.p.cupid("state", "next").stdout)["next"]  # noqa: E731
+        self.assertIn("ask the user what actually happened in try 1", nxt())
+        self.p.cupid("state", "step", "side effects T1 try 1: unknown")
+        self.assertIn("unknown: stop", nxt())
+        self.p.cupid("state", "step", "side effects T1 try 1: not-done")
+        self.assertIn("Task T1 try 2", nxt())
+
+    def test_finalize_is_report_only(self):
+        rd, wt = self.p.exec_run()
+        self.assertIn("after the merge", self.p.cupid("state", "finalize", "--skip").stderr)
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.p.cupid("state", "merge").returncode, 0)
+        review, backlog = self.p.tmp / "review.md", self.p.tmp / "backlog.txt"
+        review.write_text("# Review\nadd.py is a shallow module.\n")
+        backlog.write_text("merge add and sub into one math module\n")
+        (self.p.root / "src" / "add.py").write_text("tampered\n")  # someone edits code during finalize
+        r = self.p.cupid("state", "finalize", "--review", str(review), "--reindexed", "done")
+        self.assertIn("isn't report-only", r.stderr)
+        self.p.git("checkout", "--", ".")
+        r = self.p.cupid("state", "finalize", "--review", str(review), "--backlog", str(backlog), "--reindexed", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("shallow module", (rd / "arch-review.md").read_text())
+        self.assertIn("one math module", (self.p.root / ".cupid" / "backlog.md").read_text())
 
 
 class VerdictTests(unittest.TestCase):
