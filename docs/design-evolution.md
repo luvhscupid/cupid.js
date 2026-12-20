@@ -144,11 +144,11 @@ Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successo
 | Locked outcome (an attempt's verdict is final) | Re-asking the Verifier until it says PASS | **Port**, keyed on Cupid's evidence try | **Ported** `561269c`; tested |
 | Lead answers only from a recorded source (`lead_answer`) | Lead inventing the owner's decisions | **Port** as a rule in the Lead skill | **Ported** (text) `561269c` |
 | "No core gate depends on a hook" | Silent loss of guarantees when hooks don't fire or differ by host | **Adopt** as a principle; already true of Cupid's verify and merge | **Written into SPEC section 7** |
-| `checkpoint.md` (2 KB or less) and `cf next` (pointer-only next step) | Lead context rot; slow resume after compaction | **Port next**: cap `state.md`, add the exact next step | Open (cycle 4, first) |
-| Lessons: every role's `issues` plus pauses, gaps and failed attempts, collected for the Lead's "fix it?" list | Repeating the same mistake across runs | **Port**: feed `incident.md` and the evo records from verdicts, BLOCKED reports and alerts | Open |
+| `checkpoint.md` (2 KB or less) and `cf next` (pointer-only next step) | Lead context rot; slow resume after compaction | **Port**: cap `state.md`, add the exact next step | **Ported** `0db597f` (cycle 4); tested |
+| Lessons: every role's `issues` plus pauses, gaps and failed attempts, collected for the Lead's "fix it?" list | Repeating the same mistake across runs | **Port**: from verdicts, evidence, BLOCKED reports, alerts, Lead's log | **Ported** `7abcc2a` (cycle 4); tested |
 | Pause and resume (`retry`, `skip` with override, `abort`) with a "Degraded guarantees" list | Losing work when a tool breaks; silent degradation | **Adapt**: D12 already pauses; add the recorded skip override and the summary list | Open |
 | Interrupted attempt (`tree_state_id`, `partial_state`) and the side-effect rule (resume refused until the owner says what happened) | Re-running half-done work blindly; repeating a deploy or migration | **Adapt**: the worktree keeps Work's edits; port the side-effect rule into the task packet | Open |
-| Enhanced prompt tags (`core`/`added`/`optional`; `guarded`/`build`/`creative`; at most 3 `added`) | Lead ideas passed off as owner requirements; protection weakened in "creative" work | **Port** into Brain's spec format | Open |
+| Enhanced prompt tags (`core`/`added`/`optional`; `guarded`/`build`/`creative`; at most 3 `added`) | Lead ideas passed off as owner requirements; protection weakened in "creative" work | **Port** into Brain's spec format, with the control-protecting rules checked at freeze | **Ported** `7e03e44` (cycle 4); tested |
 | Findings cache with file-hash staleness, "advice, never evidence" | Fresh roles re-exploring the same code | **Adapt** with the cache rules in SPEC 9.4; overlaps context-mode's index, so measure first | Deferred |
 | `FINALIZE`: re-index and a report-only architecture review (owner's OD-1) | The codebase drifting messier run by run | **Port** later; the owner asked for it in CouncilFlow | Deferred |
 | Skills profile, delivery and acknowledgement (`skills_read`), skill evidence keys, `cf skills add` adapter | A chosen skill silently not used | **Adapt** into /js:install (not yet investigated in Cupid) | Next after the checkpoint |
@@ -183,9 +183,26 @@ Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successo
 - Self-tests: 48 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
 - Commits: `3512acc` (atomic writes and locks), `561269c` (locked FAIL, context-mode preflight, Lead source rule), and this documentation commit.
 
-### Where cycle 4 should start
-1. Port the 2 KB `state.md` hand-off with the exact next step (CouncilFlow's checkpoint and `cf next`).
-2. Port lessons into `incident.md` and the evo records.
-3. Port the enhanced-prompt tags into Brain's spec.
-4. /js:install with CouncilFlow's skill delivery, acknowledgement and adapter.
-5. On the PC: the 8 checks from cycle 1, plus the three-way token measurement.
+
+---
+
+## Cycle 4 (Dec 20, 2026): three more CouncilFlow ports
+
+Owner (Dec 20): keep using context-mode, don't rebuild it; go ahead with the next stage.
+
+| Port | From CouncilFlow | How it landed in Cupid | Tested (cloud) |
+|---|---|---|---|
+| Hand-off and next step | `checkpoint.md` (2 KB or less) and `cf next` | Cupid has no state machine, so `cupid state next` reads the next step from the files (think, freeze, preflight, lock, task packet with the right try and FAIL evidence, fresh Test, 3-fail stop, SPEC_GAP or BLOCKED, run verdict, merge or what blocks it, summary). `state.md` always holds the user's words, verdicts, tokens, last alerts and the next step, at or under 2,048 bytes. It's a reading, never a gate. | A whole run step by step; 3 fails; the cap with a huge brief, 40 alerts and 60 verdicts |
+| Lessons | `cf lessons` | `cupid state end` writes `lessons.md` from verdicts (and Test's optional `issues`), evidence problems, Work's `issue:` lines, alerts, Lead's corrections and decisions, an abandoned end; appended once per run to `.cupid/lessons.md`; Lead shows it as a "fix it?" list; evo counts it | Collected items; appended once |
+| Idea tags | Enhanced prompt (14 §1a) | Brain tags every `## What` item; `cupid lock spec` refuses untagged items, more than 3 added, an added guarded item, added items in a pure build or fix, and unapproved optional items. CouncilFlow kept all of it as text; Cupid checks only the rules that protect the user's control | Five refusal cases and one valid spec |
+
+**Decided:** in-house compression stays glue plus measurement while context-mode does tool output (owner confirmed). Next candidates, only after the three-way token test: squeeze repeated JSON or log lines under context-mode's 4 KB trigger.
+
+**Self-tests:** 53 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
+
+### Where cycle 5 should start
+1. /js:install with CouncilFlow's skill delivery and acknowledgement (`skills_read`), skill evidence keys and its `cf skills add` adapter.
+2. Pause and resume: a recorded skip override and a "Degraded guarantees" list in the summary.
+3. The side-effect rule in the task packet (resume refused until the user says what happened).
+4. FINALIZE: re-index and a report-only architecture review (the owner's CouncilFlow OD-1).
+5. On the PC: the 8 checks from cycle 1 and the three-way token measurement.
