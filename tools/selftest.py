@@ -370,6 +370,14 @@ class NextAndHandoffTests(unittest.TestCase):
         self.assertIn("summary.md", self.nxt())
         self.assertIn("## Next", (self.p.root / ".cupid" / "state.md").read_text())
 
+    def test_work_lost_mid_edit_is_named_not_reset(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a +\n")  # half an edit, no commit
+        nxt = self.nxt()
+        self.assertIn("uncommitted edits", nxt)
+        self.assertIn("src/add.py", nxt)
+        self.assertIn("return a +", (wt / "src" / "add.py").read_text())  # left as it was
+
     def test_three_fails_stop_for_the_user(self):
         rd, wt = self.p.exec_run(fix=False)
         for n in range(3):

@@ -318,6 +318,12 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return ("start a Test: pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
     lv = latest_verdicts(rd)
+    dirty = _git(["status", "--porcelain"], cwd=wt, check=False)
+    if dirty:  # Work stopped mid-edit (from CouncilFlow's interrupted-attempt rule): never reset on its own
+        files = ", ".join(ln.split(maxsplit=1)[-1] for ln in dirty.splitlines()[:5])  # _git strips the first line
+        return ("Work left uncommitted edits in the worktree (" + files + "). If that Work still answers, ask it to "
+                "finish and commit. If it's gone, start a fresh Work with the same task packet plus: partial edits "
+                "in those files, keep or redo them. Nothing is reset automatically" + alerts, r("ledger.md"))
     head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
     judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
               for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
