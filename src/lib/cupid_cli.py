@@ -269,34 +269,125 @@ def save_meta(rd: Path, meta: dict) -> None:
     write_json(rd / "run.json", meta)
 
 
+STATE_CAP = 2048  # bytes; ported from CouncilFlow's checkpoint.md: a fresh Lead resumes from this alone
+NEXT_CAP = 1024
+
+
+def _brief_words(rd: Path) -> str:
+    """The user's verbatim words from brief.md, flattened to one line."""
+    text = (rd / "brief.md").read_text(encoding="utf-8", errors="replace") if (rd / "brief.md").exists() else ""
+    m = re.search(r"## Your words \(verbatim\)\s*(.*?)(?:\n## |\Z)", text, re.S)
+    words = " ".join((m.group(1) if m else text).split())
+    return words or "(brief.md has no words yet)"
+
+
+def _verdict_label(task: str) -> str:
+    return "run verdict" if task == RUN_TASK else task
+
+
+def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
+    """The one next step and the paths it needs, derived from the files on disk (CouncilFlow's `cf next`).
+    Pointers only, never file contents. The files decide; this is a reading of them, never a gate."""
+    if not rd:
+        return "none: no active run. Start one with /js:think or /js:exec", []
+    meta = run_meta(rd)
+    r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
+    alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+    if meta.get("mode") == "think":
+        if not (rd / "spec.md").exists():
+            return ("keep thinking with the user; pass each point to the same Brain (SendMessage); Brain appends to "
+                    "think.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
+                    + alerts, r("brief.md", "think.md"))
+        if not (rd / "spec.lock").exists():
+            return ("show the user the criteria, touch list and new dependencies, then ask: save for later, or execute "
+                    "now? Either way: cupid lock spec" + alerts, r("spec.md", "tasks.md", "touch.txt", "deps.txt"))
+        return ("the spec is frozen: save (cupid state end --status saved) or, on the user's yes to execute, "
+                "continue in /js:exec with this run" + alerts, r("spec.md"))
+    if not (rd / "spec.lock").exists():
+        return ("freeze the spec: Brain writes it (a 3-line micro-spec needs one yes from the user), then "
+                "cupid lock spec" + alerts, r("spec.md", "touch.txt"))
+    if meta.get("merged"):
+        return ("write summary.md (run verdict quoted, manual criteria, decisions, tokens), tell the user, then "
+                "cupid state end --status passed and cupid tidy" + alerts, r("summary.md"))
+    wt = rd / "wt"
+    if not wt.exists():
+        return "cupid state preflight; fix anything it flags (D12 pauses); then cupid state worktree" + alerts, []
+    if not (rd / "accept.lock").exists():
+        return ("start a Test: pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
+                "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
+    lv = latest_verdicts(rd)
+    head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+    judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
+              for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
+    work_since = head != meta.get("base") and head not in judged  # a commit nobody has judged yet
+    for task in task_ids(rd) or ["T1"]:
+        v = read_json(lv[task], {}) if task in lv else None
+        if v and v.get("verdict") == "PASS":
+            continue
+        fails = sum(1 for f in (rd / "verdict").glob(f"{task}-*.json")
+                    if (read_json(f, {}) or {}).get("verdict") == "FAIL")
+        if work_since:
+            return (f"start a fresh Test: cupid verdict run {task}, then verdict/{task}-<try>.json citing that "
+                    "evidence" + alerts, r("tasks.md", "accept/checks.json"))
+        if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
+            return (f"{task} is {v['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
+                    "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
+        if fails >= 3:
+            return (f"{task} failed 3 tries (D5): stop and give the user options (more tries, change the spec, "
+                    "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
+        evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
+        return (f"send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
+                f"FAIL evidence: {evidence}" + alerts, r("spec.md", "ledger.md", "tasks.md"))
+    if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
+        if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
+            return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
+                    "or stop)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+        return ("every task passed: start a fresh Test for the run verdict: cupid verdict run RUN, then "
+                "verdict/RUN-<try>.json covering every criterion" + alerts, r("accept/checks.json"))
+    problems = merge_problems(root, rd, meta)
+    if problems:
+        return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+    return "cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+
+
 def render_state_md(root: Path) -> None:
+    """state.md, at most STATE_CAP bytes for any run size: the user's words, where the run is, the next step."""
     rd = active_run(root)
-    lines = ["# Cupid.js state", ""]
-    if rd:
-        m = run_meta(rd)
-        lines += [
-            f"Active run: {m.get('id')} ({m.get('mode')})",
-            f"Step: {m.get('step', '')}",
-            f"Brief: runs/{m.get('id')}/brief.md",
-            "",
-            "## Verdicts",
-        ]
-        for task, v in sorted(latest_verdicts(rd).items()):
-            data = read_json(v, {}) or {}
-            label = "run verdict" if task == RUN_TASK else task
-            lines.append(f"- {label} try {data.get('try')}: {data.get('verdict')}")
-        tokens = read_json(rd / "tokens.json", {}) or {}
-        if tokens:
-            per_role: dict[str, int] = {}
-            for rec in tokens.values():
-                per_role[rec.get("role", "?")] = per_role.get(rec.get("role", "?"), 0) + int(rec.get("total", 0))
-            lines += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
-        alerts = rd / "alerts.md"
-        if alerts.exists():
-            lines += ["", "## Alerts", alerts.read_text(encoding="utf-8").strip()]
-    else:
-        lines.append("No active run.")
-    (cupid_dir(root) / "state.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    nxt, paths = next_action(root, rd)
+    if not rd:
+        write_text_atomic(cupid_dir(root) / "state.md", f"# Cupid.js state\n\nNo active run.\n\n## Next\n{nxt}\n")
+        return
+    m = run_meta(rd)
+    verdicts = [f"- {_verdict_label(t)} try {(read_json(v, {}) or {}).get('try')}: "
+                f"{(read_json(v, {}) or {}).get('verdict')}" for t, v in sorted(latest_verdicts(rd).items())]
+    tokens = read_json(rd / "tokens.json", {}) or {}
+    per_role: dict[str, int] = {}
+    for rec in tokens.values():
+        per_role[rec.get("role", "?")] = per_role.get(rec.get("role", "?"), 0) + int(rec.get("total", 0))
+    alerts = (rd / "alerts.md").read_text(encoding="utf-8").strip().splitlines()[-3:] if (rd / "alerts.md").exists() else []
+
+    def body(words: str, vs: list[str], al: list[str]) -> str:
+        out = ["# Cupid.js state", "", f"Run: {m.get('id')} ({m.get('mode')}, {m.get('status')})",
+               f"Step: {str(m.get('step', ''))[:200]}", "", "## The user's words", words, "", "## Verdicts", *(vs or ["- none yet"])]
+        if per_role:
+            out += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
+        if al:
+            out += ["", "## Alerts", *[a[:200] for a in al]]
+        out += ["", "## Next", nxt, "", "## Paths", *[f"- {p}" for p in paths]]
+        return "\n".join(out) + "\n"
+
+    words = _brief_words(rd)
+    text = body(words[:600], verdicts, alerts)
+    big = lambda s: len(s.encode("utf-8")) > STATE_CAP  # noqa: E731
+    while big(text) and alerts:
+        alerts = alerts[1:]
+        text = body(words[:600], verdicts, alerts)
+    if big(text) and len(verdicts) > 3:
+        verdicts = verdicts[:1] + [f"- ... {len(verdicts) - 3} more in verdict/"] + verdicts[-2:]
+        text = body(words[:300], verdicts, alerts)
+    if big(text):
+        text = body(words[:120], verdicts[-3:], [])
+    write_text_atomic(cupid_dir(root) / "state.md", text.encode("utf-8")[:STATE_CAP].decode("utf-8", "ignore"))
 
 
 def ensure_cupid_dir(root: Path) -> Path:
@@ -380,6 +471,13 @@ def cmd_state(a) -> int:
         print(rd)
         return 0
     rd = active_run(root)
+    if sub == "next":
+        nxt, paths = next_action(root, rd)
+        res = {"run": rd.name if rd else None, "next": nxt, "paths": paths}
+        while len(json.dumps(res).encode("utf-8")) > NEXT_CAP and res["paths"]:
+            res["paths"].pop()
+        out(res)
+        return 0
     if sub == "show":
         if cupid_dir(root).is_dir():
             render_state_md(root)
@@ -1358,8 +1456,8 @@ def main(argv=None) -> int:
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
-    s.add_argument("sub", nargs="?", choices=["show", "init", "step", "end", "preflight", "worktree", "merge",
-                                              "rebase", "paths", "read"])
+    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "preflight", "worktree",
+                                              "merge", "rebase", "paths", "read"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])

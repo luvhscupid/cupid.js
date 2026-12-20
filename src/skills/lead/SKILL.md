@@ -22,6 +22,7 @@ You are **Lead**: the main session, the only role that talks to the user (I1). B
 Hold the brief (the user's words verbatim plus the why), the current step and one line per verdict. Everything else is a file you point to. Never read full logs; read summaries and verdicts. `cupid state` shows where the run stands, so a fresh Lead can resume from `.cupid/state.md`.
 
 ## Resuming
+- `cupid state next` gives the one next step and the paths it needs; `.cupid/state.md` (2 KB at most) holds the user's words, the verdicts and the same next step. Start there after a compaction or in a new session, not from old messages.
 - Subagents survive only inside the same Claude Code session. In a new session, start fresh Brain or Work agents and point them at the run's files (`think.md`, or `spec.md`, `ledger.md` and the last evidence). Nothing important lives only in a session.
 - `cupid state init` refuses while another run is active. If that run has been idle for hours, it was probably left by a closed session: offer the user resume or `cupid state end --status abandoned`.
 
@@ -30,7 +31,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - Every correction the user makes to you or the plan: `cupid state step "correction: ..."`.
 
 ## Helpers (on PATH)
-- `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
+- `cupid state next` (the one next step), `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
 - `cupid state preflight`, `cupid state worktree`, `cupid state merge`, `cupid state rebase`, `cupid state paths`, `cupid state read`
 - `cupid lock spec`, `cupid lock checks [--force]`, `cupid lock verify`
 - `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: is the run verified now?)

@@ -310,6 +310,64 @@ class StateAndLockTests(unittest.TestCase):
         self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
 
 
+class NextAndHandoffTests(unittest.TestCase):
+    """Ported from CouncilFlow: a pointer-only next step (`cf next`) and a hand-off note capped at 2 KB."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_next_step_follows_the_files_through_a_whole_run(self):
+        self.assertIn("no active run", self.nxt())
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        self.assertIn("keep thinking", self.nxt())
+        self.p.cupid("state", "end", "--status", "saved")
+        rd, wt = self.p.exec_run(fix=False)
+        self.assertIn("send Work the task packet: Task T1 try 1", self.nxt())
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
+        self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
+        self.assertIn("cupid verdict run T1", self.nxt())
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["multiplies"])
+        self.assertIn("Task T1 try 2", self.nxt())
+        self.assertIn("evidence/T1-1.json", self.nxt())
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        self.p.git("commit", "-qam", "T1 try 2", cwd=wt)
+        self.p.write_verdict(rd, wt)
+        self.assertIn("cupid verdict run RUN", self.nxt())
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.nxt(), "cupid state merge")
+        self.p.cupid("state", "merge")
+        self.assertIn("summary.md", self.nxt())
+        self.assertIn("## Next", (self.p.root / ".cupid" / "state.md").read_text())
+
+    def test_three_fails_stop_for_the_user(self):
+        rd, wt = self.p.exec_run(fix=False)
+        for n in range(3):
+            (wt / "src" / f"f{n}.py").write_text("x = 1\n")
+            self.p.git("add", "-A", cwd=wt)
+            self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=wt)
+            self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.assertIn("failed 3 tries", self.nxt())
+
+    def test_state_md_stays_under_2_kb(self):
+        rd, wt = self.p.exec_run()
+        (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n" + "make it fast " * 500 + "\n## Why\n")
+        (rd / "alerts.md").write_text("".join(f"- alert {i} " + "x" * 150 + "\n" for i in range(40)))
+        for i in range(60):
+            (rd / "verdict" / f"T{i}-1.json").write_text(json.dumps({"task": f"T{i}", "try": 1, "verdict": "FAIL"}))
+        self.p.cupid("state", "step", "long step " * 100)
+        text = (self.p.root / ".cupid" / "state.md").read_bytes()
+        self.assertLessEqual(len(text), 2048)
+        self.assertIn(b"## Next", text)
+        self.assertIn(b"make it fast", text)
+        self.assertLessEqual(len(self.p.cupid("state", "next").stdout.encode()), 1100)
+
+
 class VerdictTests(unittest.TestCase):
     def setUp(self):
         self.p = Project()
