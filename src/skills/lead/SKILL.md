@@ -34,7 +34,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid state init` refuses while another run is active. If that run has been idle for hours, it was probably left by a closed session: offer the user resume or `cupid state end --status abandoned`.
 
 ## What you record
-- Every decision you take for the user (a wider touch list, a retry choice): `cupid state step "decision: ..."`, naming the source it rests on (the brief, the spec, an earlier answer of the user's). With no recorded source, it's the user's decision: ask. (From CouncilFlow's `lead_answer` rule.)
+- Every decision you take for the user (a wider touch list, a retry choice): `cupid state step "decision: ..."`, naming the source it rests on (the brief, the spec, an earlier answer of the user's). With no recorded source, it's the user's decision: ask.
 - Every correction the user makes to you or the plan: `cupid state step "correction: ..."`.
 
 ## Helpers (on PATH)

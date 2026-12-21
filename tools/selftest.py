@@ -4,7 +4,7 @@
 Usage: python3 tools/selftest.py [-v]
 
 Covers the plugin layout, every `cupid` helper, the five hooks, the local-model fallback,
-the release build, and the CouncilFlow failure cases from spec Stage 2: a planted fake test,
+the release build, and the failure cases from spec Stage 2: a planted fake test,
 a reverted fix, empty evidence and a made-up exit code must never come out as a valid PASS.
 """
 from __future__ import annotations
@@ -247,7 +247,7 @@ class StateAndLockTests(unittest.TestCase):
         return rd
 
     def test_spec_items_need_tags_and_keep_the_users_control(self):
-        # Ported from CouncilFlow's enhanced prompt (14 §1a): Brain's ideas are never passed off as the user's.
+        # Idea tags: Brain's ideas are never passed off as the user's.
         self.p.cupid("state", "init", "x", "--mode", "think")
         rd = self.p.run
         self.p.write_spec(rd)
@@ -357,12 +357,12 @@ class StateAndLockTests(unittest.TestCase):
         self.assertFalse(res["skills"]["ok"])
         self.assertFalse(res["codanna"]["ok"])
         self.assertFalse(res["context-mode"]["ok"])
-        self.assertNotIn("headroom", res)  # D12 changed Dec 20: Cupid no longer depends on Headroom
+        self.assertNotIn("headroom", res)  # D12: preflight checks only Codanna and context-mode
         self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
 
 
 class NextAndHandoffTests(unittest.TestCase):
-    """Ported from CouncilFlow: a pointer-only next step (`cf next`) and a hand-off note capped at 2 KB."""
+    """A pointer-only next step (`cupid state next`) and a hand-off note capped at 2 KB."""
 
     def setUp(self):
         self.p = Project()
@@ -416,7 +416,6 @@ class NextAndHandoffTests(unittest.TestCase):
         self.assertIn("failed 3 tries", self.nxt())
 
     def test_lessons_collect_what_went_wrong_once_per_run(self):
-        # Ported from CouncilFlow's `cf lessons`.
         rd, wt = self.p.exec_run(fix=False)
         (wt / "src" / "x.py").write_text("x = 1\n")
         self.p.git("add", "-A", cwd=wt)
@@ -451,7 +450,7 @@ class NextAndHandoffTests(unittest.TestCase):
 
 
 class Stage5Tests(unittest.TestCase):
-    """Ported from CouncilFlow 3.0: skill delivery and acknowledgement, skip with override and its degraded
+    """Skill delivery and acknowledgement, skip with override and its degraded
     guarantees, the side-effect rule, and FINALIZE (report only)."""
 
     def setUp(self):
@@ -543,7 +542,7 @@ class Stage5Tests(unittest.TestCase):
 
 
 class CheapModelTests(unittest.TestCase):
-    """The cheap-model rule (Dec 20): every step a weak model takes is checked mechanically, so Haiku or a local
+    """The cheap-model rule: every step a weak model takes is checked mechanically, so Haiku or a local
     model can fill a role without anyone trusting its judgment or its self-report."""
 
     def setUp(self):
@@ -693,7 +692,7 @@ class VerdictTests(unittest.TestCase):
         f = self.p.write_verdict(rd, wt)  # Test says met; the helper ran the check and saw it fail
         self.assertIn("claimed met, but the evidence shows exit 1", self.p.reasons(f))
 
-    def test_councilflow_planted_fake_test_fails(self):
+    def test_stage2_planted_fake_test_fails(self):
         rd, wt = self.p.exec_run(fix=False)
         (wt / "tests").mkdir()
         (wt / "tests" / "fake_test.py").write_text("")  # Work's own empty test
@@ -704,7 +703,7 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("evidence shows exit 1", reasons)
         self.assertIn("outside the touch list", reasons)
 
-    def test_councilflow_reverted_fix_is_stale(self):
+    def test_stage2_reverted_fix_is_stale(self):
         rd, wt = self.p.exec_run()
         self.p.write_verdict(rd, wt)
         run = self.p.write_verdict(rd, wt, task="RUN")
@@ -717,7 +716,7 @@ class VerdictTests(unittest.TestCase):
         f = self.p.write_verdict(rd, wt, task="RUN")  # a new run verdict sees the revert
         self.assertIn("evidence shows exit 1", self.p.reasons(f))
 
-    def test_councilflow_empty_evidence_fails(self):
+    def test_stage2_empty_evidence_fails(self):
         rd, wt = self.p.exec_run()
         for crit in ([], [{"id": "C1", "result": "manual", "why": "x"}], [{"id": "C1"}]):
             f = self.p.write_verdict(rd, wt, criteria=crit)
@@ -902,7 +901,7 @@ class HookTests(unittest.TestCase):
         self.assertIn("Tokens", self.p.cupid("state").stdout)
 
     def test_parallel_stops_keep_every_token_entry(self):
-        # Ported from CouncilFlow: atomic writes and a lock. Before, 12 diggers stopping together kept as few as 2.
+        # Atomic writes and a lock. Before, 12 diggers stopping together kept as few as 2.
         tr = self.p.tmp / "t.jsonl"
         tr.write_text(json.dumps({"message": {"id": "m", "usage": {"input_tokens": 1}}}))
         procs = [subprocess.Popen([str(CUPID), "hook", "subagent-stop"], stdin=subprocess.PIPE, cwd=self.p.root,

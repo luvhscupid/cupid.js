@@ -135,7 +135,7 @@ def read_json(p: Path, default=None):
 
 
 def write_text_atomic(p: Path, text: str) -> None:
-    """Write via a temp file and rename, so a crash never leaves half a file (ported from CouncilFlow 3.0's state.py)."""
+    """Write via a temp file and rename, so a crash never leaves half a file."""
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -158,7 +158,7 @@ LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds; locks only cover a read-modify-wr
 
 @contextmanager
 def locked(p: Path):
-    """Exclusive lock for one read-modify-write of `p` (ported from CouncilFlow's run lock, made short-lived).
+    """Exclusive lock for one read-modify-write of `p` (short-lived).
     Parallel hooks (a swarm of diggers stopping at once) otherwise overwrite each other's updates. A lock older than
     LOCK_STALE belongs to a process that died mid-update and is cleared; no PID probing, which isn't safe on Windows."""
     lock = p.with_name(p.name + ".lock")
@@ -269,7 +269,7 @@ def save_meta(rd: Path, meta: dict) -> None:
     write_json(rd / "run.json", meta)
 
 
-STATE_CAP = 2048  # bytes; ported from CouncilFlow's checkpoint.md: a fresh Lead resumes from this alone
+STATE_CAP = 2048  # bytes: a fresh Lead resumes from this alone
 NEXT_CAP = 1024
 
 
@@ -286,7 +286,7 @@ def _verdict_label(task: str) -> str:
 
 
 def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
-    """The one next step and the paths it needs, derived from the files on disk (CouncilFlow's `cf next`).
+    """The one next step and the paths it needs, derived from the files on disk.
     Pointers only, never file contents. The files decide; this is a reading of them, never a gate."""
     if not rd:
         return "none: no active run. Start one with /js:think or /js:exec", []
@@ -319,7 +319,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
     lv = latest_verdicts(rd)
     dirty = _git(["status", "--porcelain"], cwd=wt, check=False)
-    if dirty:  # Work stopped mid-edit (from CouncilFlow's interrupted-attempt rule): never reset on its own
+    if dirty:  # Work stopped mid-edit: never reset on its own
         files = ", ".join(ln.split(maxsplit=1)[-1] for ln in dirty.splitlines()[:5])  # _git strips the first line
         return ("Work left uncommitted edits in the worktree (" + files + "). If that Work still answers, ask it to "
                 "finish and commit. If it's gone, start a fresh Work with the same task packet plus: partial edits "
@@ -369,7 +369,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
 
 
 def collect_lessons(rd: Path) -> list[dict]:
-    """What went wrong in a run and why (ported from CouncilFlow's `cf lessons`): role issues, failed tries, BLOCKED
+    """What went wrong in a run and why: role issues, failed tries, BLOCKED
     and SPEC_GAP, evidence problems, hook alerts, the user's corrections, Lead's decisions, an abandoned end.
     Read from the files; feeds the Lead's end-of-run "fix it?" list and the incident note."""
     out = []
@@ -529,7 +529,7 @@ def overrides(meta: dict) -> dict:
 
 
 def degraded(meta: dict, rd: Path | None = None) -> list[str]:
-    """What the run lost by each item the user chose to skip (CouncilFlow's "Degraded guarantees")."""
+    """What the run lost by each item the user chose to skip ("Degraded guarantees")."""
     out = []
     for item, o in overrides(meta).items():
         lost = SKIPPABLE_TOOLS.get(item) or f"skill {item} was not delivered, so its method and evidence weren't required"
@@ -724,7 +724,7 @@ def state_preflight(root: Path, rd: Path) -> int:
     add("skills unchanged", not changed and not gone, ", ".join(changed + gone),
         "" if not (changed or gone) else "a registered skill changed or vanished since /js:install reviewed it: "
                                          "re-run /js:install for it")
-    # D12 as changed on Dec 20: Codanna and context-mode are required; Headroom is no longer used.
+    # D12: Codanna and context-mode are required; no compression proxy is used.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
                       ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
                                        "then re-run preflight")):
@@ -743,7 +743,7 @@ def state_preflight(root: Path, rd: Path) -> int:
 
 
 def state_skip(root: Path, rd: Path, a) -> int:
-    """Record the user's choice to go on without a missing tool or skill (CouncilFlow's skip with override).
+    """Record the user's choice to go on without a missing tool or skill (skip with override).
     Only tools and skills can be skipped; specs, locks, checks and verdicts never can."""
     item = a.slug
     if not item or not a.reason:
@@ -809,8 +809,8 @@ FINALIZE_STEPS = ("finalize (report only, never edit code): re-index (codanna in
 
 
 def state_finalize(root: Path, rd: Path, a) -> int:
-    """After the merge: keep the re-index and the architecture review as records, and prove no code changed
-    (ported from CouncilFlow's FINALIZE, the owner's OD-1). Proposals go to the backlog, never into the code."""
+    """After the merge: keep the re-index and the architecture review as records, and prove no code changed.
+    Proposals go to the backlog, never into the code."""
     meta = run_meta(rd)
     if not meta.get("merged"):
         die("finalize comes after the merge: nothing verified to review yet")
@@ -953,7 +953,7 @@ TAGS, CLASSES = {"core", "added", "optional"}, {"guarded", "build", "creative"}
 
 
 def spec_item_problems(spec_text: str) -> list[str]:
-    """The idea tags on `## What` items (ported from CouncilFlow's enhanced prompt, 14 §1a), checked at freeze time.
+    """The idea tags on `## What` items, checked at freeze time.
     Each item: `- [core|added|optional, guarded|build|creative] what it must achieve`."""
     m = re.search(r"^##\s*What\b[^\n]*\n(.*?)(?=^##\s|\Z)", spec_text, flags=re.M | re.S)
     if not m:
@@ -996,7 +996,7 @@ def acceptance_ids(rd: Path) -> list[str]:
 
 def spec_shape_problems(rd: Path) -> list[str]:
     """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
-    on it (the cheap-model rule, Dec 20). Every rule is mechanical: nothing here needs judgment."""
+    on it (the cheap-model rule). Every rule is mechanical: nothing here needs judgment."""
     text = (rd / "spec.md").read_text(encoding="utf-8")
     probs = [f"spec.md has no `## {s}` section" for s in SPEC_SECTIONS if spec_section(text, s) is None]
     for s in ("Why", "Acceptance"):
@@ -1518,7 +1518,7 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
             reasons.append("the evidence was made under a different lock of the checks")
 
     if verdict == "PASS" and not reasons and run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}") == "FAIL":
-        # Ported from CouncilFlow (locked outcome): asking Test again until it says PASS is not a new try.
+        # Locked outcome: asking Test again until it says PASS is not a new try.
         reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
     if verdict == "PASS" and ev is not None and not reasons:
         try:

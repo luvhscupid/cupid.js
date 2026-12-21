@@ -2,15 +2,15 @@
 
 A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. "js" means just, not JavaScript.
 
-- **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.3; the 12 design decisions still stand)
+- **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.4)
 - **Design ledger:** [docs/design-evolution.md](docs/design-evolution.md): what each improvement cycle found, changed, tested and left open
 - **Explainer page:** [cupid-js.pages.dev](https://cupid-js.pages.dev), source in [site/index.html](site/index.html)
 
 ## Status
 
-Cupid.js is CouncilFlow's successor (Dec 20, 2026): the Stage 0 skeleton plus the fixes from the design cycles and the CouncilFlow 3.0 parts ported so far (crash-safe writes, locked FAIL verdicts, a 2 KB hand-off note, lessons, idea tags, skill delivery, skips with degraded guarantees, the side-effect rule, report-only finalize). Self-tests pass in the cloud; the checks that need a real Claude Code session run on your PC (spec section 12, and the list in `docs/design-evolution.md`).
+Built so far: the Stage 0 skeleton plus the design-cycle fixes: crash-safe writes, locked FAIL verdicts, a 2 KB hand-off note, lessons, idea tags, skill delivery, skips with degraded guarantees, the side-effect rule and a report-only finalize. The self-tests pass; the checks that need a real Claude Code session are listed in spec section 12 and `docs/design-evolution.md`.
 
-Needs, on your machine: Codanna and context-mode (checked before every run), Python 3.9+ for the helper.
+Needs: Codanna and context-mode (checked before every run), Python 3.9+ for the helper.
 
 ## Install from this repo
 
@@ -53,4 +53,4 @@ docs/SPEC.md, site/
 | `/js:exec` | Preflight, lock the checks, build, judge with evidence |
 | `/js:read` | A fresh Test reviews code and writes a report with patch instructions |
 | `/js:install` | Add a skill through quarantine, inspection and an adapter |
-| `/js:evo` | Propose improvements to Cupid.js itself, only on your yes (private build) |
+| `/js:evo` | Propose improvements to Cupid.js itself, applied only on the user's yes (private build) |

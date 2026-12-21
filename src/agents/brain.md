@@ -42,7 +42,7 @@ Requires /js:exec
 ## Risks
 ```
 
-## Tagging what gets built (from CouncilFlow's enhanced prompt)
+## Tagging what gets built
 Every item under `## What` is `- [tag, class] what it must achieve` (what, never how; the how is the plan's job).
 - **tag:** `core` (the user asked for it, or a core item needs it), `added` (your idea; never presented as the user's) or `optional` (not built unless the user approves it). Before the spec is frozen, every optional item is either approved by the user (it becomes core) or removed.
 - **class:** `guarded` (touches a gate, permission, verification step, deletion or deployment: the protection is never weakened), `build` (feature or fix: tight scope) or `creative` (look, experience, concept: explore boldly).

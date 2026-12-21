@@ -7,11 +7,11 @@ Status words used below:
 - **designed**: the spec says how it works
 - **implemented**: the code does it
 - **tested (cloud)**: covered by `tools/selftest.py`, which passes in the cloud
-- **unverified on PC**: needs a live Claude Code session on the owner's PC; how to check it is given
+- **unverified on PC**: needs a live Claude Code session on a real install; how to check it is given
 
 An implemented feature is not a verified feature. Nothing here has run inside a live Claude Code session yet except the Stage 0 checks listed in SPEC section 12.
 
-## Rule for every cycle: built for cheap models (owner, Dec 20)
+## Rule for every cycle: built for cheap models
 
 Cupid.js exists to make cheap and weak models do the work properly; the rigid structure is the point. Before any change, ask: does this still work when the model filling the role is weak? A step that needs a strong model's judgment becomes a mechanical check or gets rewritten. Any change that loosens structure is listed under "Loosenings" in its cycle, with why and what would tighten it again.
 
@@ -25,14 +25,14 @@ Branch: `claude/project-thread-x87r5d`, built on PR #2's skeleton (`f58f1c8`). M
 - SPEC v0.2, all sections, against itself.
 - The Stage 0 skeleton from PR #2, read line by line: `src/lib/cupid_cli.py`, the hooks, agents, skills, `tools/`.
 - Claude Code docs, re-read for the facts the design leans on: hook input fields, SubagentStop blocking, `CLAUDE_PLUGIN_DATA` in hooks, subagent `tools` vs `disallowedTools`, MCP tool inheritance, subagent resume.
-- Stage 0 results reported from the owner's PC (relayed): checks 1, 2, 4, 5, 9 passed; `autoCompactWindow` works as a session setting at 250K; local model comparison blocked; plain `claude -p` is the Haiku fallback.
+- Stage 0 results from a real install: checks 1, 2, 4, 5, 9 passed; `autoCompactWindow` works as a session setting at 250K; local model comparison blocked; plain `claude -p` is the Haiku fallback.
 
 ### Confirmed problems
 
 | # | Problem | Kind | Status |
 |---|---|---|---|
 | P1 | An honest multi-task run can never merge: T1's verdict goes stale the moment T2 commits, and merge required every task verdict to be current. The spec's own staleness rule (section 6) implied it. | Confirmed defect (spec and code) | reproduced, fixed, tested (cloud) |
-| P2 | A verdict that types `"exit": 0` for a check that actually fails is valid: the helper never ran the checks. CouncilFlow's fabricated-PASS failure class was still open. | Confirmed defect | reproduced, fixed, tested (cloud) |
+| P2 | A verdict that types `"exit": 0` for a check that actually fails is valid: the helper never ran the checks. So a fabricated PASS was still possible. | Confirmed defect | reproduced, fixed, tested (cloud) |
 | P3 | The trivial-check blacklist is the only defence against vacuous checks; `assert True`, `pytest --co` or a test of the wrong function pass it. | Architectural weakness | fixed by red-first, tested (cloud) |
 | P4 | `not_checkable` could be declared at verdict time, so Test could dodge a hard criterion. | Confirmed loophole | fixed (manual at lock time), tested (cloud) |
 | P5 | Merge after PASS merged into whatever the user's branch had become; if the branch moved, the landed code was never verified. Conflicts and a dirty tree were unhandled. | Missing requirement | fixed (base check, rebase, landed-tree check), tested (cloud) |
@@ -84,7 +84,7 @@ Tests: `tools/selftest.py` 44 pass, 1 skipped (FastAPI not installed), up from 3
 | Per-run Codanna index of the worktree | P9 | Re-indexing cost per run | Read touched files directly | **Deferred** |
 | Session-bound runs | Other sessions blocked by a run | Session id may not reach Bash | Idle timeout (done) | **Investigate** (Q4) |
 | Run-level token budget | Runaway cost | Needs real token numbers first | Retry budget (exists) | **Investigate** (Q5) |
-| Headroom optional | Optional tool blocking every run | Challenges locked D12 | Keep D12 | **Proposed to owner** (Q1) |
+| Compression proxy optional | Optional tool blocking every run | Challenges locked D12 | Keep D12 | **Proposed** (Q1) |
 | Parallel tasks with a worktree each | Speed | Merge conflicts between tasks, more Test runs, more ceremony | Sequential (now) | **Rejected for v1** |
 | Signing evidence (HMAC) against forgery | P16 deliberate forgery | Any role with Bash can read the key | Detection by hashes (done) | **Rejected**: no real protection without isolation |
 | Per-project learned facts (setup command, test command) | Brain re-discovers them each run | Stale facts become wrong instructions | Test writes setup in checks.json each run | **Deferred** |
@@ -99,8 +99,8 @@ Tests: `tools/selftest.py` 44 pass, 1 skipped (FastAPI not installed), up from 3
 - Checks get `CUPID_RUN_DIR`, `CUPID_ACCEPT_DIR`, `CUPID_NESTED=1` and `PYTHONDONTWRITEBYTECODE=1`.
 - The SessionEnd hook stays in the public build for Lead's tokens; evo code is still stripped.
 
-### Needs the owner (no approval assumed)
-Q1 to Q5 in SPEC section 11. Q1 challenges locked decision D12 for Headroom only.
+### Needs a decision (no approval assumed)
+Q1 to Q5 in SPEC section 11. Q1 challenges locked decision D12 for the compression proxy only.
 
 ### Unverified on PC (how to check)
 1. Codanna's tools reach Brain, Work and Test with `disallowedTools`: in a /js:think session, ask Brain to list its tools.
@@ -130,40 +130,36 @@ Reread what the run verdict and worktree changes touched elsewhere.
 
 ---
 
-## Cycle 3 (Dec 20, 2026): successor to CouncilFlow, and no more Headroom
+## Cycle 3 (Dec 20, 2026): crash safety and run discipline, and no compression proxy
 
-Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successor, "use what useful from councilflow and learn from that", keeping the name Cupid.js. Then: build our own system instead of relying on Headroom; Codanna, Ponytail and context-mode stay.
+This cycle plans the parts that make a run crash-safe and resumable (atomic writes, locked outcomes, a small hand-off, lessons, idea tags, skill delivery, skips, side effects, finalize), each added with its tests, and decides whether Cupid needs its own compression layer. Codanna, Ponytail and context-mode stay.
 
 ### What was read
-- **CouncilFlow** (`luvhscupid/councilflow`, main at `e1361b7`, public, read-only clone): the 3.0 contract, architecture (02), owner additions (12), modes (14), ADR-002, and `state.py`, `cache.py`, `mutation.py`, `gates.py` in part. **Its suite ran here: 186 tests, all pass** (not "500+": that number isn't in this version).
 - **Headroom** (`headroomlabs-ai/headroom` README, read Dec 20).
 - **context-mode** (`mksglu/context-mode` README, read Dec 20).
 - **Claude Code hooks reference** (`code.claude.com/docs/en/hooks.md`, PostToolUse section).
 
-### Carry-over list from CouncilFlow 3.0
+### Parts considered
 
-| CouncilFlow part | What it prevents there | Decision for Cupid.js | Status |
+| Part | What it prevents | Decision | Status |
 |---|---|---|---|
-| Atomic writes (temp, fsync, rename) and a lock file | Half-written state after a crash; two writers corrupting a file | **Port.** Short-lived per-file lock (not a run-long lock), age-based staleness | **Ported** `3512acc`; reproduced the bug first (12 parallel digger stops kept 2 to 11 of 12 token entries); tested |
-| Locked outcome (an attempt's verdict is final) | Re-asking the Verifier until it says PASS | **Port**, keyed on Cupid's evidence try | **Ported** `561269c`; tested |
-| Lead answers only from a recorded source (`lead_answer`) | Lead inventing the owner's decisions | **Port** as a rule in the Lead skill | **Ported** (text) `561269c` |
+| Atomic writes (temp, fsync, rename) and a lock file | Half-written state after a crash; two writers corrupting a file | **Add.** Short-lived per-file lock (not a run-long lock), age-based staleness | **Added** `3512acc`; reproduced the bug first (12 parallel digger stops kept 2 to 11 of 12 token entries); tested |
+| Locked outcome (an attempt's verdict is final) | Re-asking Test until it says PASS | **Add**, keyed on Cupid's evidence try | **Added** `561269c`; tested |
+| Lead answers only from a recorded source | Lead inventing the user's decisions | **Add** as a rule in the Lead skill | **Added** (text) `561269c` |
 | "No core gate depends on a hook" | Silent loss of guarantees when hooks don't fire or differ by host | **Adopt** as a principle; already true of Cupid's verify and merge | **Written into SPEC section 7** |
-| `checkpoint.md` (2 KB or less) and `cf next` (pointer-only next step) | Lead context rot; slow resume after compaction | **Port**: cap `state.md`, add the exact next step | **Ported** `0db597f` (cycle 4); tested |
-| Lessons: every role's `issues` plus pauses, gaps and failed attempts, collected for the Lead's "fix it?" list | Repeating the same mistake across runs | **Port**: from verdicts, evidence, BLOCKED reports, alerts, Lead's log | **Ported** `7abcc2a` (cycle 4); tested |
-| Pause and resume (`retry`, `skip` with override, `abort`) with a "Degraded guarantees" list | Losing work when a tool breaks; silent degradation | **Adapt**: D12 already pauses; add the recorded skip override and the summary list | **Ported** `0d83259` (cycle 5); tested |
-| Interrupted attempt (`tree_state_id`, `partial_state`) and the side-effect rule (resume refused until the owner says what happened) | Re-running half-done work blindly; repeating a deploy or migration | **Adapt**: the worktree keeps Work's edits; port the side-effect rule into the task packet | **Ported** `0d83259`, `c829bf0` (cycle 5); tested |
-| Enhanced prompt tags (`core`/`added`/`optional`; `guarded`/`build`/`creative`; at most 3 `added`) | Lead ideas passed off as owner requirements; protection weakened in "creative" work | **Port** into Brain's spec format, with the control-protecting rules checked at freeze | **Ported** `7e03e44` (cycle 4); tested |
+| A hand-off note of 2 KB or less and a pointer-only next step | Lead context rot; slow resume after compaction | **Add**: cap `state.md`, add the exact next step | **Added** `0db597f` (cycle 4); tested |
+| Lessons: every role's `issues` plus pauses, gaps and failed attempts, collected for Lead's "fix it?" list | Repeating the same mistake across runs | **Add**: from verdicts, evidence, BLOCKED reports, alerts, Lead's log | **Added** `7abcc2a` (cycle 4); tested |
+| Pause and resume (`retry`, `skip` with override, `abort`) with a "Degraded guarantees" list | Losing work when a tool breaks; silent degradation | **Adapt**: D12 already pauses; add the recorded skip override and the summary list | **Added** `0d83259` (cycle 5); tested |
+| Interrupted attempt and the side-effect rule (resume refused until the user says what happened) | Re-running half-done work blindly; repeating a deploy or migration | **Adapt**: the worktree keeps Work's edits; put the side-effect rule into the task packet | **Added** `0d83259`, `c829bf0` (cycle 5); tested |
+| Enhanced prompt tags (`core`/`added`/`optional`; `guarded`/`build`/`creative`; at most 3 `added`) | Lead ideas passed off as user requirements; protection weakened in "creative" work | **Add** into Brain's spec format, with the control-protecting rules checked at freeze | **Added** `7e03e44` (cycle 4); tested |
 | Findings cache with file-hash staleness, "advice, never evidence" | Fresh roles re-exploring the same code | **Adapt** with the cache rules in SPEC 9.4; overlaps context-mode's index, so measure first | Deferred |
-| `FINALIZE`: re-index and a report-only architecture review (owner's OD-1) | The codebase drifting messier run by run | **Port**; the owner asked for it in CouncilFlow | **Ported** `0d83259` (cycle 5); tested |
-| Skills profile, delivery and acknowledgement (`skills_read`), skill evidence keys, `cf skills add` adapter | A chosen skill silently not used | **Adapt** into /js:install: register with a hash, deliver in the packet, confirm, evidence keys | **Ported** `0d83259` (cycle 5); tested. Profile merge (global plus repo), conditional skills and conflict detection not ported: /js:install's own conflict check covers the case the owner described |
-| Mutation probe (revert the change; every command must fail) | Tautological checks | **Equivalent already**: red-first proves the same on the base tree, earlier and cheaper. Keep mutation as a deferred opt-in | Not ported |
-| Criteria pin, start snapshot, scope gate | Weakened criteria; blaming the owner's dirty files on the Worker; edits out of scope | **Equivalent already**: `spec.lock` and `accept.lock`, the worktree plus clean preflight, the touch-list check in evidence | Not needed |
+| Finalize: re-index and a report-only architecture review | The codebase drifting messier run by run | **Add** | **Added** `0d83259` (cycle 5); tested |
+| Skill delivery and acknowledgement, skill evidence keys, an adapter per skill | A chosen skill silently not used | **Adapt** into /js:install: register with a hash, deliver in the packet, confirm, evidence keys | **Added** `0d83259` (cycle 5); tested. Profile merge (global plus repo), conditional skills and conflict detection not added: /js:install's own conflict check covers the clash case |
+| Mutation probe (revert the change; every command must fail) | Tautological checks | **Equivalent already**: red-first proves the same on the base tree, earlier and cheaper. Keep mutation as a deferred opt-in | Not added |
+| Criteria pin, start snapshot, scope gate | Weakened criteria; blaming the user's dirty files on the Worker; edits out of scope | **Equivalent already**: `spec.lock` and `accept.lock`, the worktree plus clean preflight, the touch-list check in evidence | Not needed |
 | Nonce bound to a dispatch | Stale or hand-written verdicts | **Mostly equivalent**: verdicts must cite helper evidence by sha256. A nonce would also prove which Test wrote it; deferred | Deferred |
 | Ledger hash chain | Silent edits to state files between verbs | Deferred: the evidence and lock hashes cover what gates read | Deferred |
-| Codex adapter | Running on Codex | **Leave**: experimental in CouncilFlow, no live run ever ended verified; Cupid is Claude Code first | Left |
-| Installer interview, release zip, 1,077-line `cf` CLI | Install and packaging outside a plugin system | **Leave**: Cupid installs as a plugin; five helpers stay the limit | Left |
-| Mandatory Headroom gate, dashboard, 20 category agents, parallel Workers | (CouncilFlow itself removed or deferred these) | **Leave** | Left |
-| CouncilFlow 2.x failures (unbound verdicts, trivial commands, empty evidence, Worker-written tests counting, Lead self-edits, silent max-attempts stop, ceremony: 19 of 56 commits on gates) | | **Stay behind**: each is a self-test case or a rule in Cupid already | Guarded |
+| Known failure modes (unbound verdicts, trivial commands, empty evidence, builder-written tests counting, Lead self-edits, a silent max-attempts stop, too much gate machinery) | | **Stay out**: each is a self-test case or a rule in Cupid already | Guarded |
 
 ### Headroom and context-mode: what each does (verified vs assumed)
 
@@ -177,10 +173,10 @@ Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successo
 | A plugin hook can't rewrite earlier turns, Claude's own messages or the system prompt; only a proxy (like Headroom's) can | Hooks reference (no such field exists) | Inference from the docs |
 
 ### Decision: Cupid's own layer is glue plus measurement, not a second compressor
-- **Considered:** a Cupid PostToolUse hook that sends big Bash output to a file and returns head, tail and collapsed repeats (step 1 of an in-house Headroom).
-- **Rejected for now:** context-mode, which the owner keeps, already does this on the same hook with search and compaction recovery. Two replacers on one output would double the work and could fight over the result shape. Building a proxy to compress history would make Cupid a runtime, which it deliberately isn't.
+- **Considered:** a Cupid PostToolUse hook that sends big Bash output to a file and returns head, tail and collapsed repeats (step 1 of an in-house compression layer).
+- **Rejected for now:** context-mode, which stays in the stack, already does this on the same hook with search and compaction recovery. Two replacers on one output would double the work and could fight over the result shape. Building a proxy to compress history would make Cupid a runtime, which it deliberately isn't.
 - **Adopted:** D12 changed (Codanna and context-mode required, Headroom gone, D11 retired, Q1 settled); evidence keeps its raw-file path; Test reads raw evidence by line range, which context-mode doesn't touch; `tokens.json` is the measuring stick.
-- **Measurement plan (needs the PC):** one real task three ways (context-mode alone, Headroom wrapped, neither), comparing tokens per passed task from `tokens.json`. Build anything more only where that shows a gap. Candidates already named: squeezing repeated JSON or log lines below context-mode's 4 KB trigger; a capped Lead hand-off (being ported anyway).
+- **Measurement plan (needs the PC):** one real task three ways (context-mode alone, Headroom wrapped, neither), comparing tokens per passed task from `tokens.json`. Build anything more only where that shows a gap. Candidates already named: squeezing repeated JSON or log lines below context-mode's 4 KB trigger; a capped Lead hand-off (being added anyway).
 - **Open risks to check on the PC:** context-mode's PreToolUse and PostToolUse hooks running beside Cupid's (they watch different tools, so no clash is expected: inference); whether context-mode's redirect of a big full-file Read ever catches Test reading evidence (Test is told to use ranges).
 
 ### Tests and pushes this cycle
@@ -190,51 +186,50 @@ Owner's direction (Dec 20, his words): Cupid.js should be CouncilFlow's successo
 
 ---
 
-## Cycle 4 (Dec 20, 2026): three more CouncilFlow ports
+## Cycle 4 (Dec 20, 2026): hand-off, lessons and idea tags
 
-Owner (Dec 20): keep using context-mode, don't rebuild it; go ahead with the next stage.
+Decision: keep context-mode as is, don't rebuild it, and move to the next stage.
 
-| Port | From CouncilFlow | How it landed in Cupid | Tested (cloud) |
-|---|---|---|---|
-| Hand-off and next step | `checkpoint.md` (2 KB or less) and `cf next` | Cupid has no state machine, so `cupid state next` reads the next step from the files (think, freeze, preflight, lock, task packet with the right try and FAIL evidence, fresh Test, 3-fail stop, SPEC_GAP or BLOCKED, run verdict, merge or what blocks it, summary). `state.md` always holds the user's words, verdicts, tokens, last alerts and the next step, at or under 2,048 bytes. It's a reading, never a gate. | A whole run step by step; 3 fails; the cap with a huge brief, 40 alerts and 60 verdicts |
-| Lessons | `cf lessons` | `cupid state end` writes `lessons.md` from verdicts (and Test's optional `issues`), evidence problems, Work's `issue:` lines, alerts, Lead's corrections and decisions, an abandoned end; appended once per run to `.cupid/lessons.md`; Lead shows it as a "fix it?" list; evo counts it | Collected items; appended once |
-| Idea tags | Enhanced prompt (14 §1a) | Brain tags every `## What` item; `cupid lock spec` refuses untagged items, more than 3 added, an added guarded item, added items in a pure build or fix, and unapproved optional items. CouncilFlow kept all of it as text; Cupid checks only the rules that protect the user's control | Five refusal cases and one valid spec |
+| Part | How it landed in Cupid | Tested (cloud) |
+|---|---|---|
+| Hand-off and next step | Cupid has no state machine, so `cupid state next` reads the next step from the files (think, freeze, preflight, lock, task packet with the right try and FAIL evidence, fresh Test, 3-fail stop, SPEC_GAP or BLOCKED, run verdict, merge or what blocks it, summary). `state.md` always holds the user's words, verdicts, tokens, last alerts and the next step, at or under 2,048 bytes. It's a reading, never a gate. | A whole run step by step; 3 fails; the cap with a huge brief, 40 alerts and 60 verdicts |
+| Lessons | `cupid state end` writes `lessons.md` from verdicts (and Test's optional `issues`), evidence problems, Work's `issue:` lines, alerts, Lead's corrections and decisions, an abandoned end; appended once per run to `.cupid/lessons.md`; Lead shows it as a "fix it?" list; evo counts it | Collected items; appended once |
+| Idea tags | Brain tags every `## What` item; `cupid lock spec` refuses untagged items, more than 3 added, an added guarded item, added items in a pure build or fix, and unapproved optional items. Cupid checks only the rules that protect the user's control | Five refusal cases and one valid spec |
 
-**Decided:** in-house compression stays glue plus measurement while context-mode does tool output (owner confirmed). Next candidates, only after the three-way token test: squeeze repeated JSON or log lines under context-mode's 4 KB trigger.
+**Decided:** in-house compression stays glue plus measurement while context-mode does tool output (confirmed). Next candidates, only after the three-way token test: squeeze repeated JSON or log lines under context-mode's 4 KB trigger.
 
 **Self-tests:** 53 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
 
 
 ---
 
-## Cycle 5 (Dec 20, 2026): the last planned ports, then a review pass
+## Cycle 5 (Dec 20, 2026): the last planned additions, then a review pass
 
-Owner (Dec 20): yes to this stage, then keep going to the end without asking between stages unless his approval is really needed.
+This stage and the remaining ones run back to back; a stage stops only for a decision outside the design.
 
-| Port | From CouncilFlow | How it landed | Tested (cloud) |
-|---|---|---|---|
-| Skill delivery | Skills profile, `skills_read`, evidence keys, `strict_pins` | `cupid lock skill` registers a reviewed skill from the store with a hash over its files, roles and evidence keys; preflight refuses changed or missing skills (pins always on: cheap, and the owner wanted updates to come back through review); `cupid state skills` lists what goes in the packet; evidence flags unconfirmed skills and missing evidence files | Register, refuse from quarantine, deliver, flag, accept, refuse a changed skill |
-| Skip with override | `cf resume --decision skip --override`, "Degraded guarantees" | `cupid state skip <item> --reason`, only for Codanna, context-mode or a run skill; state.md leads with what was lost; logged as a decision so lessons carry it | Refuses without a reason and for non-skippable items; waives only the named item |
-| Side effects | `side_effect: true`, resume refused until the owner states what happened | `Side effects:` in tasks.md; Work's report must say done or not-done; no retry until Lead logs the user's answer; unknown stops | Flag, wait, stop on unknown, go on after not-done |
-| Finalize | FINALIZE (OD-1) | `cupid state finalize` after the merge: keeps the review, appends backlog proposals once, refuses if code changed since the merge; `--skip` | Before merge refused, tamper refused, review and backlog kept |
-| Work lost mid-edit | Interrupted attempt | `cupid state next` names the uncommitted files; nothing reset | Files named, edit left in place |
+| Part | How it landed | Tested (cloud) |
+|---|---|---|
+| Skill delivery | `cupid lock skill` registers a reviewed skill from the store with a hash over its files, roles and evidence keys; preflight refuses changed or missing skills (pins always on: cheap, and every update comes back through review); `cupid state skills` lists what goes in the packet; evidence flags unconfirmed skills and missing evidence files | Register, refuse from quarantine, deliver, flag, accept, refuse a changed skill |
+| Skip with override | `cupid state skip <item> --reason`, only for Codanna, context-mode or a run skill; state.md leads with what was lost; logged as a decision so lessons carry it | Refuses without a reason and for non-skippable items; waives only the named item |
+| Side effects | `Side effects:` in tasks.md; Work's report must say done or not-done; no retry until Lead logs the user's answer; unknown stops | Flag, wait, stop on unknown, go on after not-done |
+| Finalize | `cupid state finalize` after the merge: keeps the review, appends backlog proposals once, refuses if code changed since the merge; `--skip` | Before merge refused, tamper refused, review and backlog kept |
+| Work lost mid-edit | `cupid state next` names the uncommitted files; nothing reset | Files named, edit left in place |
 
 **Found while doing it:** `_git()` strips its output, so the first line of `git status --porcelain` loses its leading space; file names cut by position came out wrong ("rc/add.py"). Fixed by splitting on whitespace; caught by the new test.
 
 **Self-tests:** 58 pass, 1 skipped (FastAPI not installed). `claude plugin validate` passes for src, the marketplace and the release build.
 
-### Carry-over status at the end of the planned ports
+### Status at the end of the planned additions
 
-Ported (10): atomic writes and locks, locked FAIL, the `lead_answer` source rule, the 2 KB hand-off and next step, lessons, idea tags, skill delivery, skip with degraded guarantees, side effects with the interrupted-Work rule, finalize. Adopted as a principle: no gate depends on a hook.
+Added (10): atomic writes and locks, locked FAIL, Lead's source rule, the 2 KB hand-off and next step, lessons, idea tags, skill delivery, skip with degraded guarantees, side effects with the interrupted-Work rule, finalize. Adopted as a principle: no gate depends on a hook.
 
 Already covered another way (5): criteria pin, start snapshot, scope gate, mutation probe (red-first), most of the nonce (evidence sha256).
 
 Deferred, each waiting on evidence rather than a decision: the findings cache (overlaps context-mode's index; measure first), a mutation probe opt-in, the nonce, the ledger hash chain, skill profile merging and conditional skills.
 
-Left behind on purpose: the Codex adapter, the installer interview and release zip, the large `cf` CLI, the dashboard, category agents, parallel Workers, the mandatory Headroom gate.
 
-### Still needs the owner
-- Merging `claude/project-thread-x87r5d` into main (his call; Cloudflare deploys `site/` from main).
+### Still needs a decision
+- Merging `claude/project-thread-x87r5d` into main (a release decision; Cloudflare deploys `site/` from main).
 - Open questions Q2 to Q5 in SPEC section 11 (Q1 settled Dec 20).
 
 ### Still needs the PC (unverified until run there)
@@ -244,13 +239,13 @@ The 8 checks listed in cycle 1, plus: the three-way token measurement (context-m
 1. Run the PC checks; feed any failure back here before building more.
 2. With real token numbers: Q5 (run budget), then whether anything beyond context-mode is worth building (squeezing repeated JSON or log lines under its 4 KB trigger).
 3. Q3 (fresh checkout per evidence run) after a real project run shows whether build caches cause trouble.
-4. Update the explainer page (`site/`) to the successor design once the owner wants it changed.
+4. Update the explainer page (`site/`) to the successor design once it's decided to change it.
 
 ---
 
 ## Cycle 6 (Dec 20, 2026): audit against the cheap-model rule
 
-Owner (Dec 20, his words): "the core idea was to make cheap and every dumb model AI work properly hence why the council was rigid because if you use opus, opus says it's hard to do because it can do it by itself and it's forgot about that". Recorded at the top of SPEC.md and of this ledger as the rule above all.
+The design principle: Cupid.js exists to make cheap and weak models work properly, which is why the structure is rigid. A strong model like Opus tends to call the structure unnecessary because it could do the task alone, and the structure gets lost. Recorded at the top of SPEC.md and of this ledger.
 
 ### Audit: where the design leaned on a strong model, and what replaced it
 
@@ -262,7 +257,7 @@ Owner (Dec 20, his words): "the core idea was to make cheap and every dumb model
 | A4 | Work's report | Work's own list of changed files and commit | Report required; commit and the exact file list compared with git | Implemented, tested |
 | A5 | Retry budget | Lead counting to 3 | `cupid verdict run` refuses a 4th try without the user's recorded yes | Implemented, tested |
 | A6 | Test's review | That cited lines are real | Every `file:line` in a PASS review must exist in the judged commit | Implemented, tested |
-| A7 | Touch list | Lead judging whether a path "stays inside the spec" (my v0.3 design) | `cupid lock touch --approved "<user's words>"`; hand edits flagged | Implemented, tested |
+| A7 | Touch list | Lead judging whether a path "stays inside the spec" (the v0.3 design) | `cupid lock touch --approved "<user's words>"`; hand edits flagged | Implemented, tested |
 | A8 | dig | The root re-reading each digger quote | `cupid state confirm` checks quotes mechanically | Implemented, tested |
 | A9 | Every role | Following steps it might find unnecessary | Each agent file opens with the rule; Lead's loop is fixed (`cupid state next`, do it, repeat) | Text; can only be judged by live runs with weak models |
 
@@ -277,7 +272,7 @@ Owner (Dec 20, his words): "the core idea was to make cheap and every dumb model
 | 4 | `cupid state next` is a reading, never a gate | A weak Lead can ignore it | **Fine**: the helper's gates (verify, merge, lock, extra-try) still refuse whatever matters |
 
 ### Not changed, with reason
-- **Model tiers (9.1)** stay as the owner set them on Dec 19. The rule says structure must hold on the cheapest tier, not that every role must use it.
+- **Model tiers (9.1)** stay as set in cycle 1. The rule says structure must hold on the cheapest tier, not that every role must use it.
 - **Brain's ideas and Lead's talk with the user** stay judgment work; the tags and the freeze checks bound them.
 
 ### Tests and pushes
@@ -286,3 +281,23 @@ Owner (Dec 20, his words): "the core idea was to make cheap and every dumb model
 
 ### Needs the PC to prove the rule
 Run one small task with Work and Test on Haiku (`model:` override per task) and see whether the checks catch what a weak model gets wrong. That is the real test of this cycle; the cloud tests only prove the checks themselves.
+
+---
+
+## Cycle 7 (Dec 21, 2026): wording pass, no behaviour change
+
+### What changed
+- **SPEC v0.4** describes Cupid.js as it stands. The history tags (`[YOURS]`, `[CHANGED]`, `[NEW]`, `[v0.3]`, dated tags) are gone; this ledger keeps the history. The old section 10 ("what changed from the original") is dropped, since every row is recorded here; its reasons that still matter moved into the rule they explain. Section 10 is now "Design choices" (D1 to D12, D11 retired), section 11 the open questions, section 12 the build order, so existing references still point to the right place.
+- Invariants now give a reason per rule instead of a provenance column.
+- Rules are written about "the user" (whoever runs the plugin), not a named person. The weak-model rule stays at the top of the spec as the design principle.
+- Role files and skills: two provenance notes removed (the tagging heading in Brain, the source note in Lead's decision rule). The rules themselves are unchanged.
+- This ledger, README, CLAUDE.md and a few code comments: decision records restated as design decisions, without attributing them to a person.
+- Cupid.js is described on its own terms: no mentions of other projects in the spec, README, roles, code comments, tests or this ledger. The parts added in cycles 3 to 5 are recorded by what they do and what they prevent. Three test names were renamed (`test_stage2_*`); their bodies are unchanged.
+- Headroom is still named where the token measurement needs it: the Stage 0 three-way test (context-mode alone, Headroom wrapped, neither), cycle 3's reasoning for having no compression proxy of its own, and one self-test assertion that preflight doesn't check for it.
+
+### Checks
+- No helper, hook or test logic changed; only comments and docs. Self-tests and the validator run before the push.
+
+### Kept on purpose
+- `## Your words (verbatim)` in `brief.md`: the helper parses that heading, and it means the plugin user's words. Renaming it would change behaviour.
+- `"owner"` in `.claude-plugin/marketplace.json`: a required manifest field.
