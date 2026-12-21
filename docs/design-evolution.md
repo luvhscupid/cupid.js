@@ -400,3 +400,14 @@ The third run (0.4.2) went all the way to `cupid verdict check` reporting verifi
 - **Fewer Lead turns, the real cost:** Lead's tokens are about 95% cache reads, so cost follows the number of turns times the context size. Every Lead helper (init, preflight, worktree, step, lock spec, lock touch, verdict check, merge, finalize, rebase, skip, trust) now ends with a `cupid next:` line on stderr, so Lead no longer spends a turn on `cupid state next` after each one. Preflight and worktree are one Bash call. `cupid state init --new` starts a new run over an unfinished one (the old run is kept, marked abandoned), so a new request no longer costs a question; resuming an unfinished run still needs the user's word.
 - **Why Test ran three times:** by design. One Test does the spec check and red-first lock, a fresh one judges T1, and a fresh one judges the final tree (RUN). On a one-task run the last two judge the same tree with the same checks, so the RUN verdict is redundant there. Dropping it changes a guarantee (a fresh judge on the final tree), so it's left for the user to decide. On Haiku it costs cents; its real cost is the two Lead turns around it.
 - **Loosenings:** none.
+
+---
+
+## Cycle 14 (Dec 21, 2026): the run verdict is reused only when nothing can have changed
+
+On a one-task run, the run verdict re-judged the exact tree Test had just passed, at the cost of a Test and two Lead turns. Decided with the user: keep the final-tree check, make it mechanical.
+
+- **`cupid verdict reuse`:** allowed only when a PASS task verdict's evidence has the same tree hash as the final tree, the same lock of the checks, it covers every locked criterion, and `cupid verdict check` still finds it valid. The helper then runs every locked check on the final tree again (new `evidence/RUN-<n>.json`), copies the verdict onto that evidence with `reused_from`, and checks it like any other run verdict. If that check fails, the copy is kept aside, never used, and a fresh Test judges.
+- **Anything else means a fresh Test:** a one-byte change in the tree, re-locked checks, or a verdict that doesn't cover every criterion.
+- **Loosenings:** none. The guarantee was "a valid PASS on the exact final tree under the locked checks"; a reused verdict meets it with fresh evidence. What's dropped is only a second model reading the same diff.
+- **Tests:** identical tree reuses and verifies; a one-byte change and re-locked checks both refuse.

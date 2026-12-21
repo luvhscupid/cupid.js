@@ -513,6 +513,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
             return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
                     "or stop)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+        if RUN_TASK not in lv and reuse_candidate(root, rd):  # nothing can have changed since Test passed it
+            return ("every task passed and the final tree is the one Test already passed, under the same checks: "
+                    "cupid verdict reuse && cupid verdict check (if reuse refuses, start a fresh Test for the run "
+                    "verdict: cupid verdict run RUN)" + alerts, [])
         return ("every task passed: start a fresh Test for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + alerts, r("accept/checks.json"))
     problems = merge_problems(root, rd, meta)
@@ -1806,9 +1810,82 @@ def note_locked(rd: Path, results: list[dict]) -> None:
         update_json(rd / "run.json", add)
 
 
+def reuse_candidate(root: Path, rd: Path) -> Path | None:
+    """A PASS task verdict the run verdict can reuse: its evidence judged exactly the current tree under the
+    current lock of the checks, it is still valid, and it covers every locked criterion. Else None."""
+    wt = rd / "wt"
+    if not wt.exists() or _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
+        return None
+    acc = verify_accept(rd)
+    if not acc["ok"]:
+        return None
+    tree = _git(["rev-parse", "HEAD^{tree}"], cwd=wt, check=False)
+    try:
+        all_ids = set(required_criteria(rd, RUN_TASK, load_checks(rd)))
+    except ValueError:
+        return None
+    for task, f in sorted(latest_verdicts(rd).items()):
+        if task == RUN_TASK:
+            continue
+        v = read_json(f, {}) or {}
+        ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
+        covered = {c.get("id") for c in v.get("criteria", []) if isinstance(c, dict)}
+        if (v.get("verdict") == "PASS" and ev.get("tree_hash") == tree and ev.get("accept_lock") == acc["accept_lock"]
+                and all_ids <= covered and check_verdict(f, rd, root)["status"] in ("valid", "superseded")):
+            return f
+    return None
+
+
+def verdict_reuse(root: Path, rd: Path) -> int:
+    """`cupid verdict reuse`: the run verdict without a fresh Test, only when nothing can have changed. The helper
+    still runs every locked check on the final tree; the verdict is copied from the PASS that judged this exact
+    tree and must pass `cupid verdict check` like any other. Any difference: a fresh Test judges."""
+    src = reuse_candidate(root, rd)
+    if not src:
+        out({"reused": False, "detail": "no PASS verdict judged this exact tree under the current checks with every "
+             "criterion: start a fresh Test for the run verdict (cupid verdict run RUN)"})
+        return 1
+    import contextlib
+    import io
+    with contextlib.redirect_stdout(io.StringIO()):
+        code = evidence_run(root, rd, RUN_TASK)
+    n = run_try(rd, RUN_TASK)
+    evf = rd / "evidence" / f"{RUN_TASK}-{n}.json"
+    if code != 0 or not evf.exists():
+        out({"reused": False, "detail": "the helper's run of the checks failed: start a fresh Test"})
+        return 1
+    v = read_json(src, {}) or {}
+    ev = read_json(evf, {}) or {}
+    v.update({"task": RUN_TASK, "try": n, "evidence": f"evidence/{evf.name}", "evidence_sha256": sha256_file(evf),
+              "reused_from": f"verdict/{src.name}", "reused_because": "same tree and same locked checks"})
+    for k in ("tree_hash", "accept_lock", "head"):
+        if k in v:
+            v[k] = ev.get(k)
+    tmp = rd / "verdict" / f".{RUN_TASK}-{n}.reuse.json"
+    write_json(tmp, v)
+    res = check_verdict(tmp, rd, root)
+    if res["status"] != "valid":
+        os.replace(tmp, rd / "verdict" / f".{RUN_TASK}-{n}.reuse-refused.json")  # kept for the record, never used
+        out({"reused": False, "detail": "the copied verdict didn't hold against a fresh run of the checks: "
+             "start a fresh Test", "reasons": res["reasons"]})
+        return 1
+    final = rd / "verdict" / f"{RUN_TASK}-{n}.json"
+    os.replace(tmp, final)
+    meta = run_meta(rd)
+    meta.setdefault("log", []).append({"at": now(), "step": f"run verdict reused from {src.name}: same tree and checks"})
+    save_meta(rd, meta)
+    out({"reused": True, "verdict": f"verdict/{final.name}", "from": f"verdict/{src.name}",
+         "next": "cupid verdict check"})
+    return 0
+
+
 def cmd_verdict(a) -> int:
     root = project_root()
     rd = active_run(root)
+    if a.action == "reuse":
+        if not rd:
+            die("no active run")
+        return verdict_reuse(root, rd)
     if a.action == "run":
         if not rd:
             die("no active run")
@@ -2267,7 +2344,7 @@ def main(argv=None) -> int:
     lk.set_defaults(fn=cmd_lock)
 
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
-    vd.add_argument("action", choices=["check", "run"])
+    vd.add_argument("action", choices=["check", "run", "reuse"])
     vd.add_argument("file", nargs="?")
     vd.add_argument("--extra-try", action="store_true")
     vd.add_argument("--approved")
@@ -2300,7 +2377,7 @@ def main(argv=None) -> int:
 
 # Lead's helpers print the next step themselves, so Lead needs no extra `cupid state next` turn after each one.
 # Every Lead turn re-reads its whole context, so a turn saved is the biggest saving there is.
-LEAD_NEXT = {("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
+LEAD_NEXT = {("verdict", "reuse"), ("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
              ("state", "finalize"), ("state", "merge"), ("state", "rebase"), ("state", "skip"),
              ("state", "trust"), ("lock", "spec"), ("lock", "touch"), ("verdict", "check")}
 
