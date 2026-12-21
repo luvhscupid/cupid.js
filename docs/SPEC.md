@@ -147,7 +147,7 @@ Steps, in order:
 3. **Worktree, spec check and red-first lock** (Test). The worktree comes first, so checks are proven on the base tree.
 4. **Work loop:** tasks one by one in the same Work session, each try its own commit, inside a git worktree (D4). Lead sends a fixed task packet (task, try, run folder, worktree, criteria, FAIL evidence paths).
 5. **Verdict** per task (fresh Test, helper evidence). FAIL goes back to Work with evidence. Retry budget 3 per task (D5), enforced by the helper: a 4th try needs the user's yes, recorded with `--extra-try --approved`. Never a silent stop.
-6. **Run verdict:** every criterion against the final tree. Task verdicts that later commits build on are "superseded", not stale; the run verdict is the proof.
+6. **Run verdict:** every criterion against the final tree. Task verdicts that later commits build on are "superseded", not stale; the run verdict is the proof. When the final tree is byte for byte the tree a valid PASS task verdict judged, under the same lock of the checks, and that verdict covers every criterion, `cupid verdict reuse` makes the run verdict without a fresh Test: the helper still runs every locked check on the final tree, copies the verdict (marked `reused_from`), and it has to pass `cupid verdict check` like any other. Any difference in the tree, the checks or the criteria means a fresh Test.
 7. **Merge:** only if the user's branch is still at the run's base commit, on the same branch, with no uncommitted changes. Otherwise Lead offers `cupid state rebase` (then a new run verdict) or waiting. After the merge the helper confirms the landed tree is the verified tree.
 8. **Summary** (Lead): what was built, the run verdict quoted, every manual criterion listed as "needs your eyes", Lead's decisions, what wasn't done, tokens per role.
 8b. **Lessons:** ending the run writes `lessons.md` (what went wrong and why, read from the run's files) and adds it once to `.cupid/lessons.md`. Lead offers them as a short "fix it?" list; a yes becomes a new run.
@@ -265,7 +265,7 @@ The sections, in order:
   "left_to_do": []
 }
 ```
-- A **task verdict** covers the criteria `tasks.md` maps to that task. The **run verdict** (`task: "RUN"`) covers every criterion on the final tree.
+- A **task verdict** covers the criteria `tasks.md` maps to that task. The **run verdict** (`task: "RUN"`) covers every criterion on the final tree; it is either Test's, or a reused one (`reused_from`) when nothing could have changed (step 6 above).
 - `met` needs exit 0 in the evidence. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
 - **A FAIL locks its try:** once a valid FAIL verdict for a task and try has been seen, a PASS for that same try is invalid. Asking Test again until it says PASS isn't a new try; new evidence from a new Work commit is.
 

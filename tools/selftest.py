@@ -1448,6 +1448,52 @@ class LiveRun3Tests(unittest.TestCase):
         self.assertTrue(self.p.run.name.endswith("two"))
 
 
+class RunVerdictReuseTests(unittest.TestCase):
+    """The run verdict is reused only when the final tree and the locked checks are exactly what Test passed."""
+
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run()
+        self.p.write_verdict(self.rd, self.wt)
+
+    def tearDown(self):
+        self.p.close()
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_identical_tree_reuses_the_verdict_and_it_verifies(self):
+        self.assertIn("cupid verdict reuse", self.nxt())
+        r = self.p.cupid("verdict", "reuse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        res = json.loads(r.stdout)
+        self.assertTrue(res["reused"])
+        run = json.loads((self.rd / res["verdict"]).read_text())
+        self.assertEqual((run["task"], run["reused_from"]), ("RUN", "verdict/T1-1.json"))
+        code, out = self.p.verdict()
+        self.assertEqual(code, 0, out)
+        self.assertIn("verified", out["detail"])
+        self.assertEqual(self.nxt(), "cupid state merge")
+        self.assertTrue((self.rd / "evidence" / "RUN-1.json").exists())  # the helper still ran every check
+
+    def test_a_one_byte_change_means_a_fresh_test(self):
+        (self.wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b \n")
+        self.p.git("commit", "-qam", "T1: whitespace", cwd=self.wt)
+        self.assertNotIn("cupid verdict reuse", self.nxt())
+        r = self.p.cupid("verdict", "reuse")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("fresh Test", json.loads(r.stdout)["detail"])
+        self.assertFalse(list((self.rd / "verdict").glob("RUN-*.json")))
+
+    def test_changed_checks_mean_a_fresh_test(self):
+        chk = self.rd / "accept" / "check_add.py"
+        chk.write_text(chk.read_text() + "# stricter later\n")
+        r = self.p.cupid("lock", "checks", "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("cupid verdict reuse", self.nxt())
+        self.assertEqual(self.p.cupid("verdict", "reuse").returncode, 1)
+
+
 class DoctorTests(unittest.TestCase):
     """/js:doctor (spec 4.6): health, settings per project over global, trusted folders, Auto-Adapt, recap."""
 
