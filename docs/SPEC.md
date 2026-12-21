@@ -286,7 +286,7 @@ The sections, in order:
 
 ## 7. Enforcement: what's code, not just text
 
-Rules that exist only as prose get skipped, so the hard rules are hooks or scripts. Kept deliberately small: five hooks and five helpers, nothing more. New rules become subcommands of existing helpers, not new mechanisms.
+Rules that exist only as prose get skipped, so the hard rules are hooks or scripts. Kept deliberately small: five hooks and five helpers, nothing more. The five hooks are five commands on three events: `main-edit`, `role-scope` and `folders` on PreToolUse, then SubagentStop and SessionEnd. The table has more rows than that because `role-scope` enforces a different rule for each role. New rules become subcommands of existing helpers, not new mechanisms.
 
 | Hook | Blocks or does | Rule |
 |---|---|---|

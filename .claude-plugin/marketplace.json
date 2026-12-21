@@ -2,7 +2,7 @@
   "name": "cupid",
   "owner": { "name": "luvhscupid" },
   "metadata": {
-    "description": "Install Cupid.js straight from this repo. The plugin itself lives in src/."
+    "description": "Install Cupid.js straight from this repo. It serves public/js, the public build that tools/release.py makes from src/."
   },
   "plugins": [
     {
