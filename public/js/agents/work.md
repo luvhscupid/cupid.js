@@ -27,7 +27,7 @@ Codanna indexes the project's main tree, not your worktree. Use it to find your 
 - Append one line per task to `ledger.md`: task, try, commit, one line on what changed.
 
 ## Commit
-One new commit per try inside the worktree: `git -C <wt> add -A && git -C <wt> commit -m "<task> try <n>: <what>"`. Never amend, reset, rebase or force anything: the history is evidence, and the helper refuses a verdict when a passed commit disappears.
+One new commit per try, with the exact command in your task packet (`Commit with:`), only filling in `<what>`. It runs from inside the worktree and, when the project has no git name or email, passes a generic one for this commit only. If Claude Code refuses the commit, don't retry it another way: return `BLOCKED: commit refused by permissions` with the command you ran. Never amend, reset, rebase or force anything: the history is evidence, and the helper refuses a verdict when a passed commit disappears.
 
 ## Dependencies
 Add a third-party dependency only if `deps.txt` lists it. Anything else is `BLOCKED`. Never install tools or packages globally.

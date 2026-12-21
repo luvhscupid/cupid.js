@@ -373,3 +373,18 @@ The first real run (`claude -p` on a Windows PC, v0.4.0) stopped at Brain before
 - **The trust question can't be answered in `claude -p`.** Fix: the refusal also prints the full helper path and the command the user runs in a terminal.
 - **Learned on the way:** the subagents docs now say the Agent tool takes an `effort` per call, so doctor's "effort stored, not applied yet" can probably become real. Not changed here; it needs a check on a real install.
 - **Loosenings:** none.
+
+---
+
+## Cycle 12 (Dec 21, 2026): fixes and cost cuts from the second live run
+
+The second run (0.4.1, `claude -p`, Work and Test on Haiku) got through the spec and red-first lock; Work wrote the code, then Claude Code's auto mode refused Work's commit. Cost about $0.85: Brain on Opus $0.43, Lead on Sonnet $0.36 (1.2M tokens, about 95% cache reads), Work and Test on Haiku $0.03.
+
+- **Commits:** Work's packet now carries the exact commit line from `cupid state next`. It runs from inside the worktree, so plain `Bash(git add *)` and `Bash(git commit *)` rules match (the permissions docs warn that a `*` before the subcommand, as in `git -C <dir> commit`, is unsafe). When the repo has no git name or email it passes `-c user.name=cupid-work -c user.email=work@cupid.invalid` for that commit only; nothing is written to git config. Doctor names the allow rules and the `--allowedTools` form; Cupid.js never edits the user's permission settings. A refused commit comes back as BLOCKED and Lead shows the rule.
+- **Run reuse:** resuming a run that wasn't saved (and isn't a just-frozen think run) needs `--approved "<their words>"`; init and the refusal print both commands for `claude -p`.
+- **Stray tokens:** a session counts as a run's Lead only after it ran one of Cupid's roles. Doctor sessions no longer land in the run.
+- **Hook health, root cause:** hooks get `CLAUDE_PLUGIN_DATA` (`data/<name>-<marketplace>`) but the Bash tool doesn't (plugins reference), so the helper run by Lead used `data/js` while hooks used `data/js-cupid`. Both now derive the folder from the install path; the old folder's files are copied across once, never overwritten. Doctor also counts a run's `tokens.json` as proof a hook fired.
+- **Effort per call:** the subagents docs say the Agent tool takes `effort` per call, so the "stored, not applied" note is gone and Lead passes model and effort.
+- **Cost cuts that keep every check:** Brain writes /js:exec's micro-spec on Sonnet at medium effort when `models.brain` is auto (`cupid lock spec` checks it the same; /js:think keeps Opus). A run whose tasks are all tiny skips the architecture review, which would spawn Brain again. Every role's last message to Lead is 5 lines at most, and Lead passes `next` paths to the roles instead of opening them, because each line Lead reads is paid again on every later turn.
+- **Not measured here:** the saving. The next PC run and its comparison variants (Brain on Sonnet or Haiku, Lead on Haiku) give the real numbers.
+- **Loosenings:** none.

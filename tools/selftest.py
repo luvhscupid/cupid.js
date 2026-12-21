@@ -924,6 +924,9 @@ class HookTests(unittest.TestCase):
         tok = json.loads((self.rd / "tokens.json").read_text())
         self.assertEqual(tok["work:w1"]["total"], 2 * 1115)
         self.p.hook("session-end", {"hook_event_name": "SessionEnd", "session_id": "s1", "transcript_path": str(tr)})
+        self.assertNotIn("lead:s1", json.loads((self.rd / "tokens.json").read_text()))  # ran no Cupid role
+        self.p.hook("subagent-stop", {**ev, "session_id": "s1", "transcript_path": str(tr)})
+        self.p.hook("session-end", {"hook_event_name": "SessionEnd", "session_id": "s1", "transcript_path": str(tr)})
         self.assertEqual(json.loads((self.rd / "tokens.json").read_text())["lead:s1"]["role"], "lead")
         self.assertIn("Tokens", self.p.cupid("state").stdout)
 
@@ -954,7 +957,7 @@ class HookTests(unittest.TestCase):
         self.assertFalse(lock.exists())
 
     def test_abandoned_run_stops_blocking(self):
-        self.assertIn("End it first", self.p.cupid("state", "init", "other").stderr)
+        self.assertIn("still active", self.p.cupid("state", "init", "other").stderr)
         self.p.data.mkdir(exist_ok=True)
         (self.p.data / "config.json").write_text(json.dumps({"stale_hours": 0}))
         self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 0)
@@ -1286,6 +1289,121 @@ class LiveRunFixTests(unittest.TestCase):
         self.assertNotIn("js:lead", text)
 
 
+class LiveRun2Tests(unittest.TestCase):
+    """Fixes from the second live run: commits, run reuse, stray tokens, hook health, cost."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def failed_try(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
+        self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["x"])
+        return rd, wt
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_work_gets_one_exact_commit_line_with_an_identity_only_when_none_is_set(self):
+        rd, wt = self.failed_try()
+        nxt = self.nxt()
+        self.assertIn(f'commit with: cd "{wt.as_posix()}" && git add -A && git commit -m "T1 try 2: <what>"', nxt)
+        env = {k: v for k, v in self.p.env.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
+        r = subprocess.run([str(CUPID), "state", "next"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        cmd = json.loads(r.stdout)["next"].split("commit with: ")[1].split(";")[0].split(" Then")[0]
+        self.assertIn("git -c user.name=cupid-work -c user.email=work@cupid.invalid commit", cmd)
+        cmd = cmd.replace("<what>", "test")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        done = subprocess.run(cmd, shell=True, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)  # the line works as given, with no git identity at all
+        self.assertEqual(subprocess.run(["git", "config", "user.email"], cwd=wt, env=env, capture_output=True,
+                                        text=True).stdout, "")  # nothing was written to git config
+
+    def test_an_unfinished_run_is_never_resumed_silently(self):
+        self.p.cupid("state", "init", "one", "--mode", "exec")
+        r = self.p.cupid("state", "init", "two", "--mode", "exec")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("--resume 001-one", r.stderr)
+        self.assertIn("claude -p", r.stderr)
+        r = self.p.cupid("state", "init", "--resume", "001-one", "--mode", "exec")
+        self.assertEqual(r.returncode, 4)  # needs the user's word
+        self.assertEqual(self.p.cupid("state", "init", "--resume", "001-one", "--mode", "exec",
+                                      "--approved", "yes resume it").returncode, 0)
+
+    def test_a_saved_or_frozen_think_run_resumes_without_a_question(self):
+        self.p.cupid("state", "init", "one", "--mode", "think")
+        self.p.cupid("state", "end", "--status", "saved")
+        self.assertEqual(self.p.cupid("state", "init", "--resume", "001-one", "--mode", "exec").returncode, 0)
+
+    def test_a_session_that_ran_no_cupid_role_leaves_run_tokens_alone(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        tr = self.p.tmp / "doc.jsonl"
+        tr.write_text(json.dumps({"message": {"id": "m1", "usage": {"input_tokens": 9}}}))
+        self.p.hook("session-end", {"hook_event_name": "SessionEnd", "session_id": "doctor", "transcript_path": str(tr)})
+        self.p.hook("subagent-stop", {"hook_event_name": "SubagentStop", "agent_id": "g1", "agent_type": "general",
+                                      "session_id": "doctor", "transcript_path": str(tr)})
+        self.assertNotIn("lead:doctor", json.loads((self.p.run / "tokens.json").read_text()
+                                                    if (self.p.run / "tokens.json").exists() else "{}"))
+
+    def test_hook_health_counts_tokens_a_hook_wrote(self):
+        def row():
+            d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+            return next(r for r in d["health"] if r["name"] == "hooks")
+        self.assertEqual(row()["status"], "missing")
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        (self.p.run / "tokens.json").write_text("{}")
+        self.assertEqual(row()["status"], "ok")
+
+    def test_hooks_and_bash_share_one_data_folder_when_installed(self):
+        import cupid_cli
+        inst = self.p.tmp / "home" / ".claude" / "plugins" / "cache" / "cupid" / "js" / "9.9.9" / "lib"
+        inst.mkdir(parents=True)
+        shutil.copy(SRC / "lib" / "cupid_cli.py", inst / "cupid_cli.py")
+        old = self.p.tmp / "home" / ".claude" / "plugins" / "data" / "js"
+        old.mkdir(parents=True)
+        (old / "settings.json").write_text('{"trusted": ["/x"]}')
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import cupid_cli; print(cupid_cli.base_data_dir())")
+        outs = []
+        for extra in ({}, {"CLAUDE_PLUGIN_DATA": str(self.p.tmp / "elsewhere")}):
+            env = {k: v for k, v in self.p.env.items() if k != "CUPID_DATA_DIR"}
+            env.update(extra)
+            outs.append(subprocess.run([sys.executable, "-c", code, str(inst)], env=env, capture_output=True,
+                                       text=True).stdout.strip())
+        self.assertEqual(outs[0], outs[1])  # Bash (no env) and a hook (env set) agree
+        self.assertTrue(outs[0].endswith("js-cupid"))
+        self.assertIn("/x", (Path(outs[0]) / "settings.json").read_text())  # settings kept from the old folder
+
+    def test_doctor_names_the_commit_permission_rule(self):
+        cfg = self.p.tmp / "cfg"
+        cfg.mkdir()
+        self.p.env["CLAUDE_CONFIG_DIR"] = str(cfg)
+        def row():
+            d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+            return next(r for r in d["health"] if r["name"] == "git commit permission")
+        self.assertEqual(row()["status"], "missing")
+        self.assertIn("Bash(git commit *)", row()["fix"])
+        self.assertIn("--allowedTools", row()["fix"])
+        (self.p.root / ".claude").mkdir()
+        (self.p.root / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": [
+            "Bash(git add:*)", "Bash(git commit *)",
+            "Bash(git -c user.name=cupid-work -c user.email=work@cupid.invalid commit *)"]}}))
+        self.assertEqual(row()["status"], "ok")
+
+    def test_cheaper_paths_for_small_work(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        fill_brief(self.p.run)
+        self.assertIn("model sonnet, effort medium", self.nxt())  # Brain's micro-spec, models.brain on auto
+        import cupid_cli
+        (self.p.run / "tasks.md").write_text("## T1 fix add (tiny)\nCriteria: C1\n## T2 more (TINY)\n")
+        self.assertEqual(cupid_cli.task_sizes(self.p.run), {"T1": "tiny", "T2": "tiny"})
+
+
 class DoctorTests(unittest.TestCase):
     """/js:doctor (spec 4.6): health, settings per project over global, trusted folders, Auto-Adapt, recap."""
 
@@ -1318,7 +1436,6 @@ class DoctorTests(unittest.TestCase):
         self.j("settings", "set", "models.work", "sonnet:high")
         m = self.j("models")["roles"]
         self.assertEqual((m["work"]["model"], m["work"]["effort"], m["work"]["source"]), ("sonnet", "high", "global"))
-        self.assertFalse(m["work"]["effort_applied"])  # stored, can't be passed per subagent yet
         self.assertEqual((m["brain"]["model"], m["brain"]["auto"]), ("opus", True))  # auto is the fixed table
         self.j("settings", "set", "models.work", "haiku", "--project")
         self.assertEqual(self.j("models")["roles"]["work"]["model"], "haiku")
