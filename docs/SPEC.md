@@ -368,7 +368,7 @@ Each agent file sets a default `model` and `effort` (verified fields), and Lead 
 - **Why behind FastAPI:** one fixed endpoint (`/tiny`) means the model behind it can be swapped without touching Cupid.
 - **Proof before trust:** it starts switched off (D10). Stage 0 runs the same tiny jobs through Haiku and through the local model; it's switched on only if the answers hold up and it saves tokens.
 
-### 9.4 Reading, caching and compression: plug in tools, don't rebuild them
+### 9.4 Reading, caching and compression
 
 Cupid owns the wiring and the rules about who uses what; the tools below do the work. When a tool can't be used as it is, it is built *into* Cupid.js rather than made into a new tool.
 
@@ -378,7 +378,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 | **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Preloaded as a skill on Work: may simplify *how*, never *what* was asked for |
 
-**Why Cupid has no compression proxy of its own:** Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash). That is what context-mode already does, with a search index and compaction recovery on top, so a second Cupid version would run twice on every output and could fight it. Rewriting the whole conversation, history included, needs a local proxy, which can't be done from a plugin's hooks and is a separate runtime, which Cupid deliberately isn't. So Cupid's own part is the glue below plus the measurement that decides whether anything else is worth building.
+**Cupid's own cache and compressor (planned, not built yet):** Cupid.js will get its own token-saving cache and compressor, built into Cupid.js rather than relying on an outside tool. Its design is still open. Until it exists, context-mode keeps big tool output out of context, and Cupid's own part is the glue below plus the token measurement. Facts the design has to respect: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
 
 **Cupid's own part (thin glue, not a new tool)**
 - **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged so evo can see where Codanna wasn't enough.
@@ -389,7 +389,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 - **Codanna and the worktree:** Codanna indexes the project's main tree, and Work edits a worktree (D4), so Codanna can't see Work's changes. Rule: Codanna for finding the way around unchanged code; the worktree copy, read directly, for every file in the touch list.
 - **Codanna's index folder:** `.codanna/` in the project, gitignored next to `.cupid/`.
 - **When a tool is missing or broken:** preflight checks Codanna and context-mode before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12).
-- **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode alone, with a whole-conversation proxy (Headroom) wrapped, and with neither, and compares tokens per passed task. Anything further Cupid builds (for example squeezing repeated JSON or log lines under context-mode's 4 KB trigger) comes only after that shows a gap.
+- **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode and without it, and compares tokens per passed task. That baseline is what the planned cache and compressor must beat, and it shows where they save the most (for example repeated JSON or log lines under context-mode's 4 KB trigger).
 
 **One code reader:** Codanna is the only code index, so nothing is indexed twice and no two indexes can disagree.
 
@@ -413,7 +413,7 @@ Numbered so the code and the ledger can point to them.
 | D8 | `/js:exec` without a spec: Brain writes a 3-line micro-spec, one yes from the user | Small fixes stay quick but still get locked checks |
 | D9 | /js:read's root is Sonnet by default, Opus on `/js:read deep` | Depth costs only when asked for |
 | D10 | The local model is built but switched off until it matches Haiku on test jobs | A local option without trusting it blind |
-| D11 | Retired: Cupid uses no compression proxy. Its rule that nothing Test judges is compressed carries on in 9.4 | |
+| D11 | Retired: Cupid depends on no outside compressor; its own cache and compressor are planned (9.4). The rule that nothing Test judges is compressed carries on in 9.4 | |
 | D12 | Codanna or context-mode missing or broken at preflight: pause, offer the fix or the install, carry on once it's fixed | Running without them silently changes what a run costs and reads |
 
 ---
@@ -422,7 +422,7 @@ Numbered so the code and the ledger can point to them.
 
 | # | Question | Options | Recommendation and why |
 |---|---|---|---|
-| Q1 | Settled: no compression proxy (D11, D12) | | |
+| Q1 | Settled: no outside compressor (D11, D12) | | |
 | Q2 | Where the worktree lives | A: `.cupid/runs/<run>/wt/` inside the project (now) · B: Cupid's data folder · C: a sibling folder next to the project | **A for now.** B and C may hit Claude Code's working-folder permission prompts for Work. Risk of A: some tools scan dot-folders (test runners, bundlers, indexers) and may pick up the second copy; Stage 0 checks that Codanna and the project's test runner ignore `.cupid/` |
 | Q3 | Evidence in a fresh checkout | A: run checks in the worktree, reusing build caches (now) · B: a clean detached checkout per evidence run, setup every time | **A by default, B as an opt-in `fresh: true` in checks.json later.** The self-tests caught a stale `.pyc` hiding a fix; Python bytecode is now off for checks, but other build caches could do the same. B is rigorous and slow |
 | Q4 | Binding a run to the session that started it | A: idle timeout only (now: a run idle 12h stops blocking edits) · B: also bind to Lead's session id, so other sessions are never blocked | **B if Stage 0 shows the helper can see the session id;** hooks get it, Bash may not |
@@ -434,7 +434,7 @@ Numbered so the code and the ledger can point to them.
 
 | Stage | Build | Done when |
 |---|---|---|
-| 0 | Empty plugin + a probe skill | On a real install: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on the main session's; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; context-mode's hooks run beside Cupid's without clashing, and Test can read raw evidence by line range under it; `claude plugin validate` passes. Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; tokens per passed task on one task with context-mode alone, with Headroom wrapped, and with neither (D12 is judged by this); a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
+| 0 | Empty plugin + a probe skill | On a real install: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on the main session's; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; context-mode's hooks run beside Cupid's without clashing, and Test can read raw evidence by line range under it; `claude plugin validate` passes. Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; tokens per passed task on one task with context-mode and without it (the baseline for the planned cache and compressor); a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
 | 1 | Lead + Brain + /js:think | A think session keeps the same Brain across 3 rounds and ends with save-or-execute and a hashed spec |
 | 2 | /js:exec with lock, verdict and hooks | A planted fake test, a reverted fix, an empty evidence list and a made-up exit code all end as FAIL; a two-task run merges only through a run verdict (all covered by the self-tests; a live run on a real install still to do) |
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |

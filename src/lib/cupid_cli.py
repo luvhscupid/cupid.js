@@ -724,7 +724,7 @@ def state_preflight(root: Path, rd: Path) -> int:
     add("skills unchanged", not changed and not gone, ", ".join(changed + gone),
         "" if not (changed or gone) else "a registered skill changed or vanished since /js:install reviewed it: "
                                          "re-run /js:install for it")
-    # D12: Codanna and context-mode are required; no compression proxy is used.
+    # D12: Codanna and context-mode are required.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
                       ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
                                        "then re-run preflight")):

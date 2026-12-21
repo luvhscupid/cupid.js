@@ -357,7 +357,6 @@ class StateAndLockTests(unittest.TestCase):
         self.assertFalse(res["skills"]["ok"])
         self.assertFalse(res["codanna"]["ok"])
         self.assertFalse(res["context-mode"]["ok"])
-        self.assertNotIn("headroom", res)  # D12: preflight checks only Codanna and context-mode
         self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
 
 

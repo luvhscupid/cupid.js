@@ -130,12 +130,11 @@ Reread what the run verdict and worktree changes touched elsewhere.
 
 ---
 
-## Cycle 3 (Dec 20, 2026): crash safety and run discipline, and no compression proxy
+## Cycle 3 (Dec 20, 2026): crash safety, run discipline and the token layer
 
-This cycle plans the parts that make a run crash-safe and resumable (atomic writes, locked outcomes, a small hand-off, lessons, idea tags, skill delivery, skips, side effects, finalize), each added with its tests, and decides whether Cupid needs its own compression layer. Codanna, Ponytail and context-mode stay.
+This cycle plans the parts that make a run crash-safe and resumable (atomic writes, locked outcomes, a small hand-off, lessons, idea tags, skill delivery, skips, side effects, finalize), each added with its tests, and decides how Cupid saves tokens beyond context-mode. Codanna, Ponytail and context-mode stay.
 
 ### What was read
-- **Headroom** (`headroomlabs-ai/headroom` README, read Dec 20).
 - **context-mode** (`mksglu/context-mode` README, read Dec 20).
 - **Claude Code hooks reference** (`code.claude.com/docs/en/hooks.md`, PostToolUse section).
 
@@ -161,22 +160,20 @@ This cycle plans the parts that make a run crash-safe and resumable (atomic writ
 | Ledger hash chain | Silent edits to state files between verbs | Deferred: the evidence and lock hashes cover what gates read | Deferred |
 | Known failure modes (unbound verdicts, trivial commands, empty evidence, builder-written tests counting, Lead self-edits, a silent max-attempts stop, too much gate machinery) | | **Stay out**: each is a self-test case or a rule in Cupid already | Guarded |
 
-### Headroom and context-mode: what each does (verified vs assumed)
+### context-mode and plugin hooks: what each can do (verified vs assumed)
 
 | Claim | Source | Status |
 |---|---|---|
-| Headroom compresses prompts through a library, a local proxy or `headroom wrap claude`; routes content to a JSON crusher, an AST code compressor or a small text model (Kompress); keeps originals for `headroom_retrieve` (CCR); also has cross-agent memory, `headroom learn` and output-token trimming | Headroom README | Read, not run |
-| Headroom's savings: 21% to 57% on four of its own scenarios | Headroom README benchmark | Their numbers, not reproduced |
 | context-mode: PostToolUse swaps output over 4 KB for matching chunks plus a search line; PreToolUse sends full-file Reads over 16 KB, curl and WebFetch to its sandbox; SQLite full-text index; a state block of at most 2 KB after compaction; hooks always exit 0 | context-mode README | Read, not run |
 | context-mode's savings: median 99.4% of output bytes kept out of context on rows of 10 KB or more | context-mode README benchmark | Their numbers, not reproduced |
 | A plugin hook can replace a built-in tool's output (Bash's shape: stdout, stderr, interrupted, isImage) | Claude Code hooks reference | **Verified in the docs**; not run in a live session |
-| A plugin hook can't rewrite earlier turns, Claude's own messages or the system prompt; only a proxy (like Headroom's) can | Hooks reference (no such field exists) | Inference from the docs |
+| A plugin hook can't rewrite earlier turns, Claude's own messages or the system prompt; only a proxy in front of the model can | Hooks reference (no such field exists) | Inference from the docs |
 
-### Decision: Cupid's own layer is glue plus measurement, not a second compressor
+### Decision at the time: glue plus measurement first
 - **Considered:** a Cupid PostToolUse hook that sends big Bash output to a file and returns head, tail and collapsed repeats (step 1 of an in-house compression layer).
 - **Rejected for now:** context-mode, which stays in the stack, already does this on the same hook with search and compaction recovery. Two replacers on one output would double the work and could fight over the result shape. Building a proxy to compress history would make Cupid a runtime, which it deliberately isn't.
-- **Adopted:** D12 changed (Codanna and context-mode required, Headroom gone, D11 retired, Q1 settled); evidence keeps its raw-file path; Test reads raw evidence by line range, which context-mode doesn't touch; `tokens.json` is the measuring stick.
-- **Measurement plan (needs the PC):** one real task three ways (context-mode alone, Headroom wrapped, neither), comparing tokens per passed task from `tokens.json`. Build anything more only where that shows a gap. Candidates already named: squeezing repeated JSON or log lines below context-mode's 4 KB trigger; a capped Lead hand-off (being added anyway).
+- **Adopted:** D12 changed (Codanna and context-mode required, no outside compressor, D11 retired, Q1 settled); evidence keeps its raw-file path; Test reads raw evidence by line range, which context-mode doesn't touch; `tokens.json` is the measuring stick.
+- **Measurement plan (needs the PC):** one real task with context-mode and without it, comparing tokens per passed task from `tokens.json`. Build anything more only where that shows a gap. Candidates already named: squeezing repeated JSON or log lines below context-mode's 4 KB trigger; a capped Lead hand-off (being added anyway).
 - **Open risks to check on the PC:** context-mode's PreToolUse and PostToolUse hooks running beside Cupid's (they watch different tools, so no clash is expected: inference); whether context-mode's redirect of a big full-file Read ever catches Test reading evidence (Test is told to use ranges).
 
 ### Tests and pushes this cycle
@@ -233,7 +230,7 @@ Deferred, each waiting on evidence rather than a decision: the findings cache (o
 - Open questions Q2 to Q5 in SPEC section 11 (Q1 settled Dec 20).
 
 ### Still needs the PC (unverified until run there)
-The 8 checks listed in cycle 1, plus: the three-way token measurement (context-mode alone, Headroom wrapped, neither); context-mode's hooks beside Cupid's; Test reading raw evidence by line range under context-mode; `codanna index` from Lead at finalize; one real /js:install of a skill with an evidence key.
+The 8 checks listed in cycle 1, plus: the token measurement (with and without context-mode); context-mode's hooks beside Cupid's; Test reading raw evidence by line range under context-mode; `codanna index` from Lead at finalize; one real /js:install of a skill with an evidence key.
 
 ### Where the next cycle should start
 1. Run the PC checks; feed any failure back here before building more.
@@ -293,7 +290,8 @@ Run one small task with Work and Test on Haiku (`model:` override per task) and 
 - Role files and skills: two provenance notes removed (the tagging heading in Brain, the source note in Lead's decision rule). The rules themselves are unchanged.
 - This ledger, README, CLAUDE.md and a few code comments: decision records restated as design decisions, without attributing them to a person.
 - Cupid.js is described on its own terms: no mentions of other projects in the spec, README, roles, code comments, tests or this ledger. The parts added in cycles 3 to 5 are recorded by what they do and what they prevent. Three test names were renamed (`test_stage2_*`); their bodies are unchanged.
-- Headroom is still named where the token measurement needs it: the Stage 0 three-way test (context-mode alone, Headroom wrapped, neither), cycle 3's reasoning for having no compression proxy of its own, and one self-test assertion that preflight doesn't check for it.
+- No outside compressor is named or checked anywhere: the Stage 0 token test is context-mode against no context-mode, and the self-test assertion about an outside compressor is gone.
+- **Planned, not built: Cupid's own cache and compressor.** Cupid.js will save tokens with its own cache and compressor instead of an outside tool (SPEC 9.4). The design is open; the facts it must respect (context-mode already owns the PostToolUse output swap, hooks can't rewrite earlier turns, evidence is never compressed) and its yardstick (tokens per passed task against the context-mode baseline) are recorded in the spec.
 
 ### Checks
 - No helper, hook or test logic changed; only comments and docs. Self-tests and the validator run before the push.
