@@ -24,7 +24,7 @@ Beside it, four more principles every design change is held to:
 
 **The name:** "js" means "just", short and fast, not JavaScript. "ficent" is any word ending in -ficent, not only efficient.
 
-A Claude Code plugin with four roles, two abilities and five modes. The user talks to one Lead, a Brain plans with them, a Work role builds production-grade code, and a Test role proves or rejects it. "Verified" means the code is right, not that the records agree with each other.
+A Claude Code plugin with four roles, two abilities and six modes. The user talks to one Lead, a Brain plans with them, a Work role builds production-grade code, and a Test role proves or rejects it. "Verified" means the code is right, not that the records agree with each other.
 
 ---
 
@@ -193,6 +193,22 @@ A skill is adapted to Cupid, not the other way around, through an **adapter laye
 
 ---
 
+### 4.6 /js:doctor: health and settings
+One place to see whether Cupid.js can run here and to set it up for the user. Every part is a `cupid state` subcommand, so doctor adds no hook and no helper. Nothing changes without the user's word; doctor shows the exact command first.
+
+**Settings, per project with global defaults:** `.cupid/settings.json` in the project overrides the global `settings.json` in Cupid's home, which overrides the shipped defaults. `cupid state settings` shows the merged view and where each value came from.
+
+The sections, in order:
+0. **Health check:** Python version, git, Git Bash on Windows, whether the hooks have fired since install (each hook leaves a timestamp in the home folder), the home folder and whether it's writable, Codanna and context-mode on PATH, and whether this folder is trusted. Each line is OK, missing or broken, with one fix.
+1. **Model picker:** `model:effort` per role (Brain, Work, Test, digger), or `auto`. Auto is a fixed table Cupid.js ships, not a model's judgment: Brain opus:high, Work sonnet:medium, Test sonnet:medium, digger haiku:low, with the task tiers of 9.1 still applying. Lead is the main session, so its model is whatever the user picks with `/model`. Lead reads `cupid state models` before it starts a subagent and passes that model (choosing a model per subagent call was confirmed on a real install). Effort is a verified agent-file field but can't be passed when a subagent is started (inference), so a chosen effort is stored and shown as not applied until Claude Code allows it.
+2. **Installed skills:** one line each: name, what it's for (from its own description), which roles load it, and "changed since approved" or "gone" when its fingerprint from `cupid lock skill` no longer matches.
+3. **Recommended tools:** Codanna, context-mode, Ponytail, and any tool a skill's adapter declares with `requires:`. Each shows installed or missing and its version where the tool reports one; "outdated" is shown only when a version can be compared, otherwise "version not checked". Installing one shows the exact command and runs it only with `--approved "<the user's words>"`, one item at a time.
+4. **Auto-Adapt:** learns how this user and project like things done, so Cupid.js grows with them. It is not self-improvement of Cupid.js (that is the private build's job). Off by default. When on, Lead may record a preference with `cupid state adapt add`, which writes one line with its source and date to one plain file (global, or the project's with `--project`); each new preference is announced to the user once; doctor lists them and any can be deleted. The helper refuses a preference that names a protection (a check, verdict, lock, skip, the touch list, approvals, an invariant), so a preference can shape how Lead talks and Brain plans but never loosens a rule. **When Lead offers it, by a fixed rule the helper applies at `cupid state end`:** after the 3rd finished run, then at most once every 10 finished runs, never twice within 12 hours (the helper can't see session ids, so 12 hours stands in for a session), and never again after two declines.
+5. **Trusted folders:** Cupid.js starts runs only inside folders the user approved. `cupid state init` in an untrusted folder stops with the exact command, and Lead asks the user once. Doctor lists, adds (`--approved`) and removes them; removing a folder never deletes its `.cupid/` data. This is separate from Claude Code's own folder trust.
+6. **Default home and default workspace:** the home holds global settings, preferences, logs, skills and caches (`~/.claude/plugins/data/js/` unless moved; moving it copies the contents and leaves the old copy in place). The workspace is where Lead starts a new project when the user doesn't name a folder.
+
+**Recap:** ending a run writes `recap.md` from the run's files, in Cupid.js's voice ("We built X. Test caught 1 failing try on T1 and Work fixed it. The run verdict says verified, and it's merged."). It is shown once: `cupid state next` puts an unseen recap first, and `cupid state recap --seen` marks it read. Claude Code has an idle notification (`idle_prompt`, about 60 seconds after Claude stops) but a Notification hook's text is discarded (only a terminal bell or desktop notification gets through), and it would be a sixth hook. So the recap appears at the user's next message, not on its own after a few idle minutes.
+
 ## 5. Handoffs
 
 | From → to | File | Must contain | Gate |
@@ -283,7 +299,7 @@ Rules that exist only as prose get skipped, so the hard rules are hooks or scrip
 
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed on a real install. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
 
-Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. next, worktree, merge, rebase, skip, skills, finalize, lessons), with `cupid lock skill` for /js:install, `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice.
+Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. next, worktree, merge, rebase, skip, skills, finalize, lessons, and for /js:doctor: doctor, settings, models, trust, adapt, recap), with `cupid lock skill` for /js:install, `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice.
 
 **No gate depends on a hook:** "verified" and the merge are decided by the helper (`cupid verdict check`, `cupid state merge`), which reads the files on disk. The hooks block mistakes early and count tokens; if a hook doesn't fire, nothing false becomes verified, it's just caught later.
 
@@ -490,6 +506,7 @@ Numbered so the code and the ledger can point to them.
 | 5 | /js:evo (private build) | A failed run produces a proposal with evidence; nothing changes until GO |
 | 6 | Planned: read cache (9.5) | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
 | 7 | Planned: per-receiver compressor (9.5), opt-in | Lead's suggestion fires once, from the recorded token counts, at thresholds tuned on a real install; Same failing output compressed for Work, Test and Lead keeps every must-keep line; a model pick that invents or drops a must-keep line is thrown away; the full output reopens by path; it never turns on by itself; tokens per passed task beat the Stage 0 baseline without lowering the pass rate |
+| 8 | /js:doctor (4.6) | Health lines match the machine; models, trust, Auto-Adapt and home settings round-trip per project over global; init refuses an untrusted folder; a guarded preference is refused; the offer fires on the 3rd run and not again inside 10; an unseen recap comes first in `cupid state next` |
 
 **Stage 0 results so far:** checks 1 (command names), 2 (nested subagents), 4 (`agent_id` on subagent calls only), 5 (model per subagent call) and 9 (`claude plugin validate`) passed. `autoCompactWindow` works as a session setting (250K tested); the agent-file field isn't confirmed. The local-model comparison is blocked. Codanna (7) and later checks haven't run.
 

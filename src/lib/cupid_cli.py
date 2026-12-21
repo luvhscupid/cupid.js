@@ -75,11 +75,22 @@ def project_root(start: Path | None = None) -> Path:
     return Path(top).resolve() if top else here
 
 
-def data_dir() -> Path:
+def base_data_dir() -> Path:
+    """Where Cupid's global settings.json lives: the plugin's data folder (or CUPID_DATA_DIR)."""
     for var in ("CUPID_DATA_DIR", "CLAUDE_PLUGIN_DATA"):
         if os.environ.get(var):
             return Path(os.environ[var]).expanduser().resolve()
     return (Path.home() / ".claude" / "plugins" / "data" / "js").resolve()
+
+
+def data_dir() -> Path:
+    """Cupid's home: the data folder, unless the user moved it with /js:doctor (a `home` key in settings.json)."""
+    base = base_data_dir()
+    try:
+        moved = json.loads((base / "settings.json").read_text(encoding="utf-8")).get("home")
+    except (OSError, ValueError, AttributeError):
+        moved = None
+    return Path(moved).expanduser().resolve() if moved else base
 
 
 def cupid_dir(root: Path) -> Path:
@@ -288,6 +299,11 @@ def _verdict_label(task: str) -> str:
 def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     """The one next step and the paths it needs, derived from the files on disk.
     Pointers only, never file contents. The files decide; this is a reading of them, never a gate."""
+    import cupid_doctor
+    seen = cupid_doctor.unseen_recap(root)
+    if seen and (not rd or rd.name != seen):
+        return (f"first show the user the recap of run {seen} (runs/{seen}/recap.md) in a few lines, then run: "
+                "cupid state recap --seen", [f"runs/{seen}/recap.md"])
     if not rd:
         return "none: no active run. Start one with /js:think or /js:exec", []
     meta = run_meta(rd)
@@ -596,9 +612,15 @@ def is_ancestor(a: str, b: str, cwd: Path) -> bool:
 # ---------------------------------------------------------------- cupid state
 
 
+DOCTOR_SUBS = ("doctor", "settings", "models", "trust", "adapt", "recap")
+
+
 def cmd_state(a) -> int:
     root = project_root()
     sub = a.sub or "show"
+    if sub in DOCTOR_SUBS:  # /js:doctor (spec 4.6): settings and health, with or without a run
+        import cupid_doctor
+        return cupid_doctor.cmd(root, a)
     if sub == "paths":
         out({"project": str(root), "cupid": str(cupid_dir(root)), "data": str(data_dir())})
         return 0
@@ -642,6 +664,12 @@ def cmd_state(a) -> int:
         write_json(state_file(root), {"active": None, "last": meta["id"]})
         if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
             write_lessons(root, rd)
+        import cupid_doctor
+        recap = cupid_doctor.write_recap(root, rd, meta)
+        offer = cupid_doctor.offer_check(root, meta.get("mode") == "exec" and a.status in ("passed", "failed"))
+        render_state_md(root)
+        out({"ended": meta["id"], "status": a.status, "recap": str(recap), "offer_auto_adapt": offer})
+        return 0
     elif sub == "lessons":
         out(write_lessons(root, rd))
         return 0
@@ -664,6 +692,10 @@ def cmd_state(a) -> int:
 
 
 def state_init(root: Path, a) -> int:
+    import cupid_doctor
+    if not cupid_doctor.is_trusted(root):
+        die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. Ask the user once; on their "
+            f'yes: cupid state trust add "{root}" --approved "<their words>"', 3)
     cd = ensure_cupid_dir(root)
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
@@ -692,6 +724,8 @@ def state_init(root: Path, a) -> int:
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief"}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
+    if cupid_doctor.unseen_recap(root):  # the user has moved on to a new run: an old recap would only be noise
+        cupid_doctor.recap(root, seen=True)
     render_state_md(root)
     print(rd)
     return 0
@@ -1948,6 +1982,19 @@ HOOKS = {
 }
 
 
+def note_hook_seen(name: str) -> None:
+    """For /js:doctor's health check: when each hook last ran. Written at most once a minute per hook."""
+    try:
+        p = data_dir() / "hooks-seen.json"
+        seen = read_json(p, {}) or {}
+        last = seen.get(name, "")
+        if not last or time.time() - _dt.datetime.fromisoformat(last.replace("Z", "+00:00")).timestamp() > 60:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            update_json(p, lambda d: d.__setitem__(name, now()))
+    except (OSError, ValueError, LockTimeout):
+        pass  # a health note must never break a hook
+
+
 def cmd_hook(a) -> int:
     try:
         event = json.loads(sys.stdin.read() or "{}")
@@ -1956,6 +2003,7 @@ def cmd_hook(a) -> int:
     if os.environ.get("CUPID_NESTED"):
         return 0  # a session Cupid itself started (tiny jobs, checks): its guardrails belong to the outer run
     root = project_root(Path(event["cwd"]) if event.get("cwd") else None)
+    note_hook_seen(a.name)
     fn = HOOKS.get(a.name)
     code = fn(event, root) if fn else 0
     # evo:begin (private build only; tools/release.py cuts this block)
@@ -1978,7 +2026,8 @@ def main(argv=None) -> int:
 
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
-                                              "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read"])
+                                              "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
+                                              "doctor", "settings", "models", "trust", "adapt", "recap"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -1990,6 +2039,10 @@ def main(argv=None) -> int:
     s.add_argument("--reindexed")
     s.add_argument("--skip", action="store_true")
     s.add_argument("--root")
+    s.add_argument("--approved")
+    s.add_argument("--project", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--seen", action="store_true")
     s.set_defaults(fn=cmd_state)
 
     lk = sp.add_parser("lock", help="freeze the spec or lock the acceptance checks")

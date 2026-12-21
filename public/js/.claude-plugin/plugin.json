@@ -1,8 +1,8 @@
 {
   "name": "js",
   "displayName": "Cupid.js",
-  "version": "0.2.1",
-  "description": "Cupid.js (\"js\" means just): one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence. Modes: /js:think, /js:exec, /js:read, /js:install.",
+  "version": "0.3.0",
+  "description": "Cupid.js (\"js\" means just): one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence. Modes: /js:think, /js:exec, /js:read, /js:install, /js:doctor.",
   "author": {
     "name": "luvhscupid"
   },
