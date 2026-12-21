@@ -49,6 +49,11 @@ def frontmatter(p: Path) -> dict:
     return out
 
 
+def fill_brief(rd, words="make add() return the sum"):
+    (rd / "brief.md").write_text(f"# Brief\n\n## Your words (verbatim)\n{words}\n\n## Why\nnot given\n\n"
+                                 "## Limits\nnot given\n")
+
+
 class Project:
     """A throwaway git project plus a throwaway Cupid data folder."""
 
@@ -396,6 +401,8 @@ class NextAndHandoffTests(unittest.TestCase):
     def test_next_step_follows_the_files_through_a_whole_run(self):
         self.assertIn("no active run", self.nxt())
         self.p.cupid("state", "init", "x", "--mode", "think")
+        self.assertIn("fill runs/001-x/brief.md first", self.nxt())
+        fill_brief(self.p.run)
         self.assertIn("keep thinking", self.nxt())
         self.p.cupid("state", "end", "--status", "saved")
         rd, wt = self.p.exec_run(fix=False)
@@ -880,7 +887,7 @@ class HookTests(unittest.TestCase):
     def test_test_brain_never_edit_code(self):
         self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "src" / "add.py", "test")).returncode, 2)
         self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "verdict" / "T1-1.json", "test")).returncode, 0)
-        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "think.md", "brain")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "notes.md", "brain")).returncode, 0)
         self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "accept" / "x.py", "brain")).returncode, 2)
         self.assertEqual(self.p.hook("role-scope", self.ev(self.p.root / "src" / "a.py", "general-purpose")).returncode, 0)
 
@@ -1189,6 +1196,94 @@ class CacheTests(unittest.TestCase):
         got = cupid_cli.transcript_usage(str(tr))
         self.assertEqual(got["context"], 1110)
         self.assertEqual(got["total"], 2 * 1115)
+
+
+class LiveRunFixTests(unittest.TestCase):
+    """Fixes from the first live run: empty brief, reasoning requests, lost tokens, plugin detection, trust in -p."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def spawn(self, kind, agent_id=None):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+              "tool_input": {"subagent_type": kind, "prompt": "go", "description": "x"}}
+        if agent_id:
+            ev["agent_id"] = agent_id
+        return self.p.hook("main-edit", ev)
+
+    def test_brain_is_never_started_on_an_empty_brief(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        r = self.spawn("js:brain")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("brief.md", r.stderr)
+        self.assertEqual(self.spawn("js:digger").returncode, 0)  # only Brain plans from the brief
+        (self.p.run / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\nfix add\n\n## Why\n\n## Limits\n")
+        r = self.spawn("js:brain")
+        self.assertEqual(r.returncode, 2)  # half a brief is still a blank page for Brain
+        self.assertIn("Why, Limits", r.stderr)
+        fill_brief(self.p.run)
+        self.assertEqual(self.spawn("js:brain").returncode, 0)
+        self.assertEqual(self.p.hook("main-edit", {"hook_event_name": "PreToolUse", "tool_name": "Task",
+                                                   "tool_input": {"subagent_type": "brain"}}).returncode, 0)
+
+    def test_old_spawn_name_and_empty_run_are_covered(self):
+        self.assertEqual(self.spawn("js:brain").returncode, 0)  # no run: nothing to protect
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        self.assertEqual(self.p.hook("main-edit", {"hook_event_name": "PreToolUse", "tool_name": "Task",
+                                                   "tool_input": {"subagent_type": "js:brain"}}).returncode, 2)
+
+    def test_lead_tokens_are_recorded_at_each_subagent_stop(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        tr = self.p.tmp / "lead.jsonl"
+        tr.write_text(json.dumps({"message": {"id": "m1", "usage": {"input_tokens": 7, "output_tokens": 3}}}))
+        ev = {"hook_event_name": "SubagentStop", "agent_id": "b1", "agent_type": "js:brain", "session_id": "s9",
+              "transcript_path": str(tr)}
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)
+        tok = json.loads((self.p.run / "tokens.json").read_text())
+        self.assertEqual(tok["lead:s9"]["total"], 10)  # SessionEnd can be cancelled; this one survives
+
+    def test_context_mode_installed_as_a_plugin_counts(self):
+        cfg = self.p.tmp / "claude-config"
+        (cfg / "plugins").mkdir(parents=True)
+        self.p.env["CLAUDE_CONFIG_DIR"] = str(cfg)
+        self.p.env["PATH"] = os.pathsep.join(d for d in self.p.env["PATH"].split(os.pathsep)
+                                             if not (Path(d) / "context-mode").exists())
+        def row():
+            d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+            return next(r for r in d["health"] if r["name"] == "context-mode")
+        self.assertEqual(row()["status"], "missing")
+        (cfg / "plugins" / "installed_plugins.json").write_text(json.dumps(
+            {"version": 2, "plugins": {"context-mode@context-mode": [{"scope": "user", "installPath": "/x/cm",
+                                                                      "version": "2.2.21"}]}}))
+        self.assertEqual(row()["status"], "ok")
+        self.assertIn("plugin", row()["detail"])
+
+    def test_untrusted_folder_names_the_command_a_person_can_run(self):
+        other = self.p.tmp / "other"
+        other.mkdir()
+        self.p.git("init", "-q", cwd=other)
+        self.p.env.pop("CLAUDE_PROJECT_DIR")
+        r = self.p.cupid("state", "init", "y", "--mode", "exec", cwd=other)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("claude -p", r.stderr)
+        self.assertIn(f'{(SRC / "bin" / "cupid").resolve().as_posix()}" state trust add "', r.stderr)
+
+    def test_no_role_is_asked_for_its_reasoning(self):
+        pat = re.compile(r"\b(show|log|write|quote|record|hand over|paste|explain)\b[^.\n]{0,30}\b(your|its|the model's)"
+                         r"\s+(thinking|reasoning|thoughts|chain of thought|thought process)", re.I)
+        files = [f for f in list((SRC / "agents").glob("*.md")) + list((SRC / "skills").glob("*/SKILL.md"))
+                 if "evo" not in f.parts]
+        hits = [f"{f.name}: {m.group(0)}" for f in files for m in pat.finditer(f.read_text())]
+        self.assertEqual(hits, [])
+        self.assertFalse([f.name for f in files if "think.md" in f.read_text()])
+
+    def test_doctor_is_cheap(self):
+        text = (SRC / "skills" / "doctor" / "SKILL.md").read_text()
+        self.assertEqual(frontmatter(SRC / "skills" / "doctor" / "SKILL.md").get("model"), "haiku")
+        self.assertNotIn("js:lead", text)
 
 
 class DoctorTests(unittest.TestCase):
