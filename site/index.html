@@ -215,9 +215,9 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 .cine.rolling .vig{opacity:1}
 .cine.flash .vig{background:radial-gradient(ellipse at center,transparent 30%,rgba(21,17,21,.62));opacity:1;transition:opacity .15s}
 .cine.rolling #map .node:not(.on):not(.from){opacity:.5}
-#cap{position:absolute;left:50%;bottom:calc(7% + 10px);translate:-50% 0;z-index:3;width:max-content;max-width:min(92%,560px);background:rgba(21,17,21,.84);color:#fff;border-radius:12px;padding:8px 14px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:baseline;opacity:0;transition:opacity .3s;pointer-events:none}
-#cap.show{opacity:1}
-#cap.now{transition:none}
+#cap{position:relative;z-index:3;background:#151115;color:#fff;padding:10px 18px;min-height:66px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:center;pointer-events:none}
+#cap .n:empty{display:none}
+#cap:not(.show) .t{color:#b5abb0}
 #cap .n{font-family:var(--mono);font-size:13px;color:#ff8da3;white-space:nowrap}
 #cap.anim{animation:capIn .5s var(--ease)}
 @keyframes capIn{from{opacity:0;transform:translateY(10px)}}
@@ -227,7 +227,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 #stamp.end{background:rgba(255,255,255,.92);color:#151115;animation:stampOk 2.4s var(--ease) forwards}
 @keyframes stampBad{0%{opacity:0;transform:scale(1.7) rotate(-9deg)}14%{opacity:1;transform:scale(1) rotate(-4deg)}22%{transform:rotate(-4deg) translateX(-7px)}30%{transform:rotate(-4deg) translateX(7px)}38%{transform:rotate(-4deg) translateX(0)}82%{opacity:1;transform:rotate(-4deg)}100%{opacity:0;transform:rotate(-4deg) scale(.94)}}
 @keyframes stampOk{0%{opacity:0;transform:scale(.55) rotate(5deg)}18%{opacity:1;transform:scale(1.1) rotate(3deg)}28%{transform:scale(1) rotate(3deg)}82%{opacity:1}100%{opacity:0;transform:scale(1.03) rotate(3deg)}}
-@media(max-width:600px){#cap{font-size:15px;padding:7px 12px}}
+@media(max-width:600px){#cap{font-size:15px;padding:8px 14px;min-height:62px}}
 
 /* love layer */
 .stage{position:relative;overflow:hidden;isolation:isolate}
@@ -277,8 +277,8 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <div>
       <h2>Watch one run</h2>
       <p class="lede">Only Lead talks to you. Hover or tap any box to see what it does and who it talks to.</p>
-      <div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="cap" aria-live="polite"><span class="n"></span><span class="t"></span></div><div id="stamp" aria-hidden="true"></div></div>
-      <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you, acting on your behalf. Supervises every role, holds why the run started, and answers for every mistake the team makes.</span></div>
+      <div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div><div id="stamp" aria-hidden="true"></div></div>
+      <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you. Holds why the run started, follows the helper's next step, never edits code during a run, and never says done without a valid verdict.</span></div>
     </div>
     <aside class="side glass dark" aria-label="Run controls">
       <h3>One run, step by step</h3>
@@ -379,9 +379,9 @@ const N={
   ficent:{t:'ficent',s:'efficiency',d:'An ability, not a role: files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
 };
 const LAY={
-  wide:{W:880,H:470,B:96,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
+  wide:{W:880,H:470,B:14,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
     p:{you:[440,40],lead:[440,158],dig:[130,158],ficent:[750,158],brain:[150,318],work:[440,318],test:[730,318]}},
-  tall:{W:400,H:500,B:84,sz:{you:[140,54],lead:[124,62],dig:[112,52],ficent:[112,52],brain:[168,62],work:[168,62],test:[176,62]},
+  tall:{W:400,H:500,B:10,sz:{you:[140,54],lead:[124,62],dig:[112,52],ficent:[112,52],brain:[168,62],work:[168,62],test:[176,62]},
     p:{you:[200,36],lead:[200,140],dig:[66,140],ficent:[334,140],brain:[104,290],work:[296,290],test:[200,436]},nosub:['dig','ficent']}
 };
 const E=[['you','lead','route'],['lead','brain','route'],['lead','work','route'],['lead','test','route'],['test','brain','verify'],['test','work','verify'],['lead','dig','ability'],['lead','ficent','ability']];
@@ -402,7 +402,7 @@ const playB=document.getElementById('play'),RM=matchMedia('(prefers-reduced-moti
 const k=(a,b)=>[a,b].sort().join('-');
 let lay='wide',cur=-1,playing=false,sel=null,hov=null,timer=0,raf=0,seen=true;
 const cine=document.getElementById('cine'),cap=document.getElementById('cap'),stamp=document.getElementById('stamp');
-let cam={x:0,y:0,w:880,h:566},camRaf=0,camOn=false,lead=0,stT=0,endT=0,flT=0;
+let cam={x:0,y:0,w:880,h:484},camRaf=0,camOn=false,lead=0,stT=0,endT=0,flT=0;
 const NS='http://www.w3.org/2000/svg',HP='M12 21s-7.4-4.5-9.4-9.1C1.1 8.3 3.3 4.6 7 4.6c2 0 3.5 1 5 2.9 1.5-1.9 3-2.9 5-2.9 3.7 0 5.9 3.7 4.4 7.3C19.4 16.5 12 21 12 21z';
 
 function clip(a,b,s,g){const dx=b[0]-a[0],dy=b[1]-a[1];const t=Math.min(dx?(s[0]/2+g)/Math.abs(dx):1e9,dy?(s[1]/2+g)/Math.abs(dy):1e9);return[a[0]+dx*t,a[1]+dy*t]}
@@ -486,7 +486,7 @@ function shot(a,b){
   const sx=Math.abs(A[0]-B[0])+(L.sz[a][0]+L.sz[b][0])/2+70,sy=Math.abs(A[1]-B[1])+(L.sz[a][1]+L.sz[b][1])/2+(curve?170:90);
   const TH=L.H+L.B,z=Math.max(1,Math.min(lay=='wide'?1.6:1.3,L.W/sx,TH/(sy+L.B))),w=L.W/z,h=TH/z;
   const cx=(A[0]+B[0])/2,cy=(A[1]+B[1])/2+(curve?45:0);
-  return{x:clamp(cx-w/2,0,L.W-w),y:clamp(cy-h*.42,0,TH-h),w,h};
+  return{x:clamp(cx-w/2,0,L.W-w),y:clamp(cy-h/2,0,TH-h),w,h};
 }
 function camTo(t,dur){
   cancelAnimationFrame(camRaf);
@@ -533,7 +533,7 @@ function resetAll(){
   cur=-1;sel=null;hov=null;paint();hl();showTip('lead');
   svg.querySelectorAll('.pulse,.shake').forEach(n=>n.classList.remove('pulse','shake'));
   camOn=false;cam=full();setVB(cam);
-  cap.classList.add('now');cap.classList.remove('show','anim');cap.getBoundingClientRect();cap.classList.remove('now');
+  cap.classList.remove('show','anim');cap.querySelector('.n').textContent='';cap.querySelector('.t').textContent='Press Play, or pick a step.';
   stamp.className='';stamp.style.opacity='';cine.classList.remove('flash');
   const pk=svg.querySelector('#pk');if(pk)pk.style.opacity=0;
 }
