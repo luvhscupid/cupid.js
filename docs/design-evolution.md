@@ -319,3 +319,8 @@ Recorded as SPEC 9.5, design only, so it can be read before anything is built.
 - **Settled the same day:** Q6, only output Cupid.js produces itself (no sixth hook, no clash with context-mode); Q7, one `cache/` folder per run with an `index.json`, so no role browses unrelated files; Q8, full outputs kept for the whole run.
 - **Nudge made adaptive:** instead of a fixed hour, Lead suggests compression once when the run's token burn in the first 30 minutes or its share of the context window passes a threshold, read mechanically from the recorded token counts. Thresholds are tuned on a real install (stage 7). Still opt-in, still once.
 - **Loosenings:** none. The design adds checks; a compressed view never counts as proof.
+
+### Principles and naming (same day)
+- Four principles added beside the weak-model rule: cheap to run, easy to set up, flexible, survives long sessions.
+- Naming made explicit: "js" means "just" (short and fast, not JavaScript); "ficent" is any word ending in -ficent, not only efficient.
+- Tension flagged, not redesigned: Lead defaults to Opus and Work's 300K compaction needs a large-window model (cost); Codanna and context-mode are both required at preflight, and Windows hooks need Git Bash (setup); a fresh Test per verdict re-reads context each time (cost, kept on purpose for independent judging). Each is a candidate for the cheapest-tier test on a real install.

@@ -267,7 +267,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 <header class="band top">
   <div class="wrap">
     <h1>Cupid.js</h1>
-    <p><b>A Claude Code plugin built so cheap models do the work properly.</b> You talk to one gateway, and behind it the plan gets made, built and proven with evidence. Every step is spelled out and checked by a helper, so Haiku or a local model can fill any role. "js" means just, not JavaScript.</p>
+    <p><b>A Claude Code plugin built so cheap models do the work properly.</b> You talk to one gateway, and behind it the plan gets made, built and proven with evidence. Every step is spelled out and checked by a helper, so Haiku or a local model can fill any role. "js" means just: short and fast, not JavaScript.</p>
   </div>
 </header>
 
@@ -376,7 +376,7 @@ const N={
   work:{t:'Work',s:'builds',d:'One session for the whole run, building in its own git worktree, one commit per try. Asks no questions, never grades itself, and returns a facts report the helper checks against git.'},
   test:{t:'Test',s:'verifies',d:'Checks Brain\'s spec and locks the checks, proven red-first, before Work starts. Then judges the evidence the helper recorded for Work\'s exact commit. A fail goes back to Work; a pass goes to Lead.'},
   dig:{t:'dig',s:'Haiku swarm',d:'An ability, not a role: Haiku diggers read narrow slices in parallel. Every finding needs file:line and a quote, and the helper confirms it before it counts.'},
-  ficent:{t:'ficent',s:'efficiency',d:'An ability, not a role: files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
+  ficent:{t:'ficent',s:'any -ficent',d:'An ability, not a role, named for any word ending in -ficent (efficient, sufficient, proficient): files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
 };
 const LAY={
   wide:{W:880,H:470,B:14,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
@@ -579,7 +579,7 @@ const R=[
   ['test','Test','Proves or rejects, with evidence.',['Checks Brain\'s spec, then locks the checks, proven red-first, before Work starts.','Judges only the evidence the helper recorded for Work\'s exact commit.','Every claim cites file:line in the judged code.','Fail: back to Work. Pass: to Lead. Only a run verdict on the final tree can merge.']]
 ];
 document.getElementById('rolegrid').innerHTML=R.map(([c,t,l,m])=>`<details class="role glass tilt ${c}"><summary><div class="row"><h3>${t}</h3><span class="dot"></span></div><p>${l}</p><span class="more">Details <i></i></span></summary><ul>${m.map(x=>`<li>${x}</li>`).join('')}</ul></details>`).join('');
-document.getElementById('abil').innerHTML=[['dig','Haiku diggers read in parallel; every finding needs file:line and a quote, confirmed by the helper.'],['ficent','Files instead of context, capped reports, Cupid\'s own folders, trash instead of delete.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
+document.getElementById('abil').innerHTML=[['dig','Haiku diggers read in parallel; every finding needs file:line and a quote, confirmed by the helper.'],['ficent','Any -ficent: efficient, sufficient, proficient. Files instead of context, capped reports, Cupid\'s own folders, trash instead of delete.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
 
 /* modes */
 const M=[

@@ -14,9 +14,17 @@ Cupid.js exists to make cheap and weak models (Haiku, a local model) do the work
 - **Model choice (9.1) is a cost and quality knob, never a reason to relax structure.** Every role must still work, and fail safely, on the cheapest tier.
 - **A design change is judged by this rule first:** does it still work when the model filling the role is weak? Anything that loosens structure is flagged in design-evolution.md.
 
+Beside it, four more principles every design change is held to:
+- **Cheap to run:** tokens per passed task is the number that decides (9.2), and the cheapest tier that holds the structure is the default.
+- **Easy to set up:** few prerequisites, one install command, and a missing piece is named with its fix, never a silent failure.
+- **Flexible:** tools, models and skills plug in and swap out without changing the roles or the checks.
+- **Survives long sessions:** the files carry the run, not the context, so compaction, a restart or a lost subagent never loses work (4.2, 9.4).
+
 ## 0. What Cupid.js is
 
-A Claude Code plugin ("js" means "just") with four roles, two abilities and five modes. The user talks to one Lead, a Brain plans with them, a Work role builds production-grade code, and a Test role proves or rejects it. "Verified" means the code is right, not that the records agree with each other.
+**The name:** "js" means "just", short and fast, not JavaScript. "ficent" is any word ending in -ficent, not only efficient.
+
+A Claude Code plugin with four roles, two abilities and five modes. The user talks to one Lead, a Brain plans with them, a Work role builds production-grade code, and a Test role proves or rejects it. "Verified" means the code is right, not that the records agree with each other.
 
 ---
 
@@ -104,7 +112,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 - Output cap per digger (about 40 lines), so the swarm doesn't flood the root's context.
 
 ### ficent: efficiency and tidiness
-A checklist skill that every agent preloads (agent files can preload skills, verified) plus a cheap end-of-run script. A goal like "be tidy" can't be checked; a checklist can.
+The name is any word ending in -ficent: efficient, sufficient, proficient, magnificent. A checklist skill that every agent preloads (agent files can preload skills, verified) plus a cheap end-of-run script. A goal like "be tidy" can't be checked; a checklist can.
 - Folder rules from section 8. A hook blocks writes of logs or reports outside Cupid's folders.
 - Output budgets: reports stay short, raw logs are written to files and never pasted into Lead's context.
 - **Never delete, move to trash** with a one-line note why. Records are never deleted automatically.
