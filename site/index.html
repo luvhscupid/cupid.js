@@ -167,6 +167,7 @@ a.tag.ok:hover{background:rgba(159,227,180,.14)}
 /* tree */
 .treebox{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
 @media(max-width:760px){.treebox{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){.tree{font-size:14px;padding:10px}.tree button{padding:0 8px}}
 .tree{background:var(--soft);border-radius:20px;padding:14px;font-family:var(--mono);font-size:16px;overflow-x:auto}
 .tree button{display:flex;gap:8px;align-items:center;width:100%;min-height:40px;background:none;border:0;border-radius:10px;padding:0 12px;text-align:left;white-space:pre;transition:background .2s}
 .tree button:hover{background:var(--line)}
@@ -388,6 +389,8 @@ const LAY={
     p:{you:[200,36],lead:[200,140],dig:[66,140],ficent:[334,140],brain:[104,290],work:[296,290],test:[200,436]},nosub:['dig','ficent']}
 };
 const E=[['you','lead','route'],['lead','brain','route'],['lead','work','route'],['lead','test','route'],['test','brain','verify'],['test','work','verify'],['brain','dig','ability'],['work','ficent','ability']];
+/* ficent hangs off Test in the wide map (a straight line) and off Work in the tall one */
+const edges=()=>E.map(([a,b,c])=>lay=='wide'&&a=='work'&&b=='ficent'?['test',b,c]:[a,b,c]);
 const S=[
   ['you','lead','You type /js:exec and your ask. Only Lead hears you.'],
   ['lead','brain','Brain writes the spec, the tasks and the touch list, and you approve it.'],
@@ -413,7 +416,7 @@ function draw(){
   const w=film.parentElement.clientWidth;lay=w<620?'tall':'wide';svg.dataset.l=lay;
   const L=LAY[lay];cine.dataset.l=lay;film.dataset.l=lay;
   let h='';
-  for(const [a,b,c] of E){
+  for(const [a,b,c] of edges()){
     const A=L.p[a],B=L.p[b];let d,lx,ly;
     if(lay=='wide'&&a=='test'&&b=='brain'){
       const s=[A[0],A[1]+L.sz.test[1]/2+6],e=[B[0],B[1]+L.sz.brain[1]/2+6];
@@ -455,7 +458,7 @@ function hl(quiet){
   svg.querySelectorAll('.hi').forEach(x=>x.classList.remove('hi'));
   if(id){
     svg.querySelector('#n-'+id).classList.add('hi');
-    for(const [a,b] of E)if(a==id||b==id){svg.querySelector('#e-'+k(a,b)).classList.add('hi');svg.querySelector('#n-'+(a==id?b:a)).classList.add('hi')}
+    for(const [a,b] of edges())if(a==id||b==id){svg.querySelector('#e-'+k(a,b)).classList.add('hi');svg.querySelector('#n-'+(a==id?b:a)).classList.add('hi')}
     showTip(id);
   }else if(!quiet&&cur>=0)showTip(S[cur][1]);
 }
@@ -627,7 +630,7 @@ const T=[
 ];
 const X=[
   ['.cupid/','In each project you use it on, gitignored. Holds Lead\'s state, every run (brief, think log, spec, locked checks, verdicts, summary) and /js:read reports.'],
-  ['~/.claude/plugins/data/js-cupid/','Cupid\'s own data folder (the plugin name plus the marketplace name), kept across updates: settings, installed skills with their adapters, logs and trash. /js:doctor can move it.']
+  ['plugins/data/js-cupid/','Cupid\'s own data folder, ~/.claude/plugins/data/js-cupid/ (the plugin name plus the marketplace name), kept across updates: settings, installed skills with their adapters, logs and trash. /js:doctor can move it.']
 ];
 const tree=document.getElementById('tree'),note=document.getElementById('note');
 tree.innerHTML=T.map((r,i)=>`<button type="button" aria-pressed="${i==0}" data-i="${i}"><span class="br">${r[0]}</span>${r[1]}</button>`).join('')+'<p class="sub">Outside the repo</p>'+X.map((r,i)=>`<button type="button" aria-pressed="false" data-x="${i}"><span class="br">  ·  </span>${r[0]}</button>`).join('');
