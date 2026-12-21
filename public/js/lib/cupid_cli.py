@@ -2160,17 +2160,17 @@ def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> t
             added_code += int(parts[0])
     code = [f for f in files if is_code_file(f)]
     suite = has_test_suite(wt, since) if since else None
-    if suite and code and added_code:  # pure deletions and moves add no lines: they need no new test
-        tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
-                 TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")]
-        if not tests:
-            problems.append(f"{task} changed code ({', '.join(code[:3])}) but added no test: the project has tests "
-                            f"({suite}), so add or update a test function for the behaviour you changed (docs, "
-                            "config and pure deletions need none)")
-        else:
-            tp, tf = red_first_work_tests(rd, wt, since, tests)
-            problems += tp
-            flags += tf
+    tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
+             TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")] \
+        if since and code and added_code else []
+    if suite and code and added_code and not tests:  # pure deletions and moves add no lines: they need no new test
+        problems.append(f"{task} changed code ({', '.join(code[:3])}) but added no test: the project has tests "
+                        f"({suite}), so add or update a test function for the behaviour you changed (docs, "
+                        "config and pure deletions need none)")
+    elif tests:  # Work's tests are run red-first whenever it wrote some, also in a project that had none before
+        tp, tf = red_first_work_tests(rd, wt, since, tests)
+        problems += tp
+        flags += tf
     declared = declared_deps(rd)
     if declared:  # with deps.txt empty, any manifest change already fails above
         extra = undeclared_deps(wt, since, files, declared)
@@ -2842,13 +2842,34 @@ def cmd_tidy(a) -> int:
     leftovers, removed = [], []
     runs = cd / "runs"
     active = (read_json(state_file(root), {}) or {}).get("active")
+    wt_notes = {}
+    if a.apply:
+        _git(["worktree", "prune"], cwd=root, check=False)  # forget worktrees whose folder is already gone
+    known = {str(Path(ln[9:]).resolve()) for ln in _git(["worktree", "list", "--porcelain"], cwd=root,
+                                                         check=False).splitlines() if ln.startswith("worktree ")}
     for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
-        if rd.name != active and (rd / "wt").exists():
-            leftovers.append(str(rd / "wt"))
-            if a.apply:  # the branch keeps the commits; only a clean worktree is removed
-                r = subprocess.run(["git", "worktree", "remove", str(rd / "wt")], cwd=str(root), capture_output=True)
-                if r.returncode == 0:
-                    removed.append(str(rd / "wt"))
+        wt = rd / "wt"
+        if rd.name == active or not wt.exists():
+            continue
+        leftovers.append(str(wt))
+        if str(wt.resolve()) not in known:  # a folder git no longer tracks: nothing in it is a commit
+            wt_notes[str(wt)] = "git no longer knows this worktree; --apply moves the folder to the trash"
+            if a.apply:
+                moved_wt = data_dir() / "trash" / now().replace(":", "") / f"{rd.name}-wt"
+                moved_wt.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(wt), moved_wt)
+                removed.append(str(wt))
+            continue
+        if _git(["status", "--porcelain"], cwd=wt, check=False):
+            wt_notes[str(wt)] = "has uncommitted or untracked files, so it's kept; look inside, then remove it by hand"
+            continue
+        wt_notes[str(wt)] = "clean; --apply removes it (the run branch keeps the commits)"
+        if a.apply:
+            r = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=str(root), capture_output=True, text=True)
+            if r.returncode == 0:
+                removed.append(str(wt))
+            else:
+                wt_notes[str(wt)] = f"git refused to remove it: {r.stderr.strip()[:200]}"
     # Temp files a killed process left (write_text_atomic's `.<name>.<pid>.tmp`), older than an hour.
     temps = [p for base in (cd, data_dir()) if base.is_dir() for p in base.rglob(".*.tmp")
              if re.fullmatch(r"\..+\.\d+\.tmp", p.name) and time.time() - p.stat().st_mtime > 3600
@@ -2888,7 +2909,7 @@ def cmd_tidy(a) -> int:
     out({"strays": [str(s) for s in strays], "stale_temp_files": [str(p) for p in temps],
          "old_runs": [str(p) for p in old_runs], "duplicates": [[str(d), str(o)] for d, o in dupes],
          "empty_folders": [str(e) for e in empty], "moved_to_trash": moved,
-         "leftover_worktrees": leftovers, "removed_worktrees": removed})
+         "leftover_worktrees": leftovers, "worktree_notes": wt_notes, "removed_worktrees": removed})
     return 0
 
 

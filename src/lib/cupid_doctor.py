@@ -377,8 +377,13 @@ def is_windows() -> bool:
     return os.name == "nt" or sys.platform.startswith(("win", "cygwin", "msys"))
 
 
+def plugin_version() -> str:
+    p = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+    return str((C.read_json(p, {}) or {}).get("version", "unknown"))
+
+
 def health(root: Path) -> list[dict]:
-    rows = []
+    rows = [_line("cupid.js", "ok", f"version {plugin_version()} ({Path(__file__).resolve().parent.parent})", "")]
     v = sys.version_info
     rows.append(_line("python", "ok" if v >= (3, 9) else "broken", f"{v.major}.{v.minor}.{v.micro}",
                       "" if v >= (3, 9) else "install Python 3.9 or newer"))

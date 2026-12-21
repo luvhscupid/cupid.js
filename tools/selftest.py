@@ -2563,5 +2563,52 @@ class Round3Tests(unittest.TestCase):
         self.assertIn('"project"', r.stdout)
 
 
+class PcRun012Tests(unittest.TestCase):
+    """0.4.8: findings from the first real 0.4.7 run on Windows (run 012, all Haiku)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_works_new_tests_run_red_first_in_a_project_that_had_none(self):
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")  # the project has no tests at the start
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        (wt / "tests").mkdir()
+        (wt / "tests" / "test_add.py").write_text("def test_old_code_passes_too():\n    assert 1 + 1 == 2\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        self.p.work_report(rd, wt)
+        res = json.loads(self.p.cupid("verdict", "run", "T1").stdout)
+        if HAVE_PYTEST:
+            self.assertIn("also pass on the code before the change", " ".join(res["problems"]))
+        else:
+            self.assertIn("pytest isn't installed", " ".join(res.get("flags", [])))
+
+    def test_doctor_names_the_plugin_version(self):
+        d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+        row = next(r for r in d["health"] if r["name"] == "cupid.js")
+        version = json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())["version"]
+        self.assertIn(f"version {version}", row["detail"])
+
+    def test_tidy_says_why_a_worktree_stays_and_clears_one_git_forgot(self):
+        rd, wt = self.p.exec_run()
+        self.p.cupid("state", "end", "--status", "stopped")
+        (wt / "scratch.txt").write_text("left behind\n")
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertIn("uncommitted or untracked", r["worktree_notes"][str(wt)])
+        self.assertTrue(wt.exists())  # kept: someone's work may be in it
+        (wt / "scratch.txt").unlink()
+        self.p.git("worktree", "remove", "--force", str(wt))
+        shutil.copytree(SRC / "skills", wt)  # a folder git no longer knows about, as left on a Windows PC
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertIn("git no longer knows", r["worktree_notes"][str(wt)])
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertIn(str(wt), r["removed_worktrees"])
+        self.assertFalse(wt.exists())
+        self.assertEqual(json.loads(self.p.cupid("tidy").stdout)["leftover_worktrees"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
