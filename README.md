@@ -1,6 +1,6 @@
 # Cupid.js
 
-A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. "js" means just, not JavaScript.
+A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
 
 - **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.4)
 - **Design ledger:** [docs/design-evolution.md](docs/design-evolution.md): what each improvement cycle found, changed, tested and left open

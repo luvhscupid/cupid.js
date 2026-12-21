@@ -1,6 +1,6 @@
 ---
 name: ficent
-description: Cupid.js efficiency and tidiness checklist that every role follows. Files not context, short capped reports, read only what's needed, trash never delete, everything inside Cupid's folders.
+description: Cupid.js ficent checklist (any -ficent word: efficient, sufficient, proficient) that every role follows. Files not context, short capped reports, read only what's needed, trash never delete, everything inside Cupid's folders.
 user-invocable: false
 ---
 
