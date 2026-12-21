@@ -1,4 +1,6 @@
-# Keep LF everywhere: bin/cupid is a bash script and breaks with CRLF on Windows checkouts.
+# LF everywhere, Windows checkouts included: the public build is compared byte for byte with a fresh one,
+# and the helper hashes files it writes with LF.
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+*.ico binary

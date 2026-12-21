@@ -2115,7 +2115,8 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
     if subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=str(wt), capture_output=True).returncode != 0:
         return [], ["pytest isn't installed, so Work's tests weren't run on the old code"]
     timeout = float(load_checks(rd).get("timeout", 300))
-    env = {**os.environ, "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**check_env(), "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}  # the same allowlist as checks
+
     def pytest(cwd: Path) -> int | str:
         try:
             return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py], cwd=str(cwd),

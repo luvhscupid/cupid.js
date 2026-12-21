@@ -45,11 +45,11 @@ def build(out: Path) -> Path:
     cli = out / "lib" / "cupid_cli.py"
     text = cli.read_text(encoding="utf-8")
     start, end = text.index("    # evo:begin"), text.index("    # evo:end\n") + len("    # evo:end\n")
-    cli.write_text(text[:start] + text[end:], encoding="utf-8")
+    cli.write_text(text[:start] + text[end:], encoding="utf-8", newline="\n")
     plugin_file = out / ".claude-plugin" / "plugin.json"
     plugin = json.loads(plugin_file.read_text(encoding="utf-8"))
     plugin["description"] = plugin["description"].replace(", /js:evo", "")
-    plugin_file.write_text(json.dumps(plugin, indent=2) + "\n", encoding="utf-8")
+    plugin_file.write_text(json.dumps(plugin, indent=2) + "\n", encoding="utf-8", newline="\n")
     shutil.copyfile(ROOT / "LICENSE", out / "LICENSE")
     (out / "README.md").write_text(
         "# Cupid.js\n\nA Claude Code plugin (\"js\" means just) built so cheap models do the work properly. You talk "
@@ -69,7 +69,7 @@ def build(out: Path) -> Path:
         "diff budget per task size that's flagged to you.\n\n"
         "The local-model option is a stub for now: its jobs fall back to Haiku.\n\n"
         "Details: https://github.com/luvhscupid/cupid.js\n\nLicense: MIT (see LICENSE).\n",
-        encoding="utf-8")
+        encoding="utf-8", newline="\n")
     leftovers = [str(p) for p in out.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
                  and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
     if leftovers:

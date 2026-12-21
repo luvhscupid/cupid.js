@@ -37,6 +37,32 @@ def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(
 
 
 SPEC_OK = spec_text()
+def bare_path() -> str:
+    """A PATH with only what the helper itself needs, so Codanna and context-mode aren't found."""
+    if os.name != "nt":
+        return "/usr/bin:/bin"
+    dirs = {str(Path(sys.executable).parent)}
+    for tool in ("git", "bash"):
+        if shutil.which(tool):
+            dirs.add(str(Path(shutil.which(tool)).parent))
+    dirs.add(os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32"))
+    return os.pathsep.join(sorted(dirs))
+
+
+def fake_cli(path: Path, lines: list[str], out: str) -> Path:
+    """A stand-in for the claude CLI that reads stdin and prints `out`; a .cmd batch file on Windows, where the
+    helper starts claude.cmd the same way."""
+    if os.name == "nt":
+        path = path.with_suffix(".cmd")
+        body = ["@echo off", *lines, "more > nul", f"echo {out}"]
+        path.write_text("\r\n".join(body) + "\r\n")
+    else:
+        path.write_text("#!/bin/sh\n" + "\n".join([*lines, "cat >/dev/null", f"echo '{out}'"]) + "\n")
+        path.chmod(0o755)
+    return path
+
+
+HAVE_PYTEST = subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode == 0
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -67,7 +93,7 @@ class Project:
     """A throwaway git project plus a throwaway Cupid data folder."""
 
     def __init__(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-test-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-test-")).resolve()  # long names on Windows, not RUNNER~1
         self.root = self.tmp / "proj"
         self.data = self.tmp / "data"
         self.root.mkdir()
@@ -76,6 +102,7 @@ class Project:
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "t")  # the repo's own identity, so no test depends on a global git config
         self.git("config", "user.email", "t@t")
+        self.git("config", "core.autocrlf", "false")  # the same bytes on every OS, whatever the system config says
         (self.root / "src").mkdir()
         (self.root / "src" / "add.py").write_text("def add(a, b):\n    return a - b\n")
         (self.root / "README.md").write_text("demo\n")
@@ -396,7 +423,7 @@ class StateAndLockTests(unittest.TestCase):
         (rd / "skills.txt").write_text("frontend-design\n")
         self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
         env_path = self.p.env["PATH"]
-        self.p.env["PATH"] = "/usr/bin:/bin"
+        self.p.env["PATH"] = bare_path()
         r = self.p.cupid("state", "preflight")
         self.p.env["PATH"] = env_path
         res = {c["name"]: c for c in json.loads(r.stdout)["checks"]}
@@ -547,7 +574,7 @@ class Stage5Tests(unittest.TestCase):
         self.assertIn("never skippable", self.p.cupid("state", "skip", "accept.lock", "--reason", "x").stderr)
         r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed on this laptop")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.p.env["PATH"] = "/usr/bin:/bin"
+        self.p.env["PATH"] = bare_path()
         checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
         self.assertTrue(checks["codanna"]["ok"])
         self.assertIn("skipped by the user", checks["codanna"]["detail"])
@@ -1016,10 +1043,9 @@ class _Tiny(http.server.BaseHTTPRequestHandler):
 class LocalTests(unittest.TestCase):
     def setUp(self):
         self.p = Project()
-        self.fake = self.p.tmp / "fake-claude"
         self.calls = self.p.tmp / "calls"
-        self.fake.write_text(f"#!/bin/sh\necho call >> {self.calls}\ncat >/dev/null\necho haiku says hi\n")
-        self.fake.chmod(0o755)
+        log = f'echo call>> "{self.calls}"' if os.name == "nt" else f"echo call >> {self.calls}"
+        self.fake = fake_cli(self.p.tmp / "fake-claude", [log], "haiku says hi")
         self.p.env["CUPID_CLAUDE_BIN"] = str(self.fake)
         self.inp = self.p.tmp / "in.txt"
         self.inp.write_text("some long file\n")
@@ -1094,8 +1120,7 @@ class CacheTests(unittest.TestCase):
 
     def fake_claude(self, answer):
         fake = self.p.tmp / "fake-claude"
-        fake.write_text(f"#!/bin/sh\ncat >/dev/null\necho '{answer}'\n")
-        fake.chmod(0o755)
+        fake = fake_cli(fake, [], answer)
         self.p.env["CUPID_CLAUDE_BIN"] = str(fake)
 
     def test_unchanged_second_read_is_one_line_and_lives_in_the_run_cache(self):
@@ -1347,7 +1372,8 @@ class LiveRun2Tests(unittest.TestCase):
         self.assertIn("git -c user.name=cupid-work -c user.email=work@cupid.invalid commit", cmd)
         cmd = cmd.replace("<what>", "test")
         (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
-        done = subprocess.run(cmd, shell=True, env=env, capture_output=True, text=True)
+        # Claude Code's Bash tool runs it in bash (Git Bash on Windows), not cmd.exe
+        done = subprocess.run([shutil.which("bash") or "bash", "-c", cmd], env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)  # the line works as given, with no git identity at all
         self.assertEqual(subprocess.run(["git", "config", "user.email"], cwd=wt, env=env, capture_output=True,
                                         text=True).stdout, "")  # nothing was written to git config
@@ -1898,7 +1924,11 @@ class Round2Tests(unittest.TestCase):
                 p.git("add", "-A", cwd=wt)
                 p.git("commit", "-qm", "T1 try 1: x", cwd=wt)
                 p.work_report(rd, wt)
-                probs = " ".join(json.loads(p.cupid("verdict", "run", "T1").stdout)["problems"])
+                res = json.loads(p.cupid("verdict", "run", "T1").stdout)
+                probs, flags = " ".join(res["problems"]), " ".join(res.get("flags", []))
+                if variant == "empty" and not HAVE_PYTEST:  # without pytest the run is flagged, not failed
+                    self.assertIn("pytest isn't installed", flags)
+                    continue
                 want = "pass on the code before the change" if variant == "empty" else "added no test"
                 self.assertIn(want, probs, variant)
             finally:
