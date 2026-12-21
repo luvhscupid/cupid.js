@@ -8,8 +8,8 @@
     {
       "name": "js",
       "description": "Cupid.js: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence.",
-      "version": "0.2.0",
-      "source": "./src",
+      "version": "0.2.1",
+      "source": "./public/js",
       "category": "development"
     }
   ]
