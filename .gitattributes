@@ -1,0 +1,4 @@
+# Keep LF everywhere: bin/cupid is a bash script and breaks with CRLF on Windows checkouts.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
