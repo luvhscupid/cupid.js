@@ -65,6 +65,8 @@ class Project:
         self.env = {**os.environ, **GIT_ENV, "CUPID_DATA_DIR": str(self.data), "CLAUDE_PROJECT_DIR": str(self.root)}
         self.env.pop("CLAUDE_PLUGIN_DATA", None)
         self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "t")  # the repo's own identity, so no test depends on a global git config
+        self.git("config", "user.email", "t@t")
         (self.root / "src").mkdir()
         (self.root / "src" / "add.py").write_text("def add(a, b):\n    return a - b\n")
         (self.root / "README.md").write_text("demo\n")
@@ -406,7 +408,7 @@ class NextAndHandoffTests(unittest.TestCase):
         self.assertIn("keep thinking", self.nxt())
         self.p.cupid("state", "end", "--status", "saved")
         rd, wt = self.p.exec_run(fix=False)
-        self.assertIn("send Work the task packet: Task T1 try 1", self.nxt())
+        self.assertIn("the task packet: Task T1 try 1", self.nxt())
         (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
         self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
         self.assertIn("cupid verdict run T1", self.nxt())
@@ -547,7 +549,7 @@ class Stage5Tests(unittest.TestCase):
         self.p.cupid("state", "step", "side effects T1 try 1: unknown")
         self.assertIn("unknown: stop", nxt())
         self.p.cupid("state", "step", "side effects T1 try 1: not-done")
-        self.assertIn("Task T1 try 2", nxt())
+        self.assertIn("Task T1 try 3", nxt())  # two evidence runs so far: the packet uses the evidence's own number
 
     def test_finalize_is_report_only(self):
         rd, wt = self.p.exec_run()
@@ -1442,6 +1444,9 @@ class LiveRun3Tests(unittest.TestCase):
     def test_a_new_request_replaces_an_unfinished_run_without_a_question(self):
         self.p.cupid("state", "init", "one", "--mode", "exec")
         r = self.p.cupid("state", "init", "two", "--mode", "exec", "--new")
+        self.assertEqual(r.returncode, 4)  # touched seconds ago: it may be running in another window
+        self.assertIn("--force", r.stderr)
+        r = self.p.cupid("state", "init", "two", "--mode", "exec", "--new", "--force")
         self.assertEqual(r.returncode, 0, r.stderr)
         old = json.loads((self.p.root / ".cupid" / "runs" / "001-one" / "run.json").read_text())
         self.assertEqual(old["status"], "abandoned")  # kept, not deleted
@@ -1492,6 +1497,159 @@ class RunVerdictReuseTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("cupid verdict reuse", self.nxt())
         self.assertEqual(self.p.cupid("verdict", "reuse").returncode, 1)
+
+
+class ReviewFixTests(unittest.TestCase):
+    """Regression tests for the holes the outside reviews found and a script reproduced (0.4.5)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_evidence_outside_evidence_dir_never_makes_a_pass(self):
+        import cupid_cli
+        rd, wt = self.p.exec_run(fix=False)
+        head, tree = self.p.git("rev-parse", "HEAD", cwd=wt), self.p.git("rev-parse", "HEAD^{tree}", cwd=wt)
+        fake = self.p.tmp / "fake.json"
+        fake.write_text(json.dumps({"task": "T1", "try": 1, "head": head, "tree_hash": tree,
+                                    "accept_lock": cupid_cli.sha256_file(rd / "accept.lock"),
+                                    "checks": {"C1": {"exit": 0, "kind": "change"}}, "problems": []}))
+        for where in (str(fake), "../../../../fake.json"):
+            v = {"task": "T1", "try": 1, "verdict": "PASS", "evidence": where,
+                 "evidence_sha256": cupid_cli.sha256_file(fake), "criteria": [{"id": "C1", "result": "met"}],
+                 "review": [{"claim": "x", "at": "src/add.py:1"}], "missed": [], "left_to_do": []}
+            f = rd / "verdict" / "T1-1.json"
+            f.write_text(json.dumps(v))
+            self.assertIn("evidence must be evidence/T1-1.json", self.p.reasons(f))
+
+    def test_a_changed_raw_output_file_is_caught(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        outs = sorted((rd / "evidence" / "T1-1").glob("*"))
+        self.assertTrue(outs)
+        outs[0].write_text(outs[0].read_text() + "edited\n")
+        self.assertTrue(self.p.reasons(f))
+
+    def test_a_bad_review_line_is_refused_not_a_crash(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt, review=[{"claim": "x", "at": "src/add.py:1x"}])
+        r = self.p.cupid("verdict", "check", str(f))
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_untracked_files_stop_the_evidence_run(self):
+        rd, wt = self.p.exec_run()
+        (wt / "src" / "helper.py").write_text("x = 1\n")  # never committed: the merge would leave it behind
+        r = self.p.cupid("verdict", "run", "T1")
+        self.assertNotEqual(r.returncode, 0)
+        (wt / "src" / "helper.py").unlink()
+        self.assertEqual(self.p.cupid("verdict", "run", "T1").returncode, 0)
+
+    def test_resume_takes_a_run_name_not_a_path(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.cupid("state", "end", "--status", "stopped")
+        outside = self.p.tmp / "outside"
+        outside.mkdir()
+        r = self.p.cupid("state", "init", "--resume", "../../../outside", "--mode", "exec")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((outside / "run.json").exists())
+
+    def test_cache_serves_only_files_inside_the_project(self):
+        secret = self.p.tmp / "secret.txt"
+        secret.write_text("TOKEN=abc\n")
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        r = self.p.cupid("state", "cache", "read", str(secret), "--role", "work")
+        self.assertIn("inside this project", r.stderr)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("TOKEN", r.stdout)
+
+    def test_touch_globs_stay_inside_one_folder(self):
+        import cupid_cli
+        t = cupid_cli.in_touch_list
+        self.assertTrue(t("x.py", ["*.py"]))
+        self.assertFalse(t(".github/workflows/x.py", ["*.py"]))
+        self.assertTrue(t("src/b.py", ["src/*.py"]))
+        self.assertFalse(t("src/a/b.py", ["src/*.py"]))
+        self.assertTrue(t("src/a/b.py", ["src/**/*.py"]))
+        self.assertTrue(t("src/b.py", ["src/**/*.py"]))
+        self.assertTrue(t("src/a/b.py", ["src/"]))
+
+    def test_init_creates_the_ledger(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.assertTrue((self.p.run / "ledger.md").exists())
+
+    def test_task_size_read_anywhere_in_the_task(self):
+        import cupid_cli
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        (self.p.run / "tasks.md").write_text("## T1 fix add\nsize: tiny\nCriteria: C1\n")
+        self.assertEqual(cupid_cli.task_sizes(self.p.run), {"T1": "tiny"})
+
+    def test_every_step_names_the_model_the_settings_give(self):
+        # PC run: models.brain=haiku showed in `cupid state models`, but Lead was told to start Brain on sonnet.
+        def nxt():
+            return json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.p.cupid("state", "init", "fix-add", "--mode", "exec")
+        fill_brief(self.p.run)
+        self.assertIn("start Brain (model sonnet, effort medium (auto", nxt())  # auto: the built-in micro-spec pick
+        for key, val in (("models.brain", "haiku"), ("models.work", "haiku:low"), ("models.test", "opus:high")):
+            self.assertEqual(self.p.cupid("state", "settings", "set", key, val, "--project").returncode, 0)
+        self.assertIn("start Brain (model haiku)", nxt())
+        self.assertNotIn("sonnet", nxt())
+        self.p.cupid("state", "end", "--status", "stopped")
+        rd, wt = self.p.exec_run(fix=False)
+        rd2 = self.p.run
+        (rd2 / "verdict" / "spec-check.json").write_text(json.dumps({"verdict": "SPEC_GAP", "missed": ["x"]}))
+        os.utime(rd2 / "spec.lock", (1, 1))
+        gap = nxt()
+        self.assertIn("Brain (model haiku)", gap)
+        self.assertIn("fresh Test (model opus, effort high)", gap)
+        (rd2 / "verdict" / "spec-check.json").unlink()
+        self.assertIn("send Work (model haiku, effort low)", nxt())
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        self.assertIn("fresh Work (model haiku, effort low)", nxt())  # uncommitted edits left behind
+        self.p.git("commit", "-qam", "T1 try 1: fix add", cwd=wt)
+        self.assertIn("fresh Test (model opus, effort high)", nxt())
+        self.p.cupid("state", "init", "idea", "--mode", "think", "--new", "--force")
+        fill_brief(self.p.run)
+        self.assertIn("start Brain (model haiku)", nxt())
+
+    def test_brains_micro_spec_layout_passes_the_lock(self):
+        text = (SRC / "agents" / "brain.md").read_text(encoding="utf-8")
+        block = text.split("## Micro-spec", 1)[1].split("```", 2)[1].strip("\n")
+        fill = {"<title>": "Fix add", "<the user's words from brief.md>": "make add() return the sum",
+                "<what it must achieve>": "add() returns the sum", "<one checkable line>": "add(2, 3) == 5",
+                "<the same lines as touch.txt>": "src/add.py"}
+        for k, v in fill.items():
+            block = block.replace(k, v)
+        self.assertNotIn("<", block)
+        self.p.cupid("state", "init", "fix", "--mode", "exec")
+        rd = self.p.run
+        fill_brief(rd)
+        self.p.write_spec(rd, tasks="## T1 fix add (tiny)\nCriteria: C1\n", touch="src/add.py\n")
+        (rd / "spec.md").write_text(block + "\n")
+        r = self.p.cupid("lock", "spec")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_release_guard_refuses_the_repo_and_a_stranger_folder(self):
+        # Calls the guard only; nothing is built or deleted.
+        sys.path.insert(0, str(ROOT / "tools"))
+        import release
+        for bad in (ROOT, ROOT / "src", ROOT.parent, ROOT / "docs"):
+            with self.assertRaises(SystemExit):
+                release.safe_destination(bad)
+        other = self.p.tmp / "notes"
+        other.mkdir()
+        (other / "mine.txt").write_text("keep me")
+        with self.assertRaises(SystemExit):
+            release.safe_destination(other)
+        release.safe_destination(self.p.tmp / "fresh-build")  # a new folder is fine
+        self.assertTrue((other / "mine.txt").exists())
 
 
 class DoctorTests(unittest.TestCase):

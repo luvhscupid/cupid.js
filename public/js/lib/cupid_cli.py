@@ -158,7 +158,7 @@ def in_cupid_folders(path: Path, root: Path) -> bool:
 
 
 def _git(args, cwd: Path, check=True) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -184,14 +184,29 @@ def read_json(p: Path, default=None):
 
 
 def write_text_atomic(p: Path, text: str) -> None:
-    """Write via a temp file and rename, so a crash never leaves half a file."""
+    """Write via a temp file and rename, so a crash never leaves half a file. LF on every OS (hashes stay the
+    same on Windows); a rename blocked for a moment (antivirus, an indexer) is retried; no temp file is left."""
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, p)
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def write_json(p: Path, obj) -> None:
@@ -286,8 +301,6 @@ def claude_plugins_dir() -> Path:
         return lay[0]
     if os.environ.get("CLAUDE_PLUGIN_DATA"):
         return Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve().parent.parent
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        return Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "plugins"
     return Path.home() / ".claude" / "plugins"
 
 
@@ -389,6 +402,7 @@ def brief_fix(rd: Path, empty: list[str]) -> str:
 
 WORK_IDENTITY = ("cupid-work", "work@cupid.invalid")
 MERGE_IDENTITY = ("cupid-merge", "merge@cupid.invalid")  # only for `cupid state merge` in a repo with no identity
+NEW_GUARD_MINUTES = 10  # --new won't abandon a run touched this recently without --force (another window?)
 MICRO_BRAIN = ("sonnet", "medium")  # Brain for /js:exec's micro-spec with models.brain on auto; /js:think keeps Opus
 
 
@@ -397,6 +411,30 @@ def identity_args(cwd: Path, who: tuple[str, str]) -> list[str]:
     if _git(["config", "user.email"], cwd=cwd, check=False) and _git(["config", "user.name"], cwd=cwd, check=False):
         return []
     return ["-c", f"user.name={who[0]}", "-c", f"user.email={who[1]}"]
+
+
+def spec_gap_open(rd: Path) -> str | None:
+    """Test's pass-1 SPEC_GAP (verdict/spec-check.json), unless Brain re-froze the spec after it."""
+    f = rd / "verdict" / "spec-check.json"
+    v = read_json(f, {}) or {}
+    if not f.exists() or str(v.get("verdict", "")).upper() != "SPEC_GAP":
+        return None
+    lock = rd / "spec.lock"
+    if lock.exists() and lock.stat().st_mtime > f.stat().st_mtime:
+        return None
+    missed = v.get("missed") or v.get("missing") or v.get("reasons") or []
+    return "; ".join(str(m) for m in missed)[:200] if isinstance(missed, list) else str(missed)[:200]
+
+
+def role_pick(root: Path, role: str, micro: bool = False) -> str:
+    """'model X, effort Y' for a spawn step, so Lead needn't spend a turn on `cupid state models`. Every step that
+    starts or resumes a role names the model the settings resolve to; the only built-in choice is Brain on auto
+    writing /js:exec's micro-spec (MICRO_BRAIN). A user's own setting always wins."""
+    import cupid_doctor
+    m = cupid_doctor.models(root)["roles"][role]
+    if micro and role == "brain" and m.get("auto"):
+        return f"model {MICRO_BRAIN[0]}, effort {MICRO_BRAIN[1]} (auto: a micro-spec is small; the lock checks it the same)"
+    return f"model {m['model']}" + (f", effort {m['effort']}" if m.get("effort") else "")
 
 
 def commit_command(wt: Path, task: str, n: int) -> str:
@@ -429,7 +467,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return brief_fix(rd, empty) + alerts, r("brief.md")
     if meta.get("mode") == "think":
         if not (rd / "spec.md").exists():
-            return ("keep thinking with the user; pass each point to the same Brain (SendMessage); Brain appends to "
+            return (f"keep thinking with the user; pass each point to the same Brain (SendMessage; if none is running, "
+                    f"start Brain ({role_pick(root, 'brain')})); Brain appends to "
                     "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
                     + alerts, r("brief.md", "notes.md"))
         if not (rd / "spec.lock").exists():
@@ -438,11 +477,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return ("the spec is frozen: save (cupid state end --status saved) or, on the user's yes to execute, "
                 "continue in /js:exec with this run" + alerts, r("spec.md"))
     if not (rd / "spec.lock").exists():
-        import cupid_doctor
-        brain = cupid_doctor.models(root)["roles"]["brain"]
-        pick = (f"model {MICRO_BRAIN[0]}, effort {MICRO_BRAIN[1]} (a micro-spec is small; the lock checks it the same)"
-                if brain["auto"] else f"model {brain['model']}" + (f", effort {brain['effort']}" if brain["effort"] else ""))
-        return (f"freeze the spec: start Brain with {pick}; it writes the spec (a 3-line micro-spec needs one yes from "
+        return (f"freeze the spec: start Brain ({role_pick(root, 'brain', micro=True)}); it writes the spec (a 3-line micro-spec needs one yes from "
                 "the user), then cupid lock spec" + alerts, r("spec.md", "touch.txt"))
     if meta.get("merged") and not meta.get("finalized"):
         sizes = task_sizes(rd)
@@ -457,15 +492,20 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not wt.exists():
         return ("cupid state preflight && cupid state worktree (one Bash call; if preflight flags something, fix it "
                 "first: D12 pauses)" + alerts, [])
+    gap = spec_gap_open(rd)
+    if gap is not None:
+        return ("Test's spec check found a SPEC_GAP (verdict/spec-check.json): " + (gap or "see the file") + ". "
+                f"Brain ({role_pick(root, 'brain')}) revises the spec, you show the user what changed and get a yes, "
+                f"then cupid lock spec, then a fresh Test ({role_pick(root, 'test')})" + alerts, r("verdict/spec-check.json", "spec.md"))
     if not (rd / "accept.lock").exists():
-        return ("start a Test: pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
+        return (f"start a Test ({role_pick(root, 'test')}): pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
     lv = latest_verdicts(rd)
     dirty = _git(["status", "--porcelain"], cwd=wt, check=False)
     if dirty:  # Work stopped mid-edit: never reset on its own
         files = ", ".join(ln.split(maxsplit=1)[-1] for ln in dirty.splitlines()[:5])  # _git strips the first line
         return ("Work left uncommitted edits in the worktree (" + files + "). If that Work still answers, ask it to "
-                "finish and commit. If it's gone, start a fresh Work with the same task packet plus: partial edits "
+                f"finish and commit. If it's gone, start a fresh Work ({role_pick(root, 'work')}) with the same task packet plus: partial edits "
                 "in those files, keep or redo them. Nothing is reset automatically" + alerts, r("ledger.md"))
     head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
     judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
@@ -478,10 +518,11 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         fails = sum(1 for f in (rd / "verdict").glob(f"{task}-*.json")
                     if (read_json(f, {}) or {}).get("verdict") == "FAIL")
         if work_since:
-            return (f"start a fresh Test: cupid verdict run {task}, then verdict/{task}-<try>.json citing that "
+            return (f"start a fresh Test ({role_pick(root, 'test')}): cupid verdict run {task}, then "
+                    f"verdict/{task}-<try>.json citing that "
                     "evidence" + alerts, r("tasks.md", "accept/checks.json"))
         if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
-            return (f"{task} is {v['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
+            return (f"{task} is {v['verdict']}: Brain ({role_pick(root, 'brain')}) revises the spec (SPEC_GAP) or you decide (BLOCKED); "
                     "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
         se = task_side_effects(rd).get(task)
         if se and fails:
@@ -506,8 +547,14 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         offer = (f" Then, once this run: {nudge}. Offer the compressor in one line (Work gets a cut view of "
                  "failing output, the full copy stays in cache/). On yes: cupid state settings set compress on. "
                  "Either way: cupid state nudge done") if nudge else ""
-        return (f"{cut}send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
-                f"FAIL evidence: {evidence}; commit with: {commit_command(wt, task, fails + 1)}" + offer + alerts,
+        n = run_try(rd, task) + 1  # the same number `cupid verdict run` will give this try's evidence
+        since = head if head in judged else (last_judged_head(rd, wt, head) or meta.get("base", "HEAD"))
+        skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
+        side = task_side_effects(rd).get(task) or "none"
+        return (f"{cut}send Work ({role_pick(root, 'work')}) the task packet: Task {task} try {n}; re-read spec.md "
+                f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
+                f"commit with: {commit_command(wt, task, n)}; files changed for the report: "
+                f'cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
         if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
@@ -515,9 +562,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "or stop)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
         if RUN_TASK not in lv and reuse_candidate(root, rd):  # nothing can have changed since Test passed it
             return ("every task passed and the final tree is the one Test already passed, under the same checks: "
-                    "cupid verdict reuse && cupid verdict check (if reuse refuses, start a fresh Test for the run "
+                    f"cupid verdict reuse && cupid verdict check (if reuse refuses, start a fresh Test ({role_pick(root, 'test')}) for the run "
                     "verdict: cupid verdict run RUN)" + alerts, [])
-        return ("every task passed: start a fresh Test for the run verdict: cupid verdict run RUN, then "
+        return (f"every task passed: start a fresh Test ({role_pick(root, 'test')}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + alerts, r("accept/checks.json"))
     problems = merge_problems(root, rd, meta)
     if problems:
@@ -656,10 +703,14 @@ def latest_verdicts(rd: Path) -> dict[str, Path]:
 
 
 def task_sizes(rd: Path) -> dict[str, str]:
+    """Each task's size, read the way `cupid lock spec` checks it: the size word anywhere in the task's section."""
     tf = rd / "tasks.md"
-    text = tf.read_text(encoding="utf-8") if tf.exists() else ""
-    return {t: (sz or "").lower() for t, sz in
-            re.findall(r"^#+\s*(T\d+)\b[^\n]*?(?:\((tiny|medium|large)\))?[ \t]*$", text, flags=re.M | re.I)}
+    body = tf.read_text(encoding="utf-8") if tf.exists() else ""
+    sizes = {}
+    for m in re.finditer(r"^#+\s*(T\d+)\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S):
+        sz = re.search(r"\b(tiny|medium|large)\b", m.group(2), flags=re.I)
+        sizes[m.group(1)] = sz.group(1).lower() if sz else ""
+    return sizes
 
 
 def task_ids(rd: Path) -> list[str]:
@@ -859,6 +910,10 @@ def state_init(root: Path, a) -> int:
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
     cur = active_run(root)
+    if cur and getattr(a, "new", False) and not a.resume and idle_hours(cur) * 60 < NEW_GUARD_MINUTES \
+            and not getattr(a, "force", False):
+        die(f"run {cur.name} changed {idle_hours(cur) * 60:.0f} minutes ago, so it may still be running in another "
+            "window. Ask the user. If it's theirs and stopped: cupid state init <slug> --mode exec --new --force", 4)
     if cur and getattr(a, "new", False) and not a.resume:  # a new request: the old run is kept, marked abandoned
         m = run_meta(cur)
         m.update(status="abandoned", ended=now(), reason="a new /js:exec request replaced it")
@@ -874,6 +929,8 @@ def state_init(root: Path, a) -> int:
             "run is kept and marked abandoned). A new request from the user means --new.", 4)
     if a.resume:
         rd = runs / a.resume
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", a.resume) or not is_inside(rd, runs) or rd == runs.resolve():
+            die(f"--resume takes a run name from .cupid/runs/ (like 001-fix-add), not a path: {a.resume!r}", 2)
         if not rd.is_dir():
             die(f"no run named {a.resume}")
         meta = run_meta(rd)
@@ -895,6 +952,7 @@ def state_init(root: Path, a) -> int:
         for sub in ("accept", "work", "verdict"):
             (rd / sub).mkdir(parents=True)
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
+        (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief"}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
@@ -969,6 +1027,9 @@ def state_skip(root: Path, rd: Path, a) -> int:
     return 0
 
 
+CONFIRM_MIN_QUOTE = 4  # characters; a 1-character quote is found almost anywhere
+
+
 def state_confirm(root: Path, a) -> int:
     """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
     really in that file within 3 lines of the cited one. A weak root model gets a checked list instead of re-reading
@@ -983,9 +1044,9 @@ def state_confirm(root: Path, a) -> int:
         if not m:
             lines_out.append(ln)
             continue
-        f, n, quote = base / m.group(1).strip(), int(m.group(2)), " ".join(m.group(3).split())
+        f, n, quote = (base / m.group(1).strip()).resolve(), int(m.group(2)), " ".join(m.group(3).split())
         hit = False
-        if f.is_file() and quote:
+        if f.is_file() and is_inside(f, base) and len(quote) >= CONFIRM_MIN_QUOTE:
             text = f.read_text(encoding="utf-8", errors="replace").splitlines()
             window = " ".join(" ".join(text[max(0, n - 4):n + 3]).split())
             hit = quote in window
@@ -1113,6 +1174,9 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
           f"cupid: merge run {meta['id']}"], cwd=root)
     landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     meta["merged"] = now()
+    sizes = task_sizes(rd)
+    if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
+        meta["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
     meta["landed_tree"] = landed
     meta["landed_tree_matches_verdict"] = landed == ev.get("tree_hash")
     save_meta(rd, meta)
@@ -1128,7 +1192,7 @@ def state_rebase(root: Path, rd: Path, meta: dict) -> int:
         die("no worktree to rebase")
     head = _git(["rev-parse", "HEAD"], cwd=root)
     r = subprocess.run(["git", *identity_args(wt, WORK_IDENTITY), "rebase", head], cwd=str(wt), capture_output=True,
-                       text=True)
+                       text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         subprocess.run(["git", "rebase", "--abort"], cwd=str(wt), capture_output=True)
         out({"rebased": False, "detail": "conflict: the run branch and your changes touch the same lines",
@@ -1218,6 +1282,16 @@ def spec_shape_problems(rd: Path) -> list[str]:
     touch = touch_globs(rd)
     if not touch:
         probs.append("touch.txt lists nothing Work may change")
+    sec = spec_section(text, "Touch list")
+    if sec is not None and touch:  # the one that's enforced is touch.txt; the spec's copy must say the same
+        listed = {re.sub(r"^[-*]\s*", "", ln.strip()).strip("`").strip() for ln in sec.splitlines()}
+        listed = {x[2:] if x.startswith("./") else x for x in listed if x and x.lower() != "none"}
+        norm = {g[2:] if g.startswith("./") else g for g in touch}
+        widened = {m.group(1) for e in run_meta(rd).get("log", [])  # added later with the user's recorded words
+                   if (m := re.match(r"decision: touch list \+ (\S+) \(user:", str(e.get("step", ""))))}
+        if listed != norm - widened and listed != norm:
+            probs.append("`## Touch list` in spec.md and touch.txt differ: they must list the same paths "
+                         f"(spec: {', '.join(sorted(listed)) or 'nothing'}; touch.txt: {', '.join(sorted(norm))})")
     probs += [f"touch.txt entry must be a relative path inside the repo: {g}" for g in touch
               if g.startswith("/") or ".." in g.split("/") or re.match(r"^[A-Za-z]:", g)]
     for f in ("skills.txt", "deps.txt"):
@@ -1309,6 +1383,13 @@ def run_setup(rd: Path, wt: Path, spec: dict, force=False) -> list[dict]:
 
 
 def lock_checks(root: Path, rd: Path, force: bool) -> int:
+    if spec_gap_open(rd) is not None:
+        die("Test's spec check found a SPEC_GAP (verdict/spec-check.json): Brain revises the spec and it's frozen "
+            "again (cupid lock spec) before any checks are locked")
+    return _lock_checks(root, rd, force)
+
+
+def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     """Lock Test's checks, after proving them red-first on the base tree (spec 6)."""
     lockf = rd / "accept.lock"
     if lockf.exists() and not force:
@@ -1409,6 +1490,12 @@ def run_try(rd: Path, task: str) -> int:
     return max(nums, default=0)
 
 
+def untracked(wt: Path) -> list[str]:
+    """Files git doesn't track and doesn't ignore."""
+    return [ln[3:] for ln in _git(["status", "--porcelain", "--untracked-files=all"], cwd=wt, check=False).splitlines()
+            if ln.startswith("??")] if (wt / ".git").exists() or wt.exists() else []
+
+
 def changed_files(wt: Path, base: str) -> list[str]:
     return [f for f in _git(["diff", "--name-only", base, "HEAD"], cwd=wt, check=False).splitlines() if f]
 
@@ -1445,6 +1532,11 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         die(f"{task} is not a task in tasks.md")
     if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
         die("the worktree has uncommitted changes: Work commits before Test judges")
+    allowed = set((read_json(rd / "evidence" / f"{task}-{run_try(rd, task)}.json", {}) or {}).get("untracked_after", []))
+    new_untracked = [f for f in untracked(wt) if f not in allowed]
+    if new_untracked:
+        die("the worktree has files git doesn't track (" + ", ".join(new_untracked[:5]) + "). They'd change what the "
+            "checks see without ever being merged: Work commits them, or deletes them, before Test judges")
     spec = load_checks(rd)
     head = _git(["rev-parse", "HEAD"], cwd=wt)
     tree = _git(["rev-parse", "HEAD^{tree}"], cwd=wt)
@@ -1523,7 +1615,9 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         for s in work_skills:
             for key in reg.get(s, {}).get("evidence_keys", []):
                 km = re.search(rf"^evidence {re.escape(key)}:\s*(\S+)", text, flags=re.M)
-                if not km or not ((wt / km.group(1)).exists() or (rd / km.group(1)).exists()):
+                found = km and any((base_ / km.group(1)).resolve().exists() and is_inside((base_ / km.group(1)), base_)
+                                   for base_ in (wt, rd))
+                if not found:
                     problems.append(f"skill {s} needs evidence `{key}`: Work's report has no `evidence {key}: <path>` "
                                     "to an existing file")
         if task in task_side_effects(rd) and not re.search(r"^side effects:\s*(done|not-done)\b", text,
@@ -1548,7 +1642,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         problems.append("running the checks changed the locked checks")
     ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
-          "problems": problems, "at": now()}
+          "problems": problems, "untracked_after": untracked(wt), "at": now()}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
@@ -1680,9 +1774,27 @@ def in_touch_list(rel: str, globs: list[str]) -> bool:
         if g.endswith("/"):
             if rel.startswith(g):
                 return True
-        elif rel == g or rel.startswith(g + "/") or fnmatch.fnmatch(rel, g):
+        elif rel == g or rel.startswith(g + "/") or _glob(rel, g):
             return True
     return False
+
+
+def _glob(rel: str, g: str) -> bool:
+    """Path-aware glob: `*` and `?` stay inside one folder; `**` crosses folders. So `*.py` is the repo root
+    only, `src/*.py` is src's own files, and `src/**/*.py` is src at any depth (fnmatch's `*` crosses `/`)."""
+    pat, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            pat, i = pat + "(?:.*/)?", i + 3
+        elif g.startswith("**", i):
+            pat, i = pat + ".*", i + 2
+        elif g[i] == "*":
+            pat, i = pat + "[^/]*", i + 1
+        elif g[i] == "?":
+            pat, i = pat + "[^/]", i + 1
+        else:
+            pat, i = pat + re.escape(g[i]), i + 1
+    return re.fullmatch(pat, rel) is not None
 
 
 def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
@@ -1709,9 +1821,12 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         reasons.append(f"verdict must be one of {sorted(VERDICTS)}")
     ev = None
     if verdict in ("PASS", "FAIL") and not reasons:
-        evf = rd / str(data.get("evidence", ""))
+        evf = (rd / str(data.get("evidence", ""))).resolve()
+        want = (rd / "evidence" / f"{task}-{data.get('try')}.json").resolve()
         if not data.get("evidence") or not evf.is_file():
             reasons.append("no evidence file: run `cupid verdict run <task>` and cite it (I3)")
+        elif evf != want:  # only the helper's own record for this task and try counts, never a file elsewhere
+            reasons.append(f"evidence must be evidence/{task}-{data.get('try')}.json, written by `cupid verdict run`")
         elif sha256_file(evf) != data.get("evidence_sha256"):
             reasons.append("evidence_sha256 doesn't match the evidence file (edited after the run?)")
         else:
@@ -1721,6 +1836,14 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
             for k in ("tree_hash", "accept_lock"):
                 if k in data and data[k] != ev.get(k):
                     reasons.append(f"{k} doesn't match the evidence")
+            for cid, c in (ev.get("checks") or {}).items():  # each raw .out file must be the one the helper hashed
+                if not isinstance(c, dict) or "output" not in c:
+                    continue
+                outf = (evf.with_suffix("") / str(c["output"])).resolve()
+                if not is_inside(outf, evf.with_suffix("")) or not outf.is_file():
+                    reasons.append(f"{cid}: raw output file {c['output']} is missing")
+                elif c.get("output_sha256") and sha256_file(outf) != c["output_sha256"]:
+                    reasons.append(f"{cid}: raw output {c['output']} changed after the helper recorded it")
         acc = verify_accept(rd)
         if not acc["ok"]:
             reasons.append(acc["detail"])
@@ -1770,12 +1893,12 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
             reasons.append("PASS with items in missed")
         review = data.get("review")
         if not isinstance(review, list) or not review or not all(
-                isinstance(r, dict) and re.search(r".+:\d+", str(r.get("at", ""))) for r in review):
+                isinstance(r, dict) and re.fullmatch(r".+:\d+", str(r.get("at", "")).strip()) for r in review):
             reasons.append("PASS needs a diff review: a list of {claim, at: file:line}")
         else:
             wt = tree_dir(rd, root)
             for r in review:  # a cited line has to exist in the judged commit: catches a made-up citation
-                fpath, _, line = str(r["at"]).rpartition(":")
+                fpath, _, line = str(r["at"]).strip().rpartition(":")
                 shown = subprocess.run(["git", "show", f"{ev.get('head')}:{fpath}"], cwd=str(wt), capture_output=True)
                 if shown.returncode != 0:
                     reasons.append(f"review cites {r['at']}, but {fpath} isn't in the judged commit")
@@ -1843,7 +1966,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
     src = reuse_candidate(root, rd)
     if not src:
         out({"reused": False, "detail": "no PASS verdict judged this exact tree under the current checks with every "
-             "criterion: start a fresh Test for the run verdict (cupid verdict run RUN)"})
+             f"criterion: start a fresh Test ({role_pick(root, 'test')}) for the run verdict (cupid verdict run RUN)"})
         return 1
     import contextlib
     import io
@@ -1852,7 +1975,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
     n = run_try(rd, RUN_TASK)
     evf = rd / "evidence" / f"{RUN_TASK}-{n}.json"
     if code != 0 or not evf.exists():
-        out({"reused": False, "detail": "the helper's run of the checks failed: start a fresh Test"})
+        out({"reused": False, "detail": f"the helper's run of the checks failed: start a fresh Test ({role_pick(root, 'test')})"})
         return 1
     v = read_json(src, {}) or {}
     ev = read_json(evf, {}) or {}
@@ -1867,7 +1990,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
     if res["status"] != "valid":
         os.replace(tmp, rd / "verdict" / f".{RUN_TASK}-{n}.reuse-refused.json")  # kept for the record, never used
         out({"reused": False, "detail": "the copied verdict didn't hold against a fresh run of the checks: "
-             "start a fresh Test", "reasons": res["reasons"]})
+             f"start a fresh Test ({role_pick(root, 'test')})", "reasons": res["reasons"]})
         return 1
     final = rd / "verdict" / f"{RUN_TASK}-{n}.json"
     os.replace(tmp, final)
@@ -2020,10 +2143,11 @@ def tiny_answer(job: str, text: str) -> str:
         log_line("local.log", "fallback to haiku: local model switched off")
     if answer is None:
         # Plain `claude -p`, not --bare: --bare doesn't use the OAuth sign-in (Stage 0 finding).
-        claude = os.environ.get("CUPID_CLAUDE_BIN", "claude")
+        claude = os.environ.get("CUPID_CLAUDE_BIN") or shutil.which("claude") or "claude"  # claude.cmd on Windows
         try:
             r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[job]], input=text, capture_output=True,
-                               text=True, timeout=180, env={**os.environ, "CUPID_NESTED": "1"})
+                               text=True, encoding="utf-8", errors="replace", timeout=180,
+                               env={**os.environ, "CUPID_NESTED": "1"})
         except (OSError, subprocess.TimeoutExpired) as e:
             die(f"haiku fallback failed: {e}")
         if r.returncode != 0:
@@ -2202,6 +2326,9 @@ def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
         log_line("hooks.log", f"tokens for {key} not recorded: {e}")
 
 
+LEAD_TOKENS_EVERY = 60  # seconds between re-reads of Lead's transcript at subagent stops
+
+
 def hook_subagent_stop(event: dict, root: Path) -> int:
     """SubagentStop: record the subagent's tokens; send an invalid verdict back to Test once (I3)."""
     rd = active_run(root)
@@ -2213,7 +2340,15 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     # Lead's own tokens too: SessionEnd hooks share a 1.5-second budget and can be cancelled on exit, so the
     # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
     if role_of(event) and event.get("session_id") and event.get("transcript_path"):  # a Cupid role: Lead's session
-        record_tokens(rd, f"lead:{event['session_id']}", "lead", transcript_usage(event.get("transcript_path")))
+        key = f"lead:{event['session_id']}"
+        prev = (read_json(rd / "tokens.json", {}) or {}).get(key, {})
+        try:  # re-reading Lead's whole transcript on every parallel stop is slow: once a minute is plenty
+            fresh = prev.get("at") and time.time() - _dt.datetime.fromisoformat(
+                prev["at"].replace("Z", "+00:00")).timestamp() < LEAD_TOKENS_EVERY
+        except ValueError:
+            fresh = False
+        if not fresh:
+            record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path")))
     if role_of(event) != "test":
         return 0
     marker = rd / ".verdicts-checked"
@@ -2324,6 +2459,7 @@ def main(argv=None) -> int:
     s.add_argument("--json", action="store_true")
     s.add_argument("--seen", action="store_true")
     s.add_argument("--new", action="store_true", help="init: start a new run; an unfinished active run is kept as abandoned")
+    s.add_argument("--force", action="store_true", help="init --new: also over a run touched in the last minutes")
     s.add_argument("--role")
     s.add_argument("--for", dest="receiver", choices=["work", "test", "lead"])
     s.set_defaults(fn=cmd_state)
@@ -2372,7 +2508,7 @@ def main(argv=None) -> int:
 
 # Lead's helpers print the next step themselves, so Lead needs no extra `cupid state next` turn after each one.
 # Every Lead turn re-reads its whole context, so a turn saved is the biggest saving there is.
-LEAD_NEXT = {("verdict", "reuse"), ("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
+LEAD_NEXT = {("lock", "verify"), ("verdict", "reuse"), ("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
              ("state", "finalize"), ("state", "merge"), ("state", "rebase"), ("state", "skip"),
              ("state", "trust"), ("lock", "spec"), ("lock", "touch"), ("verdict", "check")}
 

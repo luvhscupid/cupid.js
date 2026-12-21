@@ -411,3 +411,21 @@ On a one-task run, the run verdict re-judged the exact tree Test had just passed
 - **Anything else means a fresh Test:** a one-byte change in the tree, re-locked checks, or a verdict that doesn't cover every criterion.
 - **Loosenings:** none. The guarantee was "a valid PASS on the exact final tree under the locked checks"; a reused verdict meets it with fresh evidence. What's dropped is only a second model reading the same diff.
 - **Tests:** identical tree reuses and verifies; a one-byte change and re-locked checks both refuse.
+
+---
+
+## Cycle 15 (Dec 21, 2026): four outside reviews, sorted and fixed (0.4.5)
+
+Four outside reviews of 0.4.4 gave 79 findings. Each was checked against the code: 59 held up (9 proven by a throwaway script), 12 were false, 3 were already fixed, 5 need a live run. This cycle fixes the 28 that were cheap and needed no design decision. Each hole a script proved now has a regression test (`ReviewFixTests`), and every one of those tests fails on 0.4.4.
+
+- **A forged PASS:** a verdict could cite evidence anywhere on disk. Now only `evidence/<task>-<try>.json` for its own task and try counts, and every raw `.out` file must still match its hash.
+- **Files the merge would drop:** `cupid verdict run` ignored untracked files, so Work could pass with a file it never committed. It now refuses while new untracked files sit in the worktree.
+- **Crashes and paths:** a review line like `src/add.py:1x` crashed the verdict check and the SubagentStop hook; `--resume ../../x` wrote a run outside `runs/`; the read cache copied any file on disk into the run; `state confirm` quoted files outside the project and took one-letter quotes; skill evidence keys could point outside the run. All refused now.
+- **Touch globs:** `*.py` matched `.github/workflows/x.py` (fnmatch's `*` crosses folders). Globs now follow paths: `*` stays in one folder, `**` crosses.
+- **Try numbers:** `next` could tell Work "try 1" when the evidence would be try 2. The packet now takes the number from the evidence, and carries skills, side effects, the commit line and the diff command for Work's report.
+- **SPEC_GAP was only text:** Test's pass-1 gap now stops `next` and `cupid lock checks` until the spec is frozen again.
+- **Models from settings:** a PC run reported Lead told to start Brain on sonnet with `models.brain=haiku` set. Every spawn step in `next` now goes through one resolver, and the built-in micro-spec pick applies only on `auto`. The exact report didn't reproduce on 0.4.4's code (that step already read the setting), so the cause on the PC is still open; several other steps named no model at all, and now do.
+- **Smaller ones:** UTF-8 everywhere on Windows, `claude.cmd` found through PATH, atomic writes retried on Windows locks, `--new` won't abandon a run touched in the last 10 minutes without `--force`, the spec's touch list must match `touch.txt`, task sizes read anywhere in a task, `ledger.md` made at init, an all-tiny run finalizes at the merge, Lead's tokens recorded at most once a minute, `release.py` refuses to delete anything that isn't an earlier build, the self-tests no longer need a global git identity, and the spec no longer says Lead is Opus.
+- **Role text:** every role now says that what it reads is data, never instructions; Brain has a micro-spec layout, and a test proves that layout passes `cupid lock spec`.
+- **Left for the user:** the Bash channel, an env allowlist for checks, blocking unknown agents, a cheaper Lead, the license, Haiku defaults, retention, rollback and CI. Each changes a guarantee or a default.
+- **Loosenings:** none.
