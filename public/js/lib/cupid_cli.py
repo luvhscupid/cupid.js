@@ -75,12 +75,50 @@ def project_root(start: Path | None = None) -> Path:
     return Path(top).resolve() if top else here
 
 
+def _installed_layout() -> tuple[Path, str] | None:
+    """(plugins folder, plugin id) when this file runs from an installed copy:
+    <plugins>/cache/<marketplace>/<name>/<version>/lib/cupid_cli.py. None for a --plugin-dir or dev copy."""
+    p = Path(__file__).resolve().parent.parent  # the version folder
+    try:
+        if p.parent.parent.parent.name == "cache":
+            return p.parent.parent.parent.parent, f"{p.parent.name}@{p.parent.parent.name}"
+    except IndexError:
+        pass
+    return None
+
+
 def base_data_dir() -> Path:
-    """Where Cupid's global settings.json lives: the plugin's data folder (or CUPID_DATA_DIR)."""
-    for var in ("CUPID_DATA_DIR", "CLAUDE_PLUGIN_DATA"):
-        if os.environ.get(var):
-            return Path(os.environ[var]).expanduser().resolve()
+    """Where Cupid's global settings.json lives: the plugin's data folder (or CUPID_DATA_DIR).
+    Hooks get CLAUDE_PLUGIN_DATA, but the Bash tool doesn't (docs), so both derive the same folder from where the
+    installed plugin lives: ~/.claude/plugins/data/<id>, id = name@marketplace with other characters as '-'."""
+    if os.environ.get("CUPID_DATA_DIR"):
+        return Path(os.environ["CUPID_DATA_DIR"]).expanduser().resolve()
+    lay = _installed_layout()
+    if lay:
+        new = (lay[0] / "data" / re.sub(r"[^A-Za-z0-9_-]", "-", lay[1])).resolve()
+        _adopt_old_data(new, (lay[0] / "data" / "js").resolve())
+        return new
+    if os.environ.get("CLAUDE_PLUGIN_DATA"):  # a --plugin-dir copy run from a hook
+        return Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve()
     return (Path.home() / ".claude" / "plugins" / "data" / "js").resolve()
+
+
+def _adopt_old_data(new: Path, old: Path) -> None:
+    """Up to 0.4.1 the helper run from Bash kept settings in data/js while hooks used data/<id>. Copy the old
+    folder's files across once, never overwriting, and leave the old copy in place."""
+    marker = new / ".adopted-from-js"
+    if marker.exists() or old == new or not old.is_dir():
+        return
+    try:
+        for f in old.rglob("*"):
+            dest = new / f.relative_to(old)
+            if f.is_file() and not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, dest)
+        new.mkdir(parents=True, exist_ok=True)
+        marker.write_text(f"copied from {old}\n", encoding="utf-8")
+    except OSError:
+        pass  # a failed copy must never stop the helper
 
 
 def data_dir() -> Path:
@@ -241,6 +279,11 @@ def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> di
 
 def claude_plugins_dir() -> Path:
     """Claude Code's plugins folder (holds installed_plugins.json)."""
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "plugins"
+    lay = _installed_layout()
+    if lay:
+        return lay[0]
     if os.environ.get("CLAUDE_PLUGIN_DATA"):
         return Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve().parent.parent
     if os.environ.get("CLAUDE_CONFIG_DIR"):
@@ -344,6 +387,18 @@ def brief_fix(rd: Path, empty: list[str]) -> str:
             "or 'not given'. Brain starts only after that")
 
 
+WORK_IDENTITY = ("cupid-work", "work@cupid.invalid")
+MICRO_BRAIN = ("sonnet", "medium")  # Brain for /js:exec's micro-spec with models.brain on auto; /js:think keeps Opus
+
+
+def commit_command(wt: Path, task: str, n: int) -> str:
+    """The exact commit Work runs. Run from inside the worktree so plain `git add`/`git commit` permission rules
+    match; a generic identity is passed only when the repo has none, and nothing is written to git config."""
+    has_id = _git(["config", "user.email"], cwd=wt, check=False) and _git(["config", "user.name"], cwd=wt, check=False)
+    git = "git" if has_id else f"git -c user.name={WORK_IDENTITY[0]} -c user.email={WORK_IDENTITY[1]}"
+    return f'cd "{wt.as_posix()}" && git add -A && {git} commit -m "{task} try {n}: <what>"'
+
+
 def _verdict_label(task: str) -> str:
     return "run verdict" if task == RUN_TASK else task
 
@@ -375,9 +430,17 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return ("the spec is frozen: save (cupid state end --status saved) or, on the user's yes to execute, "
                 "continue in /js:exec with this run" + alerts, r("spec.md"))
     if not (rd / "spec.lock").exists():
-        return ("freeze the spec: Brain writes it (a 3-line micro-spec needs one yes from the user), then "
-                "cupid lock spec" + alerts, r("spec.md", "touch.txt"))
+        import cupid_doctor
+        brain = cupid_doctor.models(root)["roles"]["brain"]
+        pick = (f"model {MICRO_BRAIN[0]}, effort {MICRO_BRAIN[1]} (a micro-spec is small; the lock checks it the same)"
+                if brain["auto"] else f"model {brain['model']}" + (f", effort {brain['effort']}" if brain["effort"] else ""))
+        return (f"freeze the spec: start Brain with {pick}; it writes the spec (a 3-line micro-spec needs one yes from "
+                "the user), then cupid lock spec" + alerts, r("spec.md", "touch.txt"))
     if meta.get("merged") and not meta.get("finalized"):
+        sizes = task_sizes(rd)
+        if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
+            return ("finalize: every task was tiny, so skip the architecture review: cupid state finalize --skip"
+                    + alerts, [])
         return FINALIZE_STEPS + alerts, r(f"verdict/")
     if meta.get("merged"):
         return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens), tell "
@@ -435,7 +498,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                  "failing output, the full copy stays in cache/). On yes: cupid state settings set compress on. "
                  "Either way: cupid state nudge done") if nudge else ""
         return (f"{cut}send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
-                f"FAIL evidence: {evidence}" + offer + alerts, r("spec.md", "ledger.md", "tasks.md"))
+                f"FAIL evidence: {evidence}; commit with: {commit_command(wt, task, fails + 1)}" + offer + alerts,
+                r("spec.md", "ledger.md", "tasks.md"))
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
         if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
             return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
@@ -576,6 +640,13 @@ def latest_verdicts(rd: Path) -> dict[str, Path]:
         if task not in best or tr > best[task][0]:
             best[task] = (tr, p)
     return {k: v[1] for k, v in best.items()}
+
+
+def task_sizes(rd: Path) -> dict[str, str]:
+    tf = rd / "tasks.md"
+    text = tf.read_text(encoding="utf-8") if tf.exists() else ""
+    return {t: (sz or "").lower() for t, sz in
+            re.findall(r"^#+\s*(T\d+)\b[^\n]*?(?:\((tiny|medium|large)\))?[ \t]*$", text, flags=re.M | re.I)}
 
 
 def task_ids(rd: Path) -> list[str]:
@@ -777,15 +848,24 @@ def state_init(root: Path, a) -> int:
     cur = active_run(root)
     if cur and cur.name != a.resume:
         idle = idle_hours(cur)
-        hint = (f" It has been idle for {idle:.0f} hours, so it was probably left behind by a closed session:"
-                " resume it with --resume, or end it with: cupid state end --status abandoned"
-                if idle >= stale_hours() else " End it first with: cupid state end --status <status>")
-        die(f"run {cur.name} is still active.{hint}")
+        hint = (f" It has been idle for {idle:.0f} hours, so it was probably left behind by a closed session."
+                if idle >= stale_hours() else "")
+        die(f"run {cur.name} is still active.{hint} Ask the user: resume it (cupid state init --resume {cur.name} "
+            f'--mode exec --approved "<their words>") or start new (cupid state end --status abandoned, then init '
+            "again). If nobody can answer (claude -p), print both commands and stop.", 4)
     if a.resume:
         rd = runs / a.resume
         if not rd.is_dir():
             die(f"no run named {a.resume}")
         meta = run_meta(rd)
+        frozen_think = meta.get("mode") == "think" and (rd / "spec.lock").exists()
+        if meta.get("status") != "saved" and not frozen_think and not a.approved:
+            die(f"run {a.resume} was left unfinished ({meta.get('status')}, last step: {meta.get('step', '?')}). Never "
+                "resume it silently: ask the user to resume it or start a new run. Resume: cupid state init --resume "
+                f'{a.resume} --mode exec --approved "<their words>". New: cupid state end --status abandoned, then '
+                "cupid state init <slug> --mode exec. If nobody can answer (claude -p), print both commands and stop.", 4)
+        if a.approved:
+            meta.setdefault("log", []).append({"at": now(), "step": f"resumed on the user's word: {a.approved}"})
         meta.update(mode=a.mode or "exec", status="active", resumed=now())
     else:
         if not a.slug:
@@ -2038,7 +2118,7 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
                   transcript_usage(event.get("agent_transcript_path")))
     # Lead's own tokens too: SessionEnd hooks share a 1.5-second budget and can be cancelled on exit, so the
     # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
-    if event.get("session_id") and event.get("transcript_path"):
+    if role_of(event) and event.get("session_id") and event.get("transcript_path"):  # a Cupid role: Lead's session
         record_tokens(rd, f"lead:{event['session_id']}", "lead", transcript_usage(event.get("transcript_path")))
     if role_of(event) != "test":
         return 0
@@ -2075,8 +2155,11 @@ def hook_session_end(event: dict, root: Path) -> int:
     st = read_json(state_file(root), {}) or {}
     rid = st.get("active") or st.get("last")
     rd = cupid_dir(root) / "runs" / rid if rid else None
-    if rd and rd.is_dir():
-        record_tokens(rd, f"lead:{event.get('session_id', '?')}", "lead", transcript_usage(event.get("transcript_path")))
+    key = f"lead:{event.get('session_id', '?')}"
+    # Only a session that ran Cupid's roles in this run counts as its Lead (SubagentStop wrote its key first);
+    # a doctor or unrelated session ending in the same project leaves the run's tokens alone.
+    if rd and rd.is_dir() and key in (read_json(rd / "tokens.json", {}) or {}):
+        record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path")))
     return 0
 
 

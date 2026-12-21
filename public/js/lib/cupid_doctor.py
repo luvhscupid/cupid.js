@@ -149,11 +149,10 @@ def models(root: Path) -> dict:
         val = eff["models"].get(role, "auto")
         auto = val == "auto"
         model, effort = parse_model(AUTO_MODELS[role] if auto else val)
-        rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default"),
-                      "effort_applied": False if (effort and not auto) else None}
+        rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
     return {"lead": "the session's model (/model)", "roles": rows,
-            "note": "pass 'model' when starting the subagent; a chosen effort is stored but can't be passed per "
-                    "subagent yet, so the agent file's default effort applies. With auto, task tiers (9.1) apply."}
+            "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
+                    "With auto, task tiers (9.1) apply, and Brain writing /js:exec's micro-spec uses sonnet, medium."}
 
 
 # ---------------------------------------------------------------- trusted folders
@@ -355,6 +354,10 @@ def health(root: Path) -> list[dict]:
         rows.append(_line("git bash", "ok" if bash else "missing", bash or "",
                           "" if bash else "install Git for Windows; Claude Code runs hooks through Git Bash"))
     seen = C.read_json(home() / "hooks-seen.json", {}) or {}
+    if not seen:  # hooks also leave tokens in a run: proof they fire even if their timestamp went elsewhere
+        runs = sorted((C.cupid_dir(root) / "runs").glob("*/tokens.json")) if C.cupid_dir(root).is_dir() else []
+        if runs:
+            seen = {"subagent-stop": f"(tokens recorded in run {runs[-1].parent.name})"}
     rows.append(_line("hooks", "ok" if seen else "missing",
                       ", ".join(f"{k} {seen[k]}" for k in sorted(seen)) if seen else "no hook has run yet",
                       "" if seen else "restart Claude Code after installing, make one edit, then run doctor again; "
@@ -365,17 +368,42 @@ def health(root: Path) -> list[dict]:
         probe = h / ".doctor-probe"
         probe.write_text("ok")
         probe.unlink()
-        rows.append(_line("home", "ok", str(h)))
+        rows.append(_line("home", "ok", str(h) + ("" if h == C.base_data_dir() else f" (data folder {C.base_data_dir()})")))
     except OSError as e:
         rows.append(_line("home", "broken", f"{h}: {e}", "pick a writable home: cupid state settings set home <folder>"))
     for t in ("codanna", "context-mode"):
         found = C.find_tool(TOOLS[t]["bin"])
         rows.append(_line(t, "ok" if found else "missing", found or "not on PATH or installed as a plugin",
                           "" if found else f"see recommended tools: cupid state doctor install {t}"))
+    rows.append(commit_permission_row(root))
     rows.append(_line("trusted folder", "ok" if is_trusted(root) else "missing", str(root),
                       "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
                                                   '"<their words>". ' + C.trust_hint(root)))
     return rows
+
+
+COMMIT_RULES = ["Bash(git add *)", "Bash(git commit *)",
+                f"Bash(git -c user.name={C.WORK_IDENTITY[0]} -c user.email={C.WORK_IDENTITY[1]} commit *)"]
+BROAD_RULES = {"Bash", "Bash(*)", "Bash(git *)", "Bash(git:*)"}
+
+
+def commit_permission_row(root: Path) -> dict:
+    """Work commits in its worktree with plain git commands. Claude Code's permissions decide whether that runs
+    without a prompt; Cupid.js only reads the settings and names the rule, it never edits them."""
+    files = [C.claude_plugins_dir().parent / "settings.json", root / ".claude" / "settings.json",
+             root / ".claude" / "settings.local.json"]
+    allow = set()
+    for f in files:
+        allow |= set(((C.read_json(f, {}) or {}).get("permissions") or {}).get("allow") or [])
+    norm = {r.replace(":*", " *") for r in allow}
+    missing = [r for r in COMMIT_RULES if r not in norm] if not (norm & BROAD_RULES) else []
+    fix = ""
+    if missing:
+        fix = ("Work can't commit without these allow rules (auto mode and claude -p deny it otherwise). Add them "
+               "yourself to .claude/settings.json in this project, under permissions.allow: " + json.dumps(missing)
+               + ". For one claude -p run: --allowedTools " + " ".join(f'"{r}"' for r in missing))
+    return _line("git commit permission", "missing" if missing else "ok",
+                 "allowed" if not missing else "not in your settings", fix)
 
 
 def skill_rows() -> list[dict]:
@@ -472,7 +500,7 @@ def doctor_text(d: dict) -> str:
     out.append("1. Models (role: model:effort, source)  Lead: " + d["models"]["lead"])
     for role, m in d["models"]["roles"].items():
         eff = f":{m['effort']}" if m["effort"] else ""
-        note = " (auto)" if m["auto"] else (" (effort stored, not applied yet)" if m["effort"] else "")
+        note = " (auto)" if m["auto"] else ""
         out.append(f"   {role}: {m['model']}{eff}{note}  [{m['source']}]")
     out.append("2. Installed skills" + ("" if d["skills"] else ": none"))
     for s in d["skills"]:

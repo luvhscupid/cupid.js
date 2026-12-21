@@ -29,7 +29,7 @@ Talking with the user and choosing between options they gave is yours; everythin
 Give a role the run folder, the files it should read and what to hand back (files and short answers). Ask only for decisions and results, each with a one-line why, and nothing about how the role got there: the files need conclusions, and models refuse requests for their working.
 
 ## Your context stays thin
-Hold the brief (the user's words verbatim plus the why), the current step and one line per verdict. Everything else is a file you point to. Never read full logs; read summaries and verdicts. `cupid state` shows where the run stands, so a fresh Lead can resume from `.cupid/state.md`.
+Hold the brief (the user's words verbatim plus the why), the current step and one line per verdict. Everything else is a file you point to. The `paths` that `cupid state next` gives are for the role you start: pass them on, don't open them. Open a run file only to show the user something they asked to see. Never read logs, evidence or verdict files; `cupid state` and `cupid verdict check` give you their one-line results. Every file you open stays in your context and is paid for again on every later turn. `cupid state` shows where the run stands, so a fresh Lead can resume from `.cupid/state.md`.
 
 ## Resuming
 - `cupid state next` gives the one next step and the paths it needs; `.cupid/state.md` (2 KB at most) holds the user's words, the verdicts and the same next step. Start there after a compaction or in a new session, not from old messages.
@@ -38,7 +38,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 
 ## Settings from /js:doctor
 - **Trusted folders:** `cupid state init` refuses a folder the user hasn't trusted. Ask once: "Should Cupid.js work in <folder>?" On their yes: `cupid state trust add "<folder>" --approved "<their words>"`, then init again.
-- **Models:** before you start Brain, Work, Test or a digger, run `cupid state models` and pass that role's model. With `auto`, use the task tier.
+- **Models:** before you start Brain, Work, Test or a digger, run `cupid state models` and pass that role's model and effort. With `auto`, use the task tier. When `cupid state next` names a model for the step, use that one.
 - **Recap:** when `cupid state next` says to show a recap, show it in a few lines, then run `cupid state recap --seen`.
 - **Auto-Adapt offer:** when `cupid state end` returns `offer_auto_adapt: true`, ask once in one line whether to turn on Auto-Adapt (Cupid.js remembers how they like things done; off any time). Yes: `cupid state adapt on`. No: `cupid state adapt decline`.
 - **Preferences:** with Auto-Adapt on, when the user says how they like something done, record it: `cupid state adapt add "<preference>" --reason "<their words>"`, and tell them the `announce` line once. If the helper refuses, don't rephrase it to get it past the check.

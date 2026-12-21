@@ -31,6 +31,5 @@ Doctor is cheap on purpose: the helper does the checking, you only show what it 
 
 Rules:
 - Lead's own model is the session's: point the user to `/model`.
-- A stored effort is shown as "not applied yet". Say so; don't promise it works.
 - Install one item at a time, each with its own yes. Never install without one.
 - Auto-Adapt is about this user and project. It never changes a check, verdict, lock or approval. The helper refuses those.
