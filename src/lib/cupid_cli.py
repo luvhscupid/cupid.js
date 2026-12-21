@@ -44,11 +44,11 @@ SPEC_FIRST_LINE = "Requires /js:exec"
 TRIVIAL_CHECK = re.compile(
     r"""^\s*(
         true | : | exit(\s+0)? | echo(\s.*)? | printf(\s.*)? |
-        python3?\s+-c\s+(['"]?)\s*(pass)?\s*\5 |
-        node\s+-e\s+(['"])\s*\7
+        (py|python3?)(\s+-3)?\s+-c\s+(?P<q1>['"]?)(\s*(pass|import\s+(sys|os|re|json|math)(\s*,\s*(sys|os|re|json|math))*)?\s*;?)*\s*(?P=q1) |
+        node\s+-e\s+(?P<q2>['"])[\s;]*(?P=q2)
     )\s*;?\s*$""",
     re.VERBOSE,
-)
+)  # a blocklist always has holes; red-first (a change check must fail on the base tree) is the real catch
 
 # File names that only Cupid's roles write; outside Cupid's folders they are strays.
 CUPID_FILE_NAMES = {
@@ -77,14 +77,39 @@ def project_root(start: Path | None = None) -> Path:
 
 def _installed_layout() -> tuple[Path, str] | None:
     """(plugins folder, plugin id) when this file runs from an installed copy:
-    <plugins>/cache/<marketplace>/<name>/<version>/lib/cupid_cli.py. None for a --plugin-dir or dev copy."""
-    p = Path(__file__).resolve().parent.parent  # the version folder
-    try:
-        if p.parent.parent.parent.name == "cache":
-            return p.parent.parent.parent.parent, f"{p.parent.name}@{p.parent.parent.name}"
-    except IndexError:
-        pass
+    <plugins>/cache/<marketplace>/<name>/<version>/lib/cupid_cli.py. None for a --plugin-dir or dev copy.
+    The `cache` folder is looked for among the parents rather than at a fixed depth, and the plugins folder must
+    look like Claude Code's (installed_plugins.json or known_marketplaces.json), so a folder that only happens to be
+    called cache doesn't count."""
+    here = Path(__file__).resolve().parent.parent  # the plugin's own folder (the version folder when installed)
+    parts = [here, *here.parents]
+    for i, p in enumerate(parts):
+        if p.name == "cache" and i >= 2:
+            plugins = p.parent
+            if any((plugins / n).exists() for n in ("installed_plugins.json", "known_marketplaces.json")) or i == 3:
+                name, market = parts[i - 2].name, parts[i - 1].name
+                return plugins, f"{name}@{market}"
     return None
+
+
+DEV_POINTERS = ".dev-data-dirs.json"  # in the default data folder: plugin folder -> the data folder its hooks got
+
+
+def _dev_pointer(plugin_root: Path, record: Path | None = None) -> Path | None:
+    """A --plugin-dir copy: hooks get CLAUDE_PLUGIN_DATA and the Bash tool doesn't, so the hooks leave a note of
+    that folder and the helper run from Bash reads it, and both use one folder."""
+    f = Path.home() / ".claude" / "plugins" / "data" / "js" / DEV_POINTERS
+    known = read_json(f, {}) or {}
+    if record is not None:
+        if known.get(str(plugin_root)) != str(record):
+            known[str(plugin_root)] = str(record)
+            try:
+                write_json(f, known)
+            except OSError:
+                pass
+        return record
+    v = known.get(str(plugin_root))
+    return Path(v) if v else None
 
 
 def base_data_dir() -> Path:
@@ -98,9 +123,10 @@ def base_data_dir() -> Path:
         new = (lay[0] / "data" / re.sub(r"[^A-Za-z0-9_-]", "-", lay[1])).resolve()
         _adopt_old_data(new, (lay[0] / "data" / "js").resolve())
         return new
+    plugin_root = Path(__file__).resolve().parent.parent
     if os.environ.get("CLAUDE_PLUGIN_DATA"):  # a --plugin-dir copy run from a hook
-        return Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve()
-    return (Path.home() / ".claude" / "plugins" / "data" / "js").resolve()
+        return _dev_pointer(plugin_root, Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve())
+    return _dev_pointer(plugin_root) or (Path.home() / ".claude" / "plugins" / "data" / "js").resolve()
 
 
 def _adopt_old_data(new: Path, old: Path) -> None:
@@ -158,7 +184,9 @@ def in_cupid_folders(path: Path, root: Path) -> bool:
 
 
 def _git(args, cwd: Path, check=True) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # core.quotepath=off: git prints non-ASCII paths as they are (UTF-8) instead of octal escapes
+    r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(cwd), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -217,14 +245,28 @@ class LockTimeout(Exception):
     pass
 
 
-LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds; locks only cover a read-modify-write, never a long command
+LOCK_WAIT, LOCK_STALE, LOCK_STALE_ALIVE = 10.0, 30.0, 300.0  # seconds; a lock only covers one read-modify-write
+
+
+def _holder_alive(lock: Path) -> bool:
+    """POSIX only: is the process that took the lock still running? On Windows os.kill would end the process, so
+    there the age alone decides."""
+    if os.name == "nt":
+        return False
+    try:
+        pid = int(json.loads(lock.read_text(encoding="utf-8")).get("pid"))
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 @contextmanager
 def locked(p: Path):
     """Exclusive lock for one read-modify-write of `p` (short-lived).
     Parallel hooks (a swarm of diggers stopping at once) otherwise overwrite each other's updates. A lock older than
-    LOCK_STALE belongs to a process that died mid-update and is cleared; no PID probing, which isn't safe on Windows."""
+    LOCK_STALE whose process is gone (POSIX) died mid-update and is cleared; a live holder keeps it up to
+    LOCK_STALE_ALIVE. Windows has no safe process probe, so there the age alone decides."""
     lock = p.with_name(p.name + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + LOCK_WAIT
@@ -234,8 +276,9 @@ def locked(p: Path):
             break
         except FileExistsError:
             try:
-                if time.time() - lock.stat().st_mtime > LOCK_STALE:
-                    lock.unlink(missing_ok=True)
+                age = time.time() - lock.stat().st_mtime
+                if age > LOCK_STALE_ALIVE or (age > LOCK_STALE and not _holder_alive(lock)):
+                    lock.unlink(missing_ok=True)  # its process died mid-update (a slow live one keeps it longer)
                     continue
             except OSError:
                 continue
@@ -298,11 +341,45 @@ def check_shell() -> str | None:
     return None
 
 
+# Checks get only these variables (plus LC_* and XDG_*), so a check can't read the session's tokens and keys by
+# accident. Toolchains find themselves through these; anything else goes in the `check_env` setting
+# (`cupid state settings set check_env NAME,OTHER_*`, or `*` for the whole environment as before 0.4.8).
+CHECK_ENV = {
+    "PATH", "PATHEXT", "HOME", "USER", "USERNAME", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ", "PWD",
+    "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "APPDATA",
+    "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
+    "HOMEDRIVE", "HOMEPATH", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "MSYSTEM", "CI",
+    "VIRTUAL_ENV", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PYTHONPATH", "PYTHONHOME", "PYTHONIOENCODING", "PYTHONUTF8",
+    "NODE_PATH", "NVM_DIR", "NVM_BIN", "PNPM_HOME", "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE", "GOFLAGS",
+    "CARGO_HOME", "RUSTUP_HOME", "JAVA_HOME", "GRADLE_USER_HOME", "MAVEN_HOME", "M2_HOME", "DOTNET_ROOT",
+    "RBENV_ROOT", "GEM_HOME", "GEM_PATH", "BUNDLE_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+}
+CHECK_ENV_PREFIXES = ("LC_", "XDG_")
+
+
+def check_env(root: Path | None = None) -> dict[str, str]:
+    """The environment a check runs with: the allowlist above plus the user's `check_env` names."""
+    try:
+        import cupid_doctor
+        extra = cupid_doctor.merged(root or project_root())[0].get("check_env") or []
+    except Exception:  # settings unreadable: the safe default, never the whole environment
+        extra = []
+    extra = [str(x) for x in extra] if isinstance(extra, list) else []
+    if "*" in extra:
+        return dict(os.environ)
+    exact = CHECK_ENV | {x for x in extra if not x.endswith("*")}
+    prefixes = CHECK_ENV_PREFIXES + tuple(x[:-1] for x in extra if x.endswith("*") and len(x) > 1)
+    upper = {x.upper() for x in exact}  # Windows variable names aren't case sensitive
+    return {k: v for k, v in os.environ.items()
+            if k in exact or (os.name == "nt" and k.upper() in upper) or k.startswith(prefixes)}
+
+
 def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> dict:
     """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
     # PYTHONDONTWRITEBYTECODE: a .pyc left by an earlier run can shadow a same-size edit made in the same second.
-    env = {**os.environ, "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
+    env = {**check_env(), "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
            "PYTHONDONTWRITEBYTECODE": "1"}
     start = _dt.datetime.now()
     bash = check_shell()
@@ -388,8 +465,37 @@ def active_run(root: Path) -> Path | None:
     return rd if rd.is_dir() else None
 
 
+SCHEMA_VERSION = 1  # run.json's layout; a run without the field is 0 (made before 0.4.8)
+
+
 def run_meta(rd: Path) -> dict:
-    return read_json(rd / "run.json", {}) or {}
+    meta = read_json(rd / "run.json", {}) or {}
+    if int(meta.get("schema_version", 0) or 0) > SCHEMA_VERSION:
+        die(f"{rd.name} was made by a newer Cupid.js (run.json schema {meta['schema_version']}, this helper knows "
+            f"{SCHEMA_VERSION}); update the plugin before you go on")
+    return meta
+
+
+MIGRATIONS = {0: lambda m: None}  # 0 -> 1 only adds the version field; later layouts add a step here
+
+
+def state_migrate(root: Path) -> int:
+    """Bring every run's run.json up to this helper's schema, one step at a time, and log each step."""
+    done = []
+    runs = cupid_dir(root) / "runs"
+    for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
+        def up(m):
+            v = int(m.get("schema_version", 0) or 0)
+            while v < SCHEMA_VERSION:
+                MIGRATIONS[v](m)
+                v += 1
+                m["schema_version"] = v
+                m.setdefault("log", []).append({"at": now(), "step": f"migrated run.json to schema {v}"})
+                done.append(f"{rd.name}: schema {v}")
+        if (rd / "run.json").exists() and int((read_json(rd / "run.json", {}) or {}).get("schema_version", 0) or 0) < SCHEMA_VERSION:
+            update_json(rd / "run.json", up)
+    out({"schema_version": SCHEMA_VERSION, "migrated": done})
+    return 0
 
 
 def save_meta(rd: Path, meta: dict) -> None:
@@ -914,9 +1020,19 @@ def tree_dir(rd: Path, root: Path) -> Path:
     return wt if wt.exists() else root
 
 
+_ANCESTOR: dict[tuple[str, str, str], bool] = {}  # one helper call asks the same pairs many times
+
+
 def is_ancestor(a: str, b: str, cwd: Path) -> bool:
-    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(cwd),
-                          capture_output=True).returncode == 0
+    """Commit hashes don't change meaning, so a full-hash answer is cached for the rest of this call."""
+    key = (a, b, str(cwd))
+    if key not in _ANCESTOR:
+        ok = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(cwd),
+                            capture_output=True).returncode == 0
+        if len(a) == 40 and len(b) == 40:
+            _ANCESTOR[key] = ok
+        return ok
+    return _ANCESTOR[key]
 
 
 # ---------------------------------------------------------------- cupid state
@@ -956,6 +1072,10 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "rollback":  # after the run ended: takes the run name, defaults to the last one
+        return state_rollback(root, a)
+    if sub == "migrate":
+        return state_migrate(root)
     if sub == "confirm":  # works with or without a run: diggers can serve /js:read and /js:think too
         return state_confirm(root, a)
     if sub == "show":
@@ -1064,7 +1184,8 @@ def state_init(root: Path, a) -> int:
             (rd / sub).mkdir(parents=True)
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
         (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
-        meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief"}
+        meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief",
+                "schema_version": SCHEMA_VERSION}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if cupid_doctor.unseen_recap(root):  # the user has moved on to a new run: an old recap would only be noise
@@ -1253,9 +1374,71 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- the seal: helper state kept outside the repo
+# The gate files live in the run folder, where any role with Bash could rewrite them. The helper keeps a second copy
+# of their hashes in its own data folder, outside the project, and refuses when the two disagree. This detects a
+# rewrite; it can't prevent one by a role that also finds and rewrites the data folder (spec section 7).
+
+
+def seal_path(rd: Path) -> Path:
+    return data_dir() / "seals" / (sha256_bytes(str(rd.resolve()).encode())[:16] + ".json")
+
+
+def seal(rd: Path, change) -> None:
+    def ch(s):
+        s.setdefault("run", rd.name)
+        s.setdefault("project", str(rd.resolve().parent.parent.parent))
+        change(s)
+    update_json(seal_path(rd), ch)
+
+
+def seal_file(rd: Path, kind: str, p: Path) -> None:
+    """Record the hash of a file only the helper writes: spec.lock, accept.lock, an evidence record."""
+    h = sha256_file(p)
+    if kind == "evidence":
+        seal(rd, lambda s: s.setdefault("evidence", {}).__setitem__(p.name, h))
+    else:
+        seal(rd, lambda s: s.__setitem__(kind, h))
+
+
+def seal_problems(rd: Path, meta: dict | None = None) -> list[str]:
+    meta = run_meta(rd) if meta is None else meta
+    if int(meta.get("schema_version", 0) or 0) < 1:
+        return []  # a run from before 0.4.8 has no seal
+    s = read_json(seal_path(rd), None)
+    if not isinstance(s, dict):
+        return ["the helper's own record of this run (outside the project) is missing, so its locks and evidence "
+                "can't be trusted"] if (rd / "spec.lock").exists() else []
+    problems = []
+    for kind in ("spec.lock", "accept.lock"):
+        if s.get(kind):
+            p = rd / kind
+            if not p.is_file():
+                problems.append(f"{kind} was deleted outside the helper")
+            elif sha256_file(p) != s[kind]:
+                problems.append(f"{kind} was changed outside the helper")
+    sealed_ev = s.get("evidence") or {}
+    for name, h in sealed_ev.items():
+        p = rd / "evidence" / name
+        if not p.is_file():
+            problems.append(f"evidence/{name} was deleted outside the helper")
+        elif sha256_file(p) != h:
+            problems.append(f"evidence/{name} was changed outside the helper")
+    for p in (rd / "evidence").glob("*.json") if (rd / "evidence").is_dir() else []:
+        if p.name not in sealed_ev:
+            problems.append(f"evidence/{p.name} wasn't written by the helper")
+    gone = [k for k in (s.get("locked") or {}) if (meta.get("locked") or {}).get(k) != "FAIL"]
+    if gone:
+        problems.append(f"FAIL locks removed from run.json outside the helper: {', '.join(sorted(gone))}")
+    for task, n in (meta.get("extra_tries") or {}).items():
+        if int(n) > int((s.get("extra_tries") or {}).get(task, 0)):
+            problems.append(f"extra tries for {task} were added outside the helper (they need the user's yes)")
+    return problems
+
+
 def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
     """Why the run can't land yet. The run verdict is the proof; task verdicts are the path to it."""
-    problems = []
+    problems = seal_problems(rd, meta)
     lv = latest_verdicts(rd)
     for t in task_ids(rd):
         if t not in lv:
@@ -1293,10 +1476,13 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         out({"merged": False, "problems": problems})
         return 1
     ev = read_json(rd / "evidence" / f"{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", {}) or {}
+    before = _git(["rev-parse", "HEAD"], cwd=root)
     _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
           f"cupid: merge run {meta['id']}"], cwd=root)
     landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     meta["merged"] = now()
+    meta["merge_commit"] = _git(["rev-parse", "HEAD"], cwd=root)  # what `cupid state rollback` reverts
+    meta["merged_onto"] = before
     sizes = task_sizes(rd)
     if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
         meta["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
@@ -1306,6 +1492,43 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
     out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": meta["landed_tree_matches_verdict"]})
     return 0 if meta["landed_tree_matches_verdict"] else 1
+
+
+def state_rollback(root: Path, a) -> int:
+    """Undo a merged run with `git revert` of its merge commit: a new commit on top, history untouched (never a
+    reset). The user's yes is recorded, like every other step that changes their branch."""
+    st = read_json(state_file(root), {}) or {}
+    name = a.slug or st.get("last")
+    if not name or not re.fullmatch(r"[\w.-]+", name):
+        die("give the run to roll back: cupid state rollback <run> --approved \"<their words>\"", 2)
+    rd = cupid_dir(root) / "runs" / name
+    meta = run_meta(rd) if rd.is_dir() else {}
+    mc = meta.get("merge_commit")
+    if not mc:
+        die(f"{name} has no recorded merge commit (not merged, or merged before 0.4.8); revert it by hand with "
+            "git revert -m 1 <merge commit>")
+    if meta.get("rolled_back"):
+        die(f"{name} was already rolled back by {meta['rolled_back'].get('commit', '?')[:8]}")
+    if not is_ancestor(mc, _git(["rev-parse", "HEAD"], cwd=root), root):
+        die(f"the merge commit {mc[:8]} isn't in this branch's history; switch to the branch it was merged into")
+    if _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False):
+        die("your working tree has uncommitted changes; commit or stash them first, so the revert is the only change")
+    if not (a.approved or "").strip():
+        die(f'rolling back {name} reverts merge {mc[:8]} on your branch: cupid state rollback {name} '
+            '--approved "<their words>"', 2)
+    r = subprocess.run(["git", *identity_args(root, MERGE_IDENTITY), "revert", "-m", "1", "--no-edit", mc],
+                       cwd=str(root), capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["git", "revert", "--abort"], cwd=str(root), capture_output=True)
+        die(f"git revert stopped (conflict with later commits?), nothing changed: {r.stderr.strip()[:300]}")
+    commit = _git(["rev-parse", "HEAD"], cwd=root)
+
+    def mark(m):
+        m["rolled_back"] = {"at": now(), "commit": commit, "user": a.approved.strip()[:300]}
+        m.setdefault("log", []).append({"at": now(), "step": f"decision: rolled back (user: {a.approved.strip()[:120]})"})
+    update_json(rd / "run.json", mark)
+    out({"rolled_back": name, "reverted": mc, "revert_commit": commit})
+    return 0
 
 
 def state_rebase(root: Path, rd: Path, meta: dict) -> int:
@@ -1621,6 +1844,8 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
     lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
     meta["accept_lock"] = sha256_file(lockf)
     save_meta(rd, meta)
+    seal_file(rd, "accept.lock", lockf)
+    seal_file(rd, "evidence", rd / "evidence" / "base.json")
     out({"locked": True, "accept_lock": meta["accept_lock"], "checks": len(spec["checks"]),
          "red_first": {k: v["exit"] for k, v in base_runs.items()}})
     return 0
@@ -1890,7 +2115,8 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
     if subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=str(wt), capture_output=True).returncode != 0:
         return [], ["pytest isn't installed, so Work's tests weren't run on the old code"]
     timeout = float(load_checks(rd).get("timeout", 300))
-    env = {**os.environ, "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**check_env(), "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}  # the same allowlist as checks
+
     def pytest(cwd: Path) -> int | str:
         try:
             return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py], cwd=str(cwd),
@@ -1934,17 +2160,17 @@ def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> t
             added_code += int(parts[0])
     code = [f for f in files if is_code_file(f)]
     suite = has_test_suite(wt, since) if since else None
-    if suite and code and added_code:  # pure deletions and moves add no lines: they need no new test
-        tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
-                 TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")]
-        if not tests:
-            problems.append(f"{task} changed code ({', '.join(code[:3])}) but added no test: the project has tests "
-                            f"({suite}), so add or update a test function for the behaviour you changed (docs, "
-                            "config and pure deletions need none)")
-        else:
-            tp, tf = red_first_work_tests(rd, wt, since, tests)
-            problems += tp
-            flags += tf
+    tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
+             TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")] \
+        if since and code and added_code else []
+    if suite and code and added_code and not tests:  # pure deletions and moves add no lines: they need no new test
+        problems.append(f"{task} changed code ({', '.join(code[:3])}) but added no test: the project has tests "
+                        f"({suite}), so add or update a test function for the behaviour you changed (docs, "
+                        "config and pure deletions need none)")
+    elif tests:  # Work's tests are run red-first whenever it wrote some, also in a project that had none before
+        tp, tf = red_first_work_tests(rd, wt, since, tests)
+        problems += tp
+        flags += tf
     declared = declared_deps(rd)
     if declared:  # with deps.txt empty, any manifest change already fails above
         extra = undeclared_deps(wt, since, files, declared)
@@ -2034,6 +2260,8 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
                 m.setdefault("extra_tries", {})[task] = int(m.get("extra_tries", {}).get(task, 0)) + 1
                 m.setdefault("log", []).append({"at": now(), "step": f"decision: extra try for {task} (user: {_ARGS.approved})"})
             update_json(rd / "run.json", more)
+            seal(rd, lambda s: s.setdefault("extra_tries", {}).__setitem__(
+                task, int((s.get("extra_tries") or {}).get(task, 0)) + 1))
             meta = run_meta(rd)
     lock = read_json(rd / "spec.lock", {}) or {}
     if lock.get("deps_sha256") and (rd / "deps.txt").exists() and sha256_file(rd / "deps.txt") != lock["deps_sha256"]:
@@ -2122,6 +2350,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now()}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
+    seal_file(rd, "evidence", f)
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
          "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems,
          **({"flags": flags} if flags else {})})
@@ -2213,6 +2442,7 @@ def cmd_lock(a) -> int:
             save_meta(rd, meta)
         lock["approved"] = a.approved.strip()[:300]
         write_json(rd / "spec.lock", lock)
+        seal_file(rd, "spec.lock", rd / "spec.lock")
         log_step(rd, f"decision: spec frozen (user: {lock['approved'][:120]})")
         out(lock)
         return 0
@@ -2337,7 +2567,11 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         elif ev and ev.get("accept_lock") != acc["accept_lock"]:
             reasons.append("the evidence was made under a different lock of the checks")
 
-    if verdict == "PASS" and not reasons and run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}") == "FAIL":
+    if verdict in ("PASS", "FAIL"):
+        reasons += seal_problems(rd)
+    sealed_locks = (read_json(seal_path(rd), {}) or {}).get("locked") or {}
+    if verdict == "PASS" and not reasons and "FAIL" in (run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}"),
+                                                        sealed_locks.get(f"{task}-{data.get('try')}")):
         # Locked outcome: asking Test again until it says PASS is not a new try.
         reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
     if verdict == "PASS" and ev is not None and not reasons:
@@ -2427,6 +2661,7 @@ def note_locked(rd: Path, results: list[dict]) -> None:
         def add(meta):
             meta.setdefault("locked", {}).update({k: "FAIL" for k in fails})
         update_json(rd / "run.json", add)
+        seal(rd, lambda s: s.setdefault("locked", {}).update({k: "FAIL" for k in fails}))
 
 
 def reuse_candidate(root: Path, rd: Path) -> Path | None:
@@ -2498,6 +2733,45 @@ def verdict_reuse(root: Path, rd: Path) -> int:
     return 0
 
 
+def verdict_fix(p: Path) -> int:
+    """Repair only the types and spelling of a verdict a weak model wrote ("2" for 2, "pass" for PASS, a string
+    where a list goes). It never changes what the verdict says, so it needs no one's yes; check it afterwards."""
+    data = read_json(p)
+    if not isinstance(data, dict):
+        die(f"{p.name} isn't a JSON object; that needs rewriting, not a fix")
+    fixed = []
+
+    def note(k, old, new):
+        if old != new:
+            fixed.append(f"{k}: {json.dumps(old)} -> {json.dumps(new)}")
+        return new
+    if isinstance(data.get("try"), str) and data["try"].strip().isdigit():
+        data["try"] = note("try", data["try"], int(data["try"].strip()))
+    if isinstance(data.get("verdict"), str) and data["verdict"].strip().upper() in VERDICTS:
+        data["verdict"] = note("verdict", data["verdict"], data["verdict"].strip().upper())
+    if isinstance(data.get("task"), str):
+        data["task"] = note("task", data["task"], data["task"].strip().upper())
+    for k in ("criteria", "missed", "left_to_do", "review"):
+        v = data.get(k)
+        if v is None and k != "review":
+            data[k] = note(k, v, [])
+        elif isinstance(v, (str, dict)) and v != "":
+            data[k] = note(k, v, [v])
+        elif v == "":
+            data[k] = note(k, v, [])
+    for c in data.get("criteria") or []:
+        if isinstance(c, dict) and isinstance(c.get("result"), str):
+            r = c["result"].strip().lower().replace(" ", "_").replace("-", "_")
+            if r in RESULTS:
+                c["result"] = note(f"{c.get('id')} result", c["result"], r)
+        if isinstance(c, dict) and isinstance(c.get("id"), str):
+            c["id"] = note("criterion id", c["id"], c["id"].strip().upper())
+    if fixed:
+        write_json(p, data)
+    out({"fixed": fixed, "next": f"cupid verdict check {p}"})
+    return 0
+
+
 def cmd_verdict(a) -> int:
     root = project_root()
     rd = active_run(root)
@@ -2505,6 +2779,10 @@ def cmd_verdict(a) -> int:
         if not rd:
             die("no active run")
         return verdict_reuse(root, rd)
+    if a.action == "fix":
+        if not a.file:
+            die("give the verdict file: cupid verdict fix verdict/T1-1.json", 2)
+        return verdict_fix(Path(a.file).resolve())
     if a.action == "run":
         if not rd:
             die("no active run")
@@ -2564,14 +2842,59 @@ def cmd_tidy(a) -> int:
     leftovers, removed = [], []
     runs = cd / "runs"
     active = (read_json(state_file(root), {}) or {}).get("active")
+    wt_notes = {}
+    if a.apply:
+        _git(["worktree", "prune"], cwd=root, check=False)  # forget worktrees whose folder is already gone
+    known = {str(Path(ln[9:]).resolve()) for ln in _git(["worktree", "list", "--porcelain"], cwd=root,
+                                                         check=False).splitlines() if ln.startswith("worktree ")}
     for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
-        if rd.name != active and (rd / "wt").exists():
-            leftovers.append(str(rd / "wt"))
-            if a.apply:  # the branch keeps the commits; only a clean worktree is removed
-                r = subprocess.run(["git", "worktree", "remove", str(rd / "wt")], cwd=str(root), capture_output=True)
-                if r.returncode == 0:
-                    removed.append(str(rd / "wt"))
+        wt = rd / "wt"
+        if rd.name == active or not wt.exists():
+            continue
+        leftovers.append(str(wt))
+        if str(wt.resolve()) not in known:  # a folder git no longer tracks: nothing in it is a commit
+            wt_notes[str(wt)] = "git no longer knows this worktree; --apply moves the folder to the trash"
+            if a.apply:
+                moved_wt = data_dir() / "trash" / now().replace(":", "") / f"{rd.name}-wt"
+                moved_wt.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(wt), moved_wt)
+                removed.append(str(wt))
+            continue
+        if _git(["status", "--porcelain"], cwd=wt, check=False):
+            wt_notes[str(wt)] = "has uncommitted or untracked files, so it's kept; look inside, then remove it by hand"
+            continue
+        wt_notes[str(wt)] = "clean; --apply removes it (the run branch keeps the commits)"
+        if a.apply:
+            r = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=str(root), capture_output=True, text=True)
+            if r.returncode == 0:
+                removed.append(str(wt))
+            else:
+                wt_notes[str(wt)] = f"git refused to remove it: {r.stderr.strip()[:200]}"
+    # Temp files a killed process left (write_text_atomic's `.<name>.<pid>.tmp`), older than an hour.
+    temps = [p for base in (cd, data_dir()) if base.is_dir() for p in base.rglob(".*.tmp")
+             if re.fullmatch(r"\..+\.\d+\.tmp", p.name) and time.time() - p.stat().st_mtime > 3600
+             and "wt" not in p.relative_to(base).parts]
+    old_runs = []
+    if a.older_than is not None:  # retention is opt-in: nothing old is touched unless asked
+        cutoff = time.time() - a.older_than * 86400
+        for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
+            m = read_json(rd / "run.json", {}) or {}
+            if rd.name == active or not m.get("ended") or (rd / "wt").exists():
+                continue  # active, unfinished, or still holding a worktree: never
+            if max((p.stat().st_mtime for p in rd.rglob("*")), default=rd.stat().st_mtime) < cutoff:
+                old_runs.append(rd)
     moved = []
+    if a.apply and (temps or old_runs):
+        trash = data_dir() / "trash" / now().replace(":", "")
+        trash.mkdir(parents=True, exist_ok=True)
+        notes = []
+        for p in temps + old_runs:
+            dest = trash / f"{len(moved):03d}-{p.name}"
+            shutil.move(str(p), dest)
+            moved.append(str(p))
+            notes.append(f"{dest.name}: {p} ({'finished run older than the limit' if p in old_runs else 'temp file a killed process left'})")
+        with (trash / "notes.txt").open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(notes) + "\n")
     if a.apply and strays:  # duplicates are only flagged: run folders may legitimately repeat a file
         trash = data_dir() / "trash" / now().replace(":", "")
         trash.mkdir(parents=True, exist_ok=True)
@@ -2581,10 +2904,12 @@ def cmd_tidy(a) -> int:
             shutil.move(str(p), dest)
             moved.append(str(p))
             notes.append(f"{dest.name}: {p} ({why})")
-        (trash / "notes.txt").write_text("\n".join(notes) + "\n", encoding="utf-8")
-    out({"strays": [str(s) for s in strays], "duplicates": [[str(d), str(o)] for d, o in dupes],
+        with (trash / "notes.txt").open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(notes) + "\n")
+    out({"strays": [str(s) for s in strays], "stale_temp_files": [str(p) for p in temps],
+         "old_runs": [str(p) for p in old_runs], "duplicates": [[str(d), str(o)] for d, o in dupes],
          "empty_folders": [str(e) for e in empty], "moved_to_trash": moved,
-         "leftover_worktrees": leftovers, "removed_worktrees": removed})
+         "leftover_worktrees": leftovers, "worktree_notes": wt_notes, "removed_worktrees": removed})
     return 0
 
 
@@ -2822,38 +3147,66 @@ def hook_folders(event: dict, root: Path) -> int:
     return 0
 
 
-def transcript_usage(path: str | None) -> dict | None:
-    """Sum token usage from a Claude Code transcript (JSONL), counting each API message once."""
+def transcript_usage(path: str | None, cache_dir: Path | None = None) -> dict | None:
+    """Sum token usage from a Claude Code transcript (JSONL), counting each API message once.
+    With cache_dir, the sums and the byte offset read so far are kept there, so the next call reads only what the
+    transcript gained since (Lead's transcript grows all run; re-reading it whole on every hook was slow)."""
     if not path or not Path(path).is_file():
         return None
-    seen, tot, models, context = set(), {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}, set(), 0
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            msg = obj.get("message") if isinstance(obj, dict) else None
-            if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
-                continue
-            key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
-            if key in seen:
-                continue
-            seen.add(key)
-            u = msg["usage"]
-            tot["input"] += int(u.get("input_tokens") or 0)
-            tot["output"] += int(u.get("output_tokens") or 0)
-            tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
-            tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
-            # The biggest prompt one call sent: what the context window held at its fullest.
-            context = max(context, int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
-                          + int(u.get("cache_read_input_tokens") or 0))
-            if msg.get("model"):
-                models.add(msg["model"])
-    tot["total"] = sum(tot.values())
-    tot["models"] = sorted(models)
-    tot["context"] = context  # not part of total: a peak, not a sum
-    return tot
+    empty = {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
+    state = {"offset": 0, "tot": dict(empty), "models": [], "context": 0, "recent": []}
+    cf = cache_dir / (sha256_bytes(str(Path(path).resolve()).encode())[:16] + ".json") if cache_dir else None
+    if cf:
+        old = read_json(cf, None)
+        if isinstance(old, dict) and old.get("path") == str(path) and 0 <= int(old.get("offset", 0)) <= Path(path).stat().st_size:
+            state.update({k: old[k] for k in state if k in old})
+    tot, models, context = {**empty, **state["tot"]}, set(state["models"]), int(state["context"])
+    recent = list(state["recent"])  # ids repeat on the lines of one streamed message, so the last few are enough
+    seen = set(recent)
+    with open(path, "rb") as fh:
+        fh.seek(int(state["offset"]))
+        data = fh.read()
+    end = data.rfind(b"\n") + 1  # stop at the last complete line; a half-written one is read next time
+    if end < len(data):  # a last line with no newline counts if it's whole JSON (the transcript just ended there)
+        try:
+            json.loads(data[end:].decode("utf-8", errors="replace"))
+            end = len(data)
+        except ValueError:
+            pass
+    for raw in data[:end].splitlines():
+        try:
+            obj = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        msg = obj.get("message") if isinstance(obj, dict) else None
+        if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+            continue
+        key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
+        if key in seen:
+            continue
+        seen.add(key)
+        recent.append(key)
+        u = msg["usage"]
+        tot["input"] += int(u.get("input_tokens") or 0)
+        tot["output"] += int(u.get("output_tokens") or 0)
+        tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
+        tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
+        # The biggest prompt one call sent: what the context window held at its fullest.
+        context = max(context, int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                      + int(u.get("cache_read_input_tokens") or 0))
+        if msg.get("model"):
+            models.add(msg["model"])
+    if cf:
+        try:
+            write_json(cf, {"path": str(path), "offset": int(state["offset"]) + end, "tot": tot,
+                            "models": sorted(models), "context": context, "recent": recent[-200:]})
+        except OSError:
+            pass
+    res = dict(tot)
+    res["total"] = sum(tot.values())
+    res["models"] = sorted(models)
+    res["context"] = context  # not part of total: a peak, not a sum
+    return res
 
 
 def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
@@ -2889,7 +3242,7 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
         except ValueError:
             fresh = False
         if not fresh:
-            record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path")))
+            record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache"))
     if role_of(event) != "test":
         return 0
     marker = rd / ".verdicts-checked"
@@ -2929,7 +3282,7 @@ def hook_session_end(event: dict, root: Path) -> int:
     # Only a session that ran Cupid's roles in this run counts as its Lead (SubagentStop wrote its key first);
     # a doctor or unrelated session ending in the same project leaves the run's tokens alone.
     if rd and rd.is_dir() and key in (read_json(rd / "tokens.json", {}) or {}):
-        record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path")))
+        record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache"))
     return 0
 
 
@@ -2988,7 +3341,7 @@ def main(argv=None) -> int:
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
-                                              "cache", "compress", "nudge"])
+                                              "cache", "compress", "nudge", "rollback", "migrate"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -3021,7 +3374,7 @@ def main(argv=None) -> int:
     lk.set_defaults(fn=cmd_lock)
 
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
-    vd.add_argument("action", choices=["check", "run", "reuse"])
+    vd.add_argument("action", choices=["check", "run", "reuse", "fix"])
     vd.add_argument("file", nargs="?")
     vd.add_argument("--extra-try", action="store_true")
     vd.add_argument("--approved")
@@ -3029,6 +3382,8 @@ def main(argv=None) -> int:
 
     td = sp.add_parser("tidy", help="flag stray files, duplicates and empty folders")
     td.add_argument("--apply", action="store_true", help="move stray Cupid files to Cupid's trash")
+    td.add_argument("--older-than", type=float, metavar="DAYS",
+                    help="also list finished runs older than DAYS (moved to the trash with --apply); off by default")
     td.set_defaults(fn=cmd_tidy)
 
     lc = sp.add_parser("local", help="run a tiny job on the local model, falling back to Haiku")

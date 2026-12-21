@@ -22,7 +22,7 @@ AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medi
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
-            "allow_agents": []}
+            "allow_agents": [], "check_env": []}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -36,7 +36,8 @@ TOOLS = {
                 "install": {"brew": "brew install codanna",
                             "unix": "curl -fsSL --proto '=https' --tlsv1.2 https://install.codanna.sh | sh",
                             "windows": None},
-                "guide": "Codanna's installation guide (docs.codanna.sh) lists the Windows and Cargo options"},
+                "guide": "on Windows: `cargo install codanna --locked` if Rust is installed, otherwise the PowerShell "
+                         "installer in Codanna's installation guide (docs.codanna.sh)"},
     "context-mode": {"what": "keeps big tool output out of context (required)", "bin": "context-mode",
                      "version": ["--version"], "install": {"any": "npm i -g context-mode"},
                      "guide": "then run its Claude Code setup"},
@@ -121,8 +122,14 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
     elif key == "allow_agents":  # other subagents allowed to write in the project during a run (default: none)
         names = [] if value.strip().lower() in ("none", "") else [x.strip() for x in value.split(",") if x.strip()]
         C.update_json(path, lambda d: d.__setitem__("allow_agents", names))
+    elif key == "check_env":  # extra variables checks may see (NAME, PREFIX_*, or * for all); default: the allowlist
+        names = [] if value.strip().lower() in ("none", "") else [x.strip() for x in value.split(",") if x.strip()]
+        bad = [n for n in names if not re.fullmatch(r"\*|[A-Za-z_][A-Za-z0-9_()]*\*?", n)]
+        if bad:
+            C.die(f"not a variable name: {', '.join(bad)}")
+        C.update_json(path, lambda d: d.__setitem__("check_env", names))
     else:
-        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home or allow_agents")
+        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home, allow_agents or check_env")
     return merged(root)[0]
 
 
@@ -346,12 +353,37 @@ def _version(cmd: list[str]) -> str:
         return ""
 
 
+MIN_CLAUDE_CODE = (2, 1, 296)  # the oldest with every field Cupid.js uses (autoCompactWindow in an agent file)
+
+
+def claude_version_row() -> dict:
+    exe = shutil.which("claude")
+    if not exe:
+        return _line("claude code", "ok", "version not checked (claude isn't on PATH here)", "")
+    cmd = ["cmd", "/c", exe, "--version"] if exe.lower().endswith((".cmd", ".bat")) else [exe, "--version"]
+    text = _version(cmd)
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
+    if not m:
+        return _line("claude code", "ok", f"version not read ({text or 'no output'})", "")
+    have = tuple(int(x) for x in m.groups())
+    want = ".".join(map(str, MIN_CLAUDE_CODE))
+    if have < MIN_CLAUDE_CODE:
+        return _line("claude code", "broken", f"{m.group(0)}, older than {want}",
+                     "update Claude Code (claude update); older versions miss settings Cupid.js's agents use")
+    return _line("claude code", "ok", f"{m.group(0)} (needs {want} or newer)", "")
+
+
 def is_windows() -> bool:
     return os.name == "nt" or sys.platform.startswith(("win", "cygwin", "msys"))
 
 
+def plugin_version() -> str:
+    p = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+    return str((C.read_json(p, {}) or {}).get("version", "unknown"))
+
+
 def health(root: Path) -> list[dict]:
-    rows = []
+    rows = [_line("cupid.js", "ok", f"version {plugin_version()} ({Path(__file__).resolve().parent.parent})", "")]
     v = sys.version_info
     rows.append(_line("python", "ok" if v >= (3, 9) else "broken", f"{v.major}.{v.minor}.{v.micro}",
                       "" if v >= (3, 9) else "install Python 3.9 or newer"))
@@ -359,9 +391,11 @@ def health(root: Path) -> list[dict]:
     rows.append(_line("git", "ok" if git else "missing", _version(["git", "--version"]) if git else "",
                       "" if git else "install git"))
     if is_windows():
-        bash = shutil.which("bash")
+        bash = C.check_shell()  # never System32's bash.exe (WSL), which checks must not run in
         rows.append(_line("git bash", "ok" if bash else "missing", bash or "",
-                          "" if bash else "install Git for Windows; Claude Code runs hooks through Git Bash"))
+                          "" if bash else "install Git for Windows; Claude Code runs hooks and Cupid.js runs checks "
+                                          "through Git Bash"))
+    rows.append(claude_version_row())
     seen = C.read_json(home() / "hooks-seen.json", {}) or {}
     if not seen:  # hooks also leave tokens in a run: proof they fire even if their timestamp went elsewhere
         runs = sorted((C.cupid_dir(root) / "runs").glob("*/tokens.json")) if C.cupid_dir(root).is_dir() else []
@@ -389,6 +423,10 @@ def health(root: Path) -> list[dict]:
                       "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
                                                   '"<their words>". ' + C.trust_hint(root)))
     allow = merged(root)[0].get("allow_agents") or []
+    env = merged(root)[0].get("check_env") or []
+    rows.append(_line("check env", "ok", ("checks also see: " + ", ".join(env)) if env else
+                      "checks see a short allowlist of variables, not your whole environment "
+                      "(cupid state settings set check_env NAME,PREFIX_*)", ""))
     rows.append(_line("other agents", "ok", ("allowed to write during a run: " + ", ".join(allow)) if allow else
                       "none may write in the project during a run (cupid state settings set allow_agents <type>)", ""))
     return rows
@@ -497,11 +535,20 @@ def install(name: str, approved: str | None) -> dict:
 
 def doctor(root: Path) -> dict:
     eff, src = merged(root)
-    return {"health": health(root), "models": models(root), "skills": skill_rows(), "tools": tool_rows(),
+    rows = health(root)
+    return {"health": rows, "next": next_fix(rows), "models": models(root), "skills": skill_rows(), "tools": tool_rows(),
             "auto_adapt": {"on": eff["auto_adapt"], "source": src.get("auto_adapt", "default"),
                            "preferences": len(read_prefs(prefs_file(root, False))) +
                            len(read_prefs(prefs_file(root, True)))},
             "trusted": trusted(), "home": str(home()), "workspace": eff.get("workspace")}
+
+
+def next_fix(rows: list[dict]) -> str:
+    """One thing to do first, for a new user: the first row that needs a fix, else how to start."""
+    for r in rows:
+        if r["status"] not in ("ok", "installed", "not seen yet") and r["fix"]:
+            return f"{r['name']}: {r['fix']}"
+    return "ready: /js:think to plan something, or /js:exec for a quick fix"
 
 
 def doctor_text(d: dict) -> str:
@@ -510,6 +557,7 @@ def doctor_text(d: dict) -> str:
     for r in d["health"]:
         out.append(f"   {mark.get(r['status'], r['status'])}  {r['name']}: {r['detail']}" + (f"  -> {r['fix']}"
                                                                                            if r["fix"] else ""))
+    out.append("   Next: " + d.get("next", ""))
     out.append("1. Models (role: model:effort, source)  Lead: " + d["models"]["lead"])
     for role, m in d["models"]["roles"].items():
         eff = f":{m['effort']}" if m["effort"] else ""

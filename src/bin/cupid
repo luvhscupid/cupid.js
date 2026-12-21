@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # Cupid.js helper launcher. Claude Code puts this plugin's bin/ on the Bash PATH.
-# Finds a Python 3 and runs the standard-library helper in ../lib.
+# Finds a Python 3.9+ and runs the standard-library helper in ../lib.
+# The version is read from `--version`, which exits before Python finishes starting, so each call costs one full
+# Python start, not two (hooks run this on every edit).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lib="$here/../lib/cupid_cli.py"
-ok='import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+new_enough() {  # "Python 3.12.3" -> yes when 3.9 or newer
+  local v; v="$("$@" --version 2>&1 || true)"
+  [[ "$v" =~ ^Python\ 3\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 9 ))
+}
 # python3 first; on Windows that name can be a Store alias that fails the check, so python and the py launcher follow.
 for py in python3 python; do
-  if command -v "$py" >/dev/null 2>&1 && "$py" -c "$ok" 2>/dev/null; then
+  if command -v "$py" >/dev/null 2>&1 && new_enough "$py"; then
     exec "$py" "$lib" "$@"
   fi
 done
-if command -v py >/dev/null 2>&1 && py -3 -c "$ok" 2>/dev/null; then
+if command -v py >/dev/null 2>&1 && new_enough py -3; then
   exec py -3 "$lib" "$@"
 fi
 echo "cupid: needs Python 3.9 or newer on PATH" >&2
