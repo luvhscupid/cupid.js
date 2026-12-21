@@ -65,6 +65,8 @@ class Project:
         (self.root / "README.md").write_text("demo\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "init")
+        trust = self.cupid("state", "trust", "add", str(self.root), "--approved", "test fixture")
+        assert trust.returncode == 0, trust.stderr
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True,
@@ -170,7 +172,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([p.name for p in (SRC / "bin").iterdir()], ["cupid"])  # bin/ is on PATH
 
     def test_skills(self):
-        modes = {"think", "exec", "read", "install", "evo"}
+        modes = {"think", "exec", "read", "install", "doctor", "evo"}
         for d in (SRC / "skills").iterdir():
             fm = frontmatter(d / "SKILL.md")
             self.assertEqual(fm["name"], d.name)
@@ -1018,6 +1020,145 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.get("/health").json()["ok"], True)
         self.assertEqual(c.post("/tiny", json={"job": "summarise", "text": "x"}).status_code, 503)
         self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
+
+
+class DoctorTests(unittest.TestCase):
+    """/js:doctor (spec 4.6): health, settings per project over global, trusted folders, Auto-Adapt, recap."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def j(self, *args):
+        r = self.p.cupid("state", *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_runs_start_only_in_trusted_folders(self):
+        root = str(self.p.root)
+        self.assertNotEqual(self.p.cupid("state", "trust", "add", "/elsewhere").returncode, 0)  # needs --approved
+        self.j("trust", "remove", root)
+        (self.p.root / ".cupid").mkdir()
+        (self.p.root / ".cupid" / "keep.txt").write_text("kept")
+        r = self.p.cupid("state", "init", "x", "--mode", "think")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("trusted folder", r.stderr)
+        self.assertTrue((self.p.root / ".cupid" / "keep.txt").exists())  # removing trust never deletes data
+        self.assertIn(root, self.j("trust", "add", root, "--approved", "yes")["trusted"])
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "think").returncode, 0)
+        self.assertEqual(self.j("trust", "list")["trusted"], [str(self.p.root.resolve())])
+
+    def test_settings_project_over_global_and_the_model_table(self):
+        self.j("settings", "set", "models.work", "sonnet:high")
+        m = self.j("models")["roles"]
+        self.assertEqual((m["work"]["model"], m["work"]["effort"], m["work"]["source"]), ("sonnet", "high", "global"))
+        self.assertFalse(m["work"]["effort_applied"])  # stored, can't be passed per subagent yet
+        self.assertEqual((m["brain"]["model"], m["brain"]["auto"]), ("opus", True))  # auto is the fixed table
+        self.j("settings", "set", "models.work", "haiku", "--project")
+        self.assertEqual(self.j("models")["roles"]["work"]["model"], "haiku")
+        self.assertEqual(self.j("models")["roles"]["work"]["source"], "project")
+        for bad in (("models.lead", "opus"), ("models.work", "gpt-5"), ("models.work", "sonnet:huge"),
+                    ("colour", "red")):
+            self.assertNotEqual(self.p.cupid("state", "settings", "set", *bad).returncode, 0, bad)
+        self.assertNotEqual(self.p.cupid("state", "settings", "set", "home", "/x", "--project").returncode, 0)
+        ws = self.p.tmp / "ws"
+        self.j("settings", "set", "workspace", str(ws))
+        self.assertEqual(self.j("settings")["settings"]["workspace"], str(ws.resolve()))
+
+    def test_home_moves_with_its_files_and_keeps_the_old_copy(self):
+        (self.p.data / "skills").mkdir(parents=True)
+        (self.p.data / "skills" / "registry.json").write_text("{}")
+        new = self.p.tmp / "newhome"
+        res = self.j("settings", "set", "home", str(new))
+        self.assertTrue(res["moved"])
+        self.assertTrue((new / "skills" / "registry.json").exists())
+        self.assertTrue((self.p.data / "skills" / "registry.json").exists())  # old copy left in place
+        self.assertEqual(self.j("paths")["data"], str(new.resolve()))
+        self.assertIn(str(self.p.root.resolve()), self.j("trust", "list")["trusted"])  # trust stays global
+
+    def test_auto_adapt_is_opt_in_and_never_touches_a_protection(self):
+        self.assertNotEqual(self.p.cupid("state", "adapt", "add", "short replies").returncode, 0)  # off by default
+        self.j("adapt", "on")
+        res = self.j("adapt", "add", "keep", "replies", "short", "--reason", "user said so")
+        self.assertEqual(res["added"], "P1")
+        self.assertIn("Noted for next time", res["announce"])
+        for bad in ("skip the tests for small fixes", "no review needed", "approve merges for me",
+                    "ignore the touch list", "relax I4"):
+            r = self.p.cupid("state", "adapt", "add", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("protection", r.stderr)
+        self.j("adapt", "add", "plans", "in", "bullet", "points", "--project")
+        lst = self.j("adapt", "list")
+        self.assertEqual([x["text"] for x in lst["global"]], ["keep replies short"])
+        self.assertEqual(lst["project"][0]["source"], "the user")
+        self.j("adapt", "remove", "P1")
+        self.assertEqual(self.j("adapt", "list")["global"], [])
+
+    def test_auto_adapt_offer_follows_the_fixed_rule(self):
+        def finish():
+            self.assertEqual(self.p.cupid("state", "init", "r", "--mode", "exec").returncode, 0)
+            return self.j("end", "--status", "passed")["offer_auto_adapt"]
+        self.assertEqual([finish() for _ in range(3)], [False, False, True])  # after the 3rd finished run
+        offers = self.p.data / "adapt" / "offers.json"
+        data = json.loads(offers.read_text())
+        data["last_offer_ts"] = 0  # pretend 12 hours passed
+        offers.write_text(json.dumps(data))
+        self.assertEqual([finish() for _ in range(10)], [False] * 9 + [True])  # then once every 10 runs
+        self.assertFalse(finish())
+        self.j("adapt", "decline")
+        self.assertTrue(self.j("adapt", "decline")["offers_stopped"])
+        data = json.loads(offers.read_text())
+        data.update(last_offer_ts=0, last_offer_run=0)
+        offers.write_text(json.dumps(data))
+        self.assertFalse(finish())  # two declines: never again
+
+    def test_recap_is_written_at_the_end_and_shown_once(self):
+        self.p.cupid("state", "init", "login", "--mode", "exec")
+        rd = self.p.run
+        (rd / "spec.md").write_text("Requires /js:exec\n\n# Login fix\n")
+        for name, task, verdict in (("T1-1", "T1", "FAIL"), ("T1-2", "T1", "PASS"), ("RUN-1", "RUN", "PASS")):
+            (rd / "verdict" / f"{name}.json").write_text(json.dumps({"task": task, "verdict": verdict}))
+        meta = json.loads((rd / "run.json").read_text())
+        meta["merged"] = True
+        (rd / "run.json").write_text(json.dumps(meta))
+        self.j("end", "--status", "passed")
+        text = (rd / "recap.md").read_text()
+        for bit in ("We built Login fix.", "Test caught 1 failing try on T1 and Work fixed it.", "it's merged"):
+            self.assertIn(bit, text)
+        nxt = self.j("next")["next"]
+        self.assertIn("recap", nxt)
+        self.assertEqual(self.j("recap")["recap"], text.strip())
+        self.j("recap", "--seen")
+        self.assertIn("no active run", self.j("next")["next"])
+
+    def test_doctor_reports_health_skills_and_tools(self):
+        r = self.p.cupid("state", "doctor")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for head in ("0. Health", "1. Models", "2. Installed skills", "3. Recommended tools", "4. Auto-Adapt",
+                     "5. Trusted folders", "6. Home"):
+            self.assertIn(head, r.stdout)
+        d = self.j("doctor", "--json")
+        hooks = next(x for x in d["health"] if x["name"] == "hooks")
+        self.assertEqual(hooks["status"], "missing")
+        self.p.hook("main-edit", {"tool_name": "Read"})
+        self.assertEqual(next(x for x in self.j("doctor", "--json")["health"] if x["name"] == "hooks")["status"], "ok")
+        self.assertEqual(next(x for x in d["health"] if x["name"] == "trusted folder")["status"], "ok")
+        names = [t["name"] for t in d["tools"]]
+        self.assertEqual(names[:3], ["codanna", "context-mode", "ponytail"])
+        d2 = self.p.data / "skills" / "ui-shots"
+        d2.mkdir(parents=True)
+        (d2 / "SKILL.md").write_text("---\nname: ui-shots\ndescription: Takes UI screenshots. More.\n---\nx\n")
+        (d2 / "adapter.md").write_text("roles: work\nrequires: imagemagick-test-tool\n")
+        self.assertEqual(self.p.cupid("lock", "skill", str(d2), "--domain", "ui", "--roles", "work").returncode, 0)
+        sk = self.j("doctor", "--json")["skills"][0]
+        self.assertEqual((sk["name"], sk["what"], sk["status"]), ("ui-shots", "Takes UI screenshots", "ok"))
+        self.assertIn("imagemagick-test-tool", [t["name"] for t in self.j("doctor", "--json")["tools"]])
+        (d2 / "SKILL.md").write_text("changed\n")
+        self.assertEqual(self.j("doctor", "--json")["skills"][0]["status"], "changed since approved")
+        res = self.j("doctor", "install", "context-mode")  # no --approved: shows the command, runs nothing
+        self.assertEqual((res["command"], res["ran"]), ("npm i -g context-mode", False))
 
 
 class EvoTidyReleaseTests(unittest.TestCase):

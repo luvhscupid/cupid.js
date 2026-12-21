@@ -324,3 +324,19 @@ Recorded as SPEC 9.5, design only, so it can be read before anything is built.
 - Four principles added beside the weak-model rule: cheap to run, easy to set up, flexible, survives long sessions.
 - Naming made explicit: "js" means "just" (short and fast, not JavaScript); "ficent" is any word ending in -ficent, not only efficient.
 - Tension flagged, not redesigned: Lead defaults to Opus and Work's 300K compaction needs a large-window model (cost); Codanna and context-mode are both required at preflight, and Windows hooks need Git Bash (setup); a fresh Test per verdict re-reads context each time (cost, kept on purpose for independent judging). Each is a candidate for the cheapest-tier test on a real install.
+
+---
+
+## Cycle 9 (Dec 21, 2026): /js:doctor, settings, Auto-Adapt and the recap
+
+Recorded as SPEC 4.6 and built on its own branch, not merged until it has run on a real install.
+
+- **No new mechanism:** everything is a `cupid state` subcommand in a new module (`cupid_doctor.py`), so the five hooks and five helpers stay five. The only hook change: each hook leaves a timestamp, so the health check can say whether hooks fire at all.
+- **Settings per project over global defaults,** with the source of each value shown.
+- **Model picker:** `auto` is a fixed shipped table, not a model's choice. Model per subagent call is confirmed; effort per call is not, so a chosen effort is stored and marked "not applied yet" rather than claimed.
+- **Trusted folders:** a run starts only in an approved folder; this is the one behaviour change for existing users, and its refusal names the exact command, so a weak Lead can follow it.
+- **Auto-Adapt:** off by default; preferences are plain lines with a source; a mechanical filter refuses any preference that names a protection; the offer follows a fixed counter rule in the helper, not Lead's judgment.
+- **Recap:** written mechanically from the run's files at `cupid state end` and shown once through `cupid state next`. Showing it on its own after idle minutes isn't possible: Claude Code's `idle_prompt` notification exists, but a Notification hook's text is discarded (only a terminal bell or desktop notification gets through), and it would be a sixth hook.
+- **Install from doctor:** shows the exact command and runs it only with a recorded yes, one item at a time. Codanna's command comes from its own README (script or Homebrew); on Windows doctor points to its installation guide instead of guessing.
+- **Loosenings:** none. Two honest limits: "never twice in a session" is a 12-hour window, since the helper can't see session ids; "outdated" is shown only where a version can be compared.
+- **Tests:** 7 new self-tests (73 in all).

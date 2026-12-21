@@ -30,7 +30,7 @@ The helper needs Python 3.9 or newer. The local-model service in `src/server/` n
 src/                              the plugin "js" (what gets installed)
   .claude-plugin/plugin.json
   agents/   brain, work, test, digger
-  skills/   think, exec, read, install, evo (modes) + lead, dig, ficent
+  skills/   think, exec, read, install, doctor, evo (modes) + lead, dig, ficent
   hooks/    hooks.json: the five guardrails
   bin/      cupid (lock, verdict check, state, tidy, local)
   lib/      the helper's Python code (standard library only)
@@ -53,4 +53,5 @@ docs/SPEC.md, site/
 | `/js:exec` | Preflight, lock the checks, build, judge with evidence |
 | `/js:read` | A fresh Test reviews code and writes a report with patch instructions |
 | `/js:install` | Add a skill through quarantine, inspection and an adapter |
+| `/js:doctor` | Health check and settings: models per role, skills, recommended tools, Auto-Adapt, trusted folders, home and workspace |
 | `/js:evo` | Propose improvements to Cupid.js itself, applied only on the user's yes (private build) |

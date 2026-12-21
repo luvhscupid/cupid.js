@@ -33,6 +33,13 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - Subagents survive only inside the same Claude Code session. In a new session, start fresh Brain or Work agents and point them at the run's files (`think.md`, or `spec.md`, `ledger.md` and the last evidence). Nothing important lives only in a session.
 - `cupid state init` refuses while another run is active. If that run has been idle for hours, it was probably left by a closed session: offer the user resume or `cupid state end --status abandoned`.
 
+## Settings from /js:doctor
+- **Trusted folders:** `cupid state init` refuses a folder the user hasn't trusted. Ask once: "Should Cupid.js work in <folder>?" On their yes: `cupid state trust add "<folder>" --approved "<their words>"`, then init again.
+- **Models:** before you start Brain, Work, Test or a digger, run `cupid state models` and pass that role's model. With `auto`, use the task tier.
+- **Recap:** when `cupid state next` says to show a recap, show it in a few lines, then run `cupid state recap --seen`.
+- **Auto-Adapt offer:** when `cupid state end` returns `offer_auto_adapt: true`, ask once in one line whether to turn on Auto-Adapt (Cupid.js remembers how they like things done; off any time). Yes: `cupid state adapt on`. No: `cupid state adapt decline`.
+- **Preferences:** with Auto-Adapt on, when the user says how they like something done, record it: `cupid state adapt add "<preference>" --reason "<their words>"`, and tell them the `announce` line once. If the helper refuses, don't rephrase it to get it past the check.
+
 ## What you record
 - Every decision you take for the user (a wider touch list, a retry choice): `cupid state step "decision: ..."`, naming the source it rests on (the brief, the spec, an earlier answer of the user's). With no recorded source, it's the user's decision: ask.
 - Every correction the user makes to you or the plan: `cupid state step "correction: ..."`.
