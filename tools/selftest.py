@@ -1,0 +1,1077 @@
+#!/usr/bin/env python3
+"""Cupid.js self-tests. Standard library only (the server test runs only if FastAPI is installed).
+
+Usage: python3 tools/selftest.py [-v]
+
+Covers the plugin layout, every `cupid` helper, the five hooks, the local-model fallback,
+the release build, and the failure cases from spec Stage 2: a planted fake test,
+a reverted fix, empty evidence and a made-up exit code must never come out as a valid PASS.
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"
+CUPID = SRC / "bin" / "cupid"
+sys.path.insert(0, str(SRC / "lib"))
+sys.path.insert(0, str(ROOT / "tools"))
+
+def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5"):
+    return (f"Requires /js:exec\n\n# Demo\n## Why\n> make add() add\n## What\n{what}\n## Acceptance\n{acceptance}\n"
+            "## Touch list\nsrc/\n## Out of scope\nnothing else\n## Risks\nnone\n")
+
+
+SPEC_OK = spec_text()
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def frontmatter(p: Path) -> dict:
+    text = p.read_text(encoding="utf-8")
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    assert m, f"{p} has no frontmatter"
+    out = {}
+    for line in m.group(1).splitlines():
+        if re.match(r"^[A-Za-z][\w-]*:", line):
+            k, _, v = line.partition(":")
+            out[k.strip()] = v.strip()
+    return out
+
+
+class Project:
+    """A throwaway git project plus a throwaway Cupid data folder."""
+
+    def __init__(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-test-"))
+        self.root = self.tmp / "proj"
+        self.data = self.tmp / "data"
+        self.root.mkdir()
+        self.env = {**os.environ, **GIT_ENV, "CUPID_DATA_DIR": str(self.data), "CLAUDE_PROJECT_DIR": str(self.root)}
+        self.env.pop("CLAUDE_PLUGIN_DATA", None)
+        self.git("init", "-q", "-b", "main")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "add.py").write_text("def add(a, b):\n    return a - b\n")
+        (self.root / "README.md").write_text("demo\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def cupid(self, *args, stdin=None, cwd=None):
+        return subprocess.run([str(CUPID), *args], cwd=cwd or self.root, env=self.env, input=stdin,
+                              capture_output=True, text=True)
+
+    def hook(self, name, event):
+        event.setdefault("cwd", str(self.root))
+        return self.cupid("hook", name, stdin=json.dumps(event))
+
+    @property
+    def run(self) -> Path:
+        st = json.loads((self.root / ".cupid" / "state.json").read_text())
+        return self.root / ".cupid" / "runs" / st["active"]
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write_spec(self, rd, what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5",
+                   tasks="## T1 fix add (medium)\nCriteria: C1\n", touch="src/\n"):
+        (rd / "spec.md").write_text(spec_text(what, acceptance))
+        (rd / "tasks.md").write_text(tasks)
+        (rd / "touch.txt").write_text(touch)
+        for f in ("skills.txt", "deps.txt"):
+            if not (rd / f).exists():
+                (rd / f).write_text("")
+
+    # A full exec run up to Work's commit, used by the verdict and hook tests.
+    def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None,
+                 acceptance="C1: add(2, 3) == 5"):
+        assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
+        rd = self.run
+        self.write_spec(rd, tasks=tasks, acceptance=acceptance)
+        r = self.cupid("lock", "spec")
+        assert r.returncode == 0, r.stderr
+        wt = Path(self.cupid("state", "worktree").stdout.strip())
+        (rd / "accept" / "check_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps(
+            checks or [{"id": "C1", "run": "python3 ../accept/check_add.py"}]))
+        r = self.cupid("lock", "checks")
+        assert r.returncode == 0, r.stdout + r.stderr
+        if fix:
+            (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+            self.git("commit", "-qam", "T1: fix add", cwd=wt)
+        return rd, wt
+
+    def evidence(self, task="T1"):
+        r = self.cupid("verdict", "run", task)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return json.loads(r.stdout)
+
+    def work_report(self, rd, wt, task="T1", n=None, extra=""):
+        """Work's facts report for the current commit, with the files git says changed since the last judged one."""
+        n = n or len(list((rd / "work").glob(f"{task}-*.md"))) + 1
+        import cupid_cli
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        since = cupid_cli.last_judged_head(rd, wt, head) or json.loads((rd / "run.json").read_text())["base"]
+        files = self.git("diff", "--name-only", since, "HEAD", cwd=wt).split()
+        f = rd / "work" / f"{task}-{n}.md"
+        f.write_text(f"commit: {head}\nfiles changed: {', '.join(files) or 'none'}\n{extra}")
+        return f
+
+    def write_verdict(self, rd, wt, task="T1", **over):
+        if task != "RUN":
+            head = self.git("rev-parse", "HEAD", cwd=wt)
+            reports = list((rd / "work").glob(f"{task}-*.md"))
+            if not any(head in r.read_text() or r.read_text().startswith("commit: 0") for r in reports):
+                self.work_report(rd, wt, task)
+        ev = self.evidence(task)
+        v = {"task": task, "try": ev["try"], "verdict": "PASS", "evidence": ev["evidence"],
+             "evidence_sha256": ev["evidence_sha256"], "criteria": [{"id": "C1", "result": "met"}],
+             "review": [{"claim": "add now adds", "at": "src/add.py:2"}], "missed": [], "left_to_do": []}
+        v.update(over)
+        f = rd / "verdict" / f"{task}-{v['try']}.json"
+        f.write_text(json.dumps(v))
+        return f
+
+    def verdict(self, f=None):
+        r = self.cupid("verdict", "check", *([str(f)] if f else []))
+        return r.returncode, json.loads(r.stdout)
+
+    def reasons(self, f):
+        return " ".join(self.verdict(f)[1]["results"][0]["reasons"])
+
+
+class LayoutTests(unittest.TestCase):
+    def test_marketplace_points_at_src(self):
+        m = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual([p["name"] for p in m["plugins"]], ["js"])
+        self.assertEqual(m["plugins"][0]["source"], "./src")
+
+    def test_plugin_is_named_js(self):
+        p = json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())
+        self.assertEqual(p["name"], "js")  # D1: commands are /js:think etc.
+        self.assertEqual(p["displayName"], "Cupid.js")
+
+    def test_no_claude_md_or_bin_junk_in_plugin_root(self):
+        self.assertFalse((SRC / "CLAUDE.md").exists())
+        self.assertEqual([p.name for p in (SRC / "bin").iterdir()], ["cupid"])  # bin/ is on PATH
+
+    def test_skills(self):
+        modes = {"think", "exec", "read", "install", "evo"}
+        for d in (SRC / "skills").iterdir():
+            fm = frontmatter(d / "SKILL.md")
+            self.assertEqual(fm["name"], d.name)
+            self.assertTrue(fm.get("description"))
+            if d.name in modes:
+                self.assertEqual(fm.get("disable-model-invocation"), "true", d.name)  # only the user starts a mode
+            else:
+                self.assertEqual(fm.get("user-invocable"), "false", d.name)
+        self.assertEqual({d.name for d in (SRC / "skills").iterdir()},
+                         modes | {"lead", "dig", "ficent"})
+
+    def test_agents(self):
+        want = {"brain": "opus", "work": "sonnet", "test": "sonnet", "digger": "haiku"}
+        for name, model in want.items():
+            fm = frontmatter(SRC / "agents" / f"{name}.md")
+            self.assertEqual(fm["name"], name)
+            self.assertEqual(fm["model"], model)
+        self.assertEqual(frontmatter(SRC / "agents" / "work.md")["autoCompactWindow"], "300000")
+        # disallowedTools, not a tools allowlist, so every role keeps the plugin's Codanna MCP tools (spec 9.4)
+        for name in want:
+            self.assertNotIn("tools", frontmatter(SRC / "agents" / f"{name}.md"), name)
+        self.assertIn("Write", frontmatter(SRC / "agents" / "digger.md")["disallowedTools"])  # diggers only read
+        self.assertIn("Edit", frontmatter(SRC / "agents" / "test.md")["disallowedTools"])  # I2: Test never fixes code
+        self.assertIn("Bash", frontmatter(SRC / "agents" / "brain.md")["disallowedTools"])  # I6: Brain never runs code
+        self.assertIn("Agent", frontmatter(SRC / "agents" / "work.md")["disallowedTools"])
+
+    def test_five_hooks_wired_to_real_handlers(self):
+        import cupid_cli
+        hooks = json.loads((SRC / "hooks" / "hooks.json").read_text())["hooks"]
+        names = [h["command"].split(" hook ")[1] for groups in hooks.values() for g in groups for h in g["hooks"]]
+        self.assertEqual(len(names), 5)
+        for n in names:
+            self.assertIn(n, cupid_cli.HOOKS)
+
+
+class StateAndLockTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_init_step_end(self):
+        r = self.p.cupid("state", "init", "Login Fix!", "--mode", "think")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rd = self.p.run
+        self.assertTrue(rd.name.startswith("001-login-fix"))
+        self.assertEqual((self.p.root / ".cupid" / ".gitignore").read_text(), "*\n")  # D2 without touching .gitignore
+        self.assertEqual(self.p.git("status", "--porcelain"), "")
+        self.assertNotEqual(self.p.cupid("state", "init", "second").returncode, 0)  # one active run at a time
+        self.p.cupid("state", "step", "brain round 1")
+        self.assertIn("brain round 1", self.p.cupid("state").stdout)
+        self.assertEqual(self.p.cupid("state", "end", "--status", "saved").returncode, 0)
+        self.assertIn("No active run", self.p.cupid("state").stdout)
+        self.assertEqual(json.loads((rd / "run.json").read_text())["status"], "saved")
+
+    def test_spec_needs_requires_line_and_detects_edits(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        (rd / "spec.md").write_text("# no marker\n")
+        self.assertNotEqual(self.p.cupid("lock", "spec").returncode, 0)
+        (rd / "spec.md").write_text(SPEC_OK)
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+        self.assertEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
+        (rd / "spec.md").write_text(SPEC_OK + "# changed\n")
+        self.assertNotEqual(self.p.cupid("lock", "spec", "--verify").returncode, 0)
+
+    def _lockable(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        assert self.p.cupid("lock", "spec").returncode == 0
+        return rd
+
+    def test_spec_items_need_tags_and_keep_the_users_control(self):
+        # Idea tags: Brain's ideas are never passed off as the user's.
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        cases = {
+            "- add a dark mode": "untagged item",
+            "- [core, build] fix login\n- [added, build] cache tokens": "pure build or fix",
+            "- [core, creative] new landing page\n- [added, guarded] skip the review step": "can't be guarded",
+            "- [core, creative] page\n" + "".join(f"- [added, creative] idea {i}\n" for i in range(4)): "at most 3",
+            "- [core, build] fix\n- [optional, build] also refactor": "optional item still in the spec",
+        }
+        for items, why in cases.items():
+            (rd / "spec.md").write_text(spec_text(items))
+            r = self.p.cupid("lock", "spec")
+            self.assertNotEqual(r.returncode, 0, items)
+            self.assertIn(why, r.stderr, items)
+        (rd / "spec.md").write_text(spec_text("- [core, creative] a new landing page\n- [added, creative] a subtle hover glow"))
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+
+    def test_lock_needs_a_worktree_and_refuses_trivial_checks_and_detects_tamper(self):
+        rd = self._lockable()
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        self.assertIn("no worktree", self.p.cupid("lock", "checks").stderr)
+        self.p.cupid("state", "worktree")
+        for trivial in ("python -c pass", "echo ok", "true", "exit 0", 'python3 -c "pass"', ":"):
+            (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": trivial}]))
+            self.assertNotEqual(self.p.cupid("lock", "checks").returncode, 0, trivial)
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        r = self.p.cupid("lock", "checks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["red_first"], {"C1": 1})  # add() subtracts on the base tree
+        self.assertNotEqual(self.p.cupid("lock", "checks").returncode, 0)  # already locked
+        self.assertEqual(self.p.cupid("lock", "verify").returncode, 0)
+        (rd / "accept" / "t.py").write_text("pass\n")
+        self.assertNotEqual(self.p.cupid("lock", "verify").returncode, 0)
+
+    def test_red_first_refuses_checks_that_cant_tell_the_change(self):
+        rd = self._lockable()
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "ok.py").write_text("import sys; sys.path.insert(0, 'src')\nimport add\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/ok.py"}]))
+        r = self.p.cupid("lock", "checks")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("passes on the base tree", r.stdout)  # a vacuous check is caught without a blacklist
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/nope.py",
+                                                                "kind": "keep"}]))
+        self.assertIn("fails on the base tree", self.p.cupid("lock", "checks").stdout)
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/ok.py",
+                                                                "kind": "keep"}]))
+        r = self.p.cupid("lock", "checks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # keep checks hold before and after
+        self.assertTrue((rd / "evidence" / "base.json").exists())
+
+    def test_relock_mid_run_proves_checks_on_the_base_commit(self):
+        p = Project()
+        self.addCleanup(p.close)
+        rd, wt = p.exec_run()  # Work has committed the fix
+        (rd / "accept" / "check_add2.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(-1, 1) == 0\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([
+            {"id": "C1", "run": "python3 ../accept/check_add.py"}, {"id": "C2", "run": "python3 ../accept/check_add2.py"}]))
+        self.assertIn("not in the spec: C2", p.cupid("lock", "checks", "--force").stderr)  # the spec decides the criteria
+        p.write_spec(rd, acceptance="C1: add(2, 3) == 5\nC2: add(-1, 1) == 0", tasks="## T1 fix add (medium)\nCriteria: C1, C2\n")
+        self.assertEqual(p.cupid("lock", "spec").returncode, 0)  # SPEC_GAP: Brain revised, the user said yes
+        self.assertIn("already locked", p.cupid("lock", "checks").stderr)
+        r = p.cupid("lock", "checks", "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["red_first"], {"C1": 1, "C2": 1})  # proven on the base, not Work's fix
+        self.assertTrue((rd / "accept.lock.v1").exists())
+        self.assertFalse((rd / ".basewt").exists())
+        self.assertIn("a + b", (wt / "src" / "add.py").read_text())  # Work's tree untouched
+
+    def test_setup_must_work_and_manual_only_is_refused(self):
+        rd = self._lockable()
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "checks.json").write_text(json.dumps({"checks": [{"id": "C1", "manual": "needs a phone"}]}))
+        self.assertIn("every check is manual", self.p.cupid("lock", "checks").stderr)
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps({"setup": ["exit 3"], "checks": [
+            {"id": "C1", "run": "python3 ../accept/t.py"}]}))
+        self.assertIn("setup", self.p.cupid("lock", "checks").stdout)
+
+    def test_each_task_maps_to_criteria(self):
+        rd = self._lockable()
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        (rd / "tasks.md").write_text("## T1 a\nCriteria: C1\n## T2 b\n")
+        self.assertIn("without a `Criteria:` line", self.p.cupid("lock", "checks").stderr)
+        (rd / "tasks.md").write_text("## T1 a\nCriteria: C1\n## T2 b\nCriteria: C9\n")
+        self.assertIn("no check: C9", self.p.cupid("lock", "checks").stderr)
+
+    def test_preflight_reports_missing_tools_and_skills(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        (rd / "skills.txt").write_text("frontend-design\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+        env_path = self.p.env["PATH"]
+        self.p.env["PATH"] = "/usr/bin:/bin"
+        r = self.p.cupid("state", "preflight")
+        self.p.env["PATH"] = env_path
+        res = {c["name"]: c for c in json.loads(r.stdout)["checks"]}
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(res["spec hash"]["ok"])
+        self.assertTrue(res["git clean"]["ok"])
+        self.assertFalse(res["skills"]["ok"])
+        self.assertFalse(res["codanna"]["ok"])
+        self.assertFalse(res["context-mode"]["ok"])
+        self.assertNotIn("headroom", res)  # D12: preflight checks only Codanna and context-mode
+        self.assertTrue(res["codanna"]["fix"])  # D12: offers the fix
+
+
+class NextAndHandoffTests(unittest.TestCase):
+    """A pointer-only next step (`cupid state next`) and a hand-off note capped at 2 KB."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_next_step_follows_the_files_through_a_whole_run(self):
+        self.assertIn("no active run", self.nxt())
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        self.assertIn("keep thinking", self.nxt())
+        self.p.cupid("state", "end", "--status", "saved")
+        rd, wt = self.p.exec_run(fix=False)
+        self.assertIn("send Work the task packet: Task T1 try 1", self.nxt())
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
+        self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
+        self.assertIn("cupid verdict run T1", self.nxt())
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["multiplies"])
+        self.assertIn("Task T1 try 2", self.nxt())
+        self.assertIn("evidence/T1-1.json", self.nxt())
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        self.p.git("commit", "-qam", "T1 try 2", cwd=wt)
+        self.p.write_verdict(rd, wt)
+        self.assertIn("cupid verdict run RUN", self.nxt())
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.nxt(), "cupid state merge")
+        self.p.cupid("state", "merge")
+        self.assertIn("finalize (report only", self.nxt())
+        self.assertEqual(self.p.cupid("state", "finalize", "--skip").returncode, 0)
+        self.assertIn("summary.md", self.nxt())
+        self.assertIn("## Next", (self.p.root / ".cupid" / "state.md").read_text())
+
+    def test_work_lost_mid_edit_is_named_not_reset(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a +\n")  # half an edit, no commit
+        nxt = self.nxt()
+        self.assertIn("uncommitted edits", nxt)
+        self.assertIn("src/add.py", nxt)
+        self.assertIn("return a +", (wt / "src" / "add.py").read_text())  # left as it was
+
+    def test_three_fails_stop_for_the_user(self):
+        rd, wt = self.p.exec_run(fix=False)
+        for n in range(3):
+            (wt / "src" / f"f{n}.py").write_text("x = 1\n")
+            self.p.git("add", "-A", cwd=wt)
+            self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=wt)
+            self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.assertIn("failed 3 tries", self.nxt())
+
+    def test_lessons_collect_what_went_wrong_once_per_run(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "x.py").write_text("x = 1\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1", cwd=wt)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                             missed=["add still subtracts"],
+                             issues=[{"what": "check output was long", "why": "no -q", "instead": "read the tail"}])
+        (rd / "work" / "T1-1.md").write_text("commit: abc1234\nissue: Codanna had no index | first run | used Grep\n")
+        self.p.cupid("state", "step", "correction: the user wants subtraction kept as sub()")
+        self.p.cupid("state", "end", "--status", "failed")
+        text = (rd / "lessons.md").read_text()
+        for want in ("T1 try 1 ended FAIL", "add still subtracts", "check output was long", "Codanna had no index",
+                     "used Grep", "correction: the user wants"):
+            self.assertIn(want, text)
+        self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec")
+        self.p.cupid("state", "lessons")
+        log = (self.p.root / ".cupid" / "lessons.md").read_text()
+        self.assertEqual(log.count(f"## {rd.name} "), 1)  # appended once, however often it's asked
+
+    def test_state_md_stays_under_2_kb(self):
+        rd, wt = self.p.exec_run()
+        (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n" + "make it fast " * 500 + "\n## Why\n")
+        (rd / "alerts.md").write_text("".join(f"- alert {i} " + "x" * 150 + "\n" for i in range(40)))
+        for i in range(60):
+            (rd / "verdict" / f"T{i}-1.json").write_text(json.dumps({"task": f"T{i}", "try": 1, "verdict": "FAIL"}))
+        self.p.cupid("state", "step", "long step " * 100)
+        text = (self.p.root / ".cupid" / "state.md").read_bytes()
+        self.assertLessEqual(len(text), 2048)
+        self.assertIn(b"## Next", text)
+        self.assertIn(b"make it fast", text)
+        self.assertLessEqual(len(self.p.cupid("state", "next").stdout.encode()), 1100)
+
+
+class Stage5Tests(unittest.TestCase):
+    """Skill delivery and acknowledgement, skip with override and its degraded
+    guarantees, the side-effect rule, and FINALIZE (report only)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def skill(self, name="ui-shots", evidence="screenshot"):
+        d = self.p.data / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\nTake screenshots.\n")
+        (d / "adapter.md").write_text(f"roles: work\nevidence: {evidence}\n")
+        return d
+
+    def test_register_deliver_and_acknowledge_a_skill(self):
+        inc = self.p.data / "skills" / "_incoming" / "raw"
+        inc.mkdir(parents=True)
+        (inc / "SKILL.md").write_text("x")
+        (inc / "adapter.md").write_text("x")
+        self.assertIn("skill store", self.p.cupid("lock", "skill", str(inc), "--roles", "work").stderr)  # not from quarantine
+        d = self.skill()
+        r = self.p.cupid("lock", "skill", str(d), "--domain", "frontend", "--roles", "work")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["evidence_keys"], ["screenshot"])
+        rd, wt = self.p.exec_run()
+        (rd / "skills.txt").write_text("ui-shots\n")
+        self.assertEqual(json.loads(self.p.cupid("state", "skills").stdout)["skills"][0]["files"][0],
+                         str(d / "SKILL.md"))
+        self.p.work_report(rd, wt, n=1)
+        probs = " ".join(self.p.evidence()["problems"])
+        self.assertIn("doesn't confirm reading required skills: ui-shots", probs)
+        self.assertIn("needs evidence `screenshot`", probs)
+        (rd / "work" / "shot.png").write_text("png")
+        self.p.work_report(rd, wt, n=1, extra="skills read: ui-shots\nevidence screenshot: work/shot.png\n")
+        self.assertEqual(self.p.evidence()["problems"], [])
+        (d / "SKILL.md").write_text("changed after review\n")  # a registered skill changes behind our back
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertFalse(checks["skills unchanged"]["ok"])
+
+    def test_skip_only_tools_or_skills_and_list_what_is_lost(self):
+        rd, wt = self.p.exec_run()
+        self.assertNotEqual(self.p.cupid("state", "skip", "codanna").returncode, 0)  # needs the user's reason
+        self.assertIn("never skippable", self.p.cupid("state", "skip", "accept.lock", "--reason", "x").stderr)
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed on this laptop")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.p.env["PATH"] = "/usr/bin:/bin"
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertTrue(checks["codanna"]["ok"])
+        self.assertIn("skipped by the user", checks["codanna"]["detail"])
+        self.assertFalse(checks["context-mode"]["ok"])  # only the named item is waived
+        state = (self.p.root / ".cupid" / "state.md").read_text()
+        self.assertIn("Degraded guarantees", state)
+        self.assertIn("without Codanna", state)
+        self.assertIn("skipped codanna", (rd / "lessons.md").read_text() if (rd / "lessons.md").exists()
+                      else json.dumps(json.loads((rd / "run.json").read_text())["log"]))
+
+    def test_side_effect_task_waits_for_the_user_before_a_retry(self):
+        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add (medium)\nCriteria: C1\nSide effects: runs the migration\n")
+        (wt / "src" / "x.py").write_text("x = 1\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1", cwd=wt)
+        self.assertIn("must say `side effects: done`", " ".join(self.p.evidence()["problems"]))
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        nxt = lambda: json.loads(self.p.cupid("state", "next").stdout)["next"]  # noqa: E731
+        self.assertIn("ask the user what actually happened in try 1", nxt())
+        self.p.cupid("state", "step", "side effects T1 try 1: unknown")
+        self.assertIn("unknown: stop", nxt())
+        self.p.cupid("state", "step", "side effects T1 try 1: not-done")
+        self.assertIn("Task T1 try 2", nxt())
+
+    def test_finalize_is_report_only(self):
+        rd, wt = self.p.exec_run()
+        self.assertIn("after the merge", self.p.cupid("state", "finalize", "--skip").stderr)
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.p.cupid("state", "merge").returncode, 0)
+        review, backlog = self.p.tmp / "review.md", self.p.tmp / "backlog.txt"
+        review.write_text("# Review\nadd.py is a shallow module.\n")
+        backlog.write_text("merge add and sub into one math module\n")
+        (self.p.root / "src" / "add.py").write_text("tampered\n")  # someone edits code during finalize
+        r = self.p.cupid("state", "finalize", "--review", str(review), "--reindexed", "done")
+        self.assertIn("isn't report-only", r.stderr)
+        self.p.git("checkout", "--", ".")
+        r = self.p.cupid("state", "finalize", "--review", str(review), "--backlog", str(backlog), "--reindexed", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("shallow module", (rd / "arch-review.md").read_text())
+        self.assertIn("one math module", (self.p.root / ".cupid" / "backlog.md").read_text())
+
+
+class CheapModelTests(unittest.TestCase):
+    """The cheap-model rule: every step a weak model takes is checked mechanically, so Haiku or a local
+    model can fill a role without anyone trusting its judgment or its self-report."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_spec_shape_is_checked_with_exact_errors(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        bad = {
+            "no `## Risks` section": dict(spec="Requires /js:exec\n## Why\nx\n## What\n- [core, build] y\n"
+                                              "## Acceptance\nC1: z\n## Touch list\nsrc/\n## Out of scope\nn\n"),
+            "names no criteria": dict(acceptance="it works"),
+            "T1 has no size": dict(tasks="## T1 fix add\nCriteria: C1\n"),
+            "criteria no task covers: C2": dict(acceptance="C1: a\nC2: b"),
+            "names criteria that aren't in": dict(tasks="## T1 fix (tiny)\nCriteria: C1, C7\n"),
+            "relative path inside the repo": dict(touch="/etc/passwd\n"),
+        }
+        for why, kw in bad.items():
+            spec = kw.pop("spec", None)
+            self.p.write_spec(rd, **kw)
+            if spec:
+                (rd / "spec.md").write_text(spec)
+            r = self.p.cupid("lock", "spec")
+            self.assertNotEqual(r.returncode, 0, why)
+            self.assertIn(why, r.stderr, why)
+        self.p.write_spec(rd)
+        (rd / "deps.txt").unlink()
+        self.assertIn("no deps.txt", self.p.cupid("lock", "spec").stderr)
+
+    def test_one_check_per_criterion_exactly(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add works\nC2: sub works", tasks="## T1 fix (tiny)\nCriteria: C1, C2\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/t.py"}]))
+        self.assertIn("missing: C2", self.p.cupid("lock", "checks").stderr)
+
+    def test_test_cant_make_a_hard_criterion_manual(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add works\nC2: sub works", tasks="## T1 fix (tiny)\nCriteria: C1, C2\n")
+        self.p.cupid("lock", "spec")
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "t.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(1, 1) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps({"checks": [
+            {"id": "C1", "run": "python3 ../accept/t.py"}, {"id": "C2", "manual": "too hard to test"}]}))
+        self.assertIn("marked manual in checks.json only: C2", self.p.cupid("lock", "checks").stderr)
+
+    def test_works_self_report_is_compared_with_git(self):
+        rd, wt = self.p.exec_run()
+        self.assertIn("no Work report for T1", " ".join(self.p.evidence()["problems"]))
+        (rd / "work" / "T1-1.md").write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=wt)}\nfiles changed: README.md\n")
+        self.assertIn("disagree on the files changed", " ".join(self.p.evidence()["problems"]))
+
+    def test_retry_budget_is_enforced_not_just_advised(self):
+        rd, wt = self.p.exec_run(fix=False)
+        for n in range(3):
+            (wt / "src" / f"f{n}.py").write_text("x = 1\n")
+            self.p.git("add", "-A", cwd=wt)
+            self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=wt)
+            self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.assertIn("used its 3 tries", self.p.cupid("verdict", "run", "T1").stderr)
+        self.assertIn("needs --approved", self.p.cupid("verdict", "run", "T1", "--extra-try").stderr)
+        r = self.p.cupid("verdict", "run", "T1", "--extra-try", "--approved", "one more try is fine")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads((rd / "run.json").read_text())["extra_tries"], {"T1": 1})
+
+    def test_a_made_up_citation_fails_the_pass(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt, review=[{"claim": "handles overflow", "at": "src/add.py:40"}])
+        self.assertIn("has no line 40", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, review=[{"claim": "tested", "at": "tests/test_add.py:3"}])
+        self.assertIn("isn't in the judged commit", self.p.reasons(f))
+
+    def test_hand_edited_touch_list_is_flagged(self):
+        rd, wt = self.p.exec_run()
+        (rd / "touch.txt").write_text("src/\nREADME.md\n")
+        self.assertIn("edited by hand", " ".join(self.p.evidence()["problems"]))
+
+    def test_digger_findings_are_confirmed_mechanically(self):
+        findings = self.p.tmp / "dig.md"
+        findings.write_text('src/add.py:2 | "return a - b" | add subtracts\n'
+                            'src/add.py:1 | "def multiply(a, b):" | invented by the digger\n'
+                            'src/none.py:1 | "x" | no such file\nfree text stays as it is\n')
+        r = json.loads(self.p.cupid("state", "confirm", str(findings)).stdout)
+        self.assertEqual((r["confirmed"], r["unconfirmed"]), (1, 2))
+        text = Path(r["file"]).read_text()
+        self.assertIn('[confirmed] src/add.py:2 | "return a - b"', text)
+        self.assertIn("[unconfirmed (haiku only)] src/add.py:1", text)
+        self.assertIn("free text stays as it is", text)
+
+
+class VerdictTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def land(self, rd, wt):
+        self.p.write_verdict(rd, wt, task="RUN")
+        return self.p.cupid("state", "merge")
+
+    def test_honest_pass_is_valid_and_merges(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        self.assertIn("no run verdict", self.p.verdict()[1]["detail"])  # task verdicts alone never verify a run
+        r = self.land(rd, wt)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["landed_tree_matches_verdict"])
+        self.assertIn("a + b", (self.p.root / "src" / "add.py").read_text())
+
+    def test_two_task_run_merges(self):
+        rd, wt = self.p.exec_run(
+            tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 add mul (tiny)\nCriteria: C2\n",
+            acceptance="C1: add(2, 3) == 5\nC2: mul(2, 3) == 6",
+            checks=[{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                    {"id": "C2", "run": "python3 -c 'import sys; sys.path.insert(0, \"src\"); from mul import mul; assert mul(2, 3) == 6'"}])
+        self.p.write_verdict(rd, wt)  # T1 passes while C2 still fails: C2 belongs to T2
+        (wt / "src" / "mul.py").write_text("def mul(a, b):\n    return a * b\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T2: mul", cwd=wt)
+        self.p.write_verdict(rd, wt, task="T2", criteria=[{"id": "C2", "result": "met"}])
+        statuses = {Path(r["file"]).name: r["status"] for r in self.p.verdict()[1]["results"]}
+        self.assertEqual(statuses["T1-1.json"], "superseded")
+        r = self.p.cupid("verdict", "run", "RUN")
+        ev = json.loads(r.stdout)
+        f = rd / "verdict" / "RUN-1.json"
+        f.write_text(json.dumps({"task": "RUN", "try": 1, "verdict": "PASS", "evidence": ev["evidence"],
+                                 "evidence_sha256": ev["evidence_sha256"],
+                                 "criteria": [{"id": "C1", "result": "met"}, {"id": "C2", "result": "met"}],
+                                 "review": [{"claim": "both", "at": "src/mul.py:2"}], "missed": [], "left_to_do": []}))
+        m = self.p.cupid("state", "merge")
+        self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+
+    def test_made_up_exit_code_is_invalid(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "x.py").write_text("x = 1\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1: something else", cwd=wt)
+        f = self.p.write_verdict(rd, wt)  # Test says met; the helper ran the check and saw it fail
+        self.assertIn("claimed met, but the evidence shows exit 1", self.p.reasons(f))
+
+    def test_stage2_planted_fake_test_fails(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "tests").mkdir()
+        (wt / "tests" / "fake_test.py").write_text("")  # Work's own empty test
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1: add test", cwd=wt)
+        f = self.p.write_verdict(rd, wt)
+        reasons = self.p.reasons(f)
+        self.assertIn("evidence shows exit 1", reasons)
+        self.assertIn("outside the touch list", reasons)
+
+    def test_stage2_reverted_fix_is_stale(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        run = self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.p.verdict()[0], 0)
+        self.p.git("revert", "--no-edit", "HEAD", cwd=wt)
+        code, res = self.p.verdict()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.p.verdict(run)[1]["results"][0]["status"], "stale")
+        self.assertNotEqual(self.p.cupid("state", "merge").returncode, 0)
+        f = self.p.write_verdict(rd, wt, task="RUN")  # a new run verdict sees the revert
+        self.assertIn("evidence shows exit 1", self.p.reasons(f))
+
+    def test_stage2_empty_evidence_fails(self):
+        rd, wt = self.p.exec_run()
+        for crit in ([], [{"id": "C1", "result": "manual", "why": "x"}], [{"id": "C1"}]):
+            f = self.p.write_verdict(rd, wt, criteria=crit)
+            self.assertEqual(self.p.verdict(f)[0], 1, crit)
+        f = self.p.write_verdict(rd, wt, evidence="", evidence_sha256="")
+        self.assertIn("no evidence file", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, review=[])
+        self.assertIn("diff review", self.p.reasons(f))
+
+    def test_edited_evidence_is_invalid_and_hooks_block_hand_writes(self):
+        rd, wt = self.p.exec_run(fix=False)
+        f = self.p.write_verdict(rd, wt)
+        evf = rd / json.loads(f.read_text())["evidence"]
+        evf.write_text(evf.read_text().replace('"exit": 1', '"exit": 0'))
+        self.assertIn("evidence_sha256 doesn't match", self.p.reasons(f))
+        ev = {"tool_name": "Write", "tool_input": {"file_path": str(evf)}}
+        self.assertEqual(self.p.hook("main-edit", ev).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", {**ev, "agent_id": "a", "agent_type": "js:test"}).returncode, 2)
+
+    def test_a_fail_verdict_locks_its_try(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                                 missed=["looked wrong to this Test"])
+        self.assertEqual(self.p.verdict(f)[0], 0)  # a valid FAIL is recorded
+        data = json.loads(f.read_text())
+        f.write_text(json.dumps({**data, "verdict": "PASS", "criteria": [{"id": "C1", "result": "met"}], "missed": [],
+                                 "review": [{"claim": "fine", "at": "src/add.py:2"}]}))
+        self.assertIn("already has a FAIL verdict", self.p.reasons(f))  # asking again isn't a new try
+        ev = {"tool_name": "Write", "tool_input": {"file_path": str(f)}, "agent_id": "t2", "agent_type": "js:test"}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+        f2 = self.p.write_verdict(rd, wt)  # a new evidence run is a new try and can pass
+        self.assertEqual(json.loads(f2.read_text())["try"], 2)
+        self.assertEqual(self.p.verdict(f2)[0], 0)
+
+    def test_manual_criteria(self):
+        rd, wt = self.p.exec_run(acceptance="C1: add(2, 3) == 5\nC2 (manual): looks right on a phone",
+                                 tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 phone look (tiny)\nCriteria: C2\n",
+                                 checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                                                    {"id": "C2", "manual": "looks right on a phone"}]})
+        self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt))[0], 0)  # T1 maps only to C1
+        f = self.p.write_verdict(rd, wt, task="RUN")  # the run verdict covers every criterion
+        self.assertIn("C2: missing", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, task="RUN", criteria=[{"id": "C1", "result": "manual"},
+                                                                {"id": "C2", "result": "manual"}])
+        self.assertIn("only criteria locked as manual", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, task="RUN", criteria=[{"id": "C1", "result": "met"},
+                                                                {"id": "C2", "result": "met"}])
+        self.assertIn("locked as manual", self.p.reasons(f))
+        f = self.p.write_verdict(rd, wt, task="RUN", criteria=[{"id": "C1", "result": "met"},
+                                                                {"id": "C2", "result": "manual"}])
+        self.assertEqual(self.p.verdict(f)[0], 0)
+
+    def test_undeclared_dependency_and_work_report_mismatch(self):
+        rd, wt = self.p.exec_run()
+        self.assertIn("outside the touch list", self.p.cupid("lock", "touch", "requirements.txt").stderr)
+        r = self.p.cupid("lock", "touch", "requirements.txt", "--approved", "yes add requirements.txt")
+        self.assertEqual(r.returncode, 0, r.stderr)  # widened on the user's recorded words; deps still undeclared
+        (wt / "requirements.txt").write_text("leftpad\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1: dep", cwd=wt)
+        (rd / "work" / "T1-1.md").write_text("commit: 0000000\nfiles changed: src/add.py\n")
+        reasons = self.p.reasons(self.p.write_verdict(rd, wt))
+        self.assertIn("declares no dependencies", reasons)
+        self.assertIn("Work reported commit 0000000", reasons)
+        (rd / "deps.txt").write_text("leftpad (pip): approved by the user\n")
+        self.p.work_report(rd, wt, n=1)
+        self.assertIn("deps.txt changed after the spec was frozen", self.p.reasons(self.p.write_verdict(rd, wt)))
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)  # the user's yes: re-freeze with the new dependency
+        self.p.cupid("lock", "touch", "requirements.txt", "--approved", "yes add requirements.txt")
+        self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt))[0], 0)
+
+    def test_merge_waits_for_a_moved_branch_and_rebase_needs_a_new_run_verdict(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        (self.p.root / "README.md").write_text("demo, edited while the run worked\n")
+        self.p.git("commit", "-qam", "user edit")
+        m = self.p.cupid("state", "merge")
+        self.assertEqual(m.returncode, 1)
+        self.assertIn("branch moved", m.stdout)
+        self.assertEqual(self.p.cupid("state", "rebase").returncode, 0)
+        self.assertIn("stale", self.p.cupid("state", "merge").stdout)  # the old run verdict no longer counts
+        r = self.land(rd, wt)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("edited while", (self.p.root / "README.md").read_text())
+
+    def test_uncommitted_change_is_stale_and_missing_field_invalid(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        (wt / "src" / "add.py").write_text("oops\n")
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "stale")
+        self.p.git("checkout", "--", ".", cwd=wt)
+        data = json.loads(f.read_text())
+        del data["criteria"]
+        f.write_text(json.dumps(data))
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "invalid")
+
+    def test_fail_verdict_is_a_valid_record(self):
+        rd, wt = self.p.exec_run(fix=False)
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                                 missed=["add still subtracts"])
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        self.assertNotEqual(self.p.cupid("state", "merge").returncode, 0)  # FAIL never merges
+
+    def test_no_verdict_means_not_verified(self):
+        self.p.exec_run()
+        code, res = self.p.verdict()
+        self.assertEqual(code, 1)
+        self.assertIn("not verified", res["detail"])
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run(fix=False)
+
+    def tearDown(self):
+        self.p.close()
+
+    def ev(self, path, agent=None, tool="Edit"):
+        e = {"tool_name": tool, "tool_input": {"file_path": str(path)}}
+        if agent:
+            e.update(agent_id="a1", agent_type=f"js:{agent}")
+        return e
+
+    def test_main_session_cant_edit_code_during_a_run(self):
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 2)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.wt / "src" / "add.py")).returncode, 2)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.rd / "summary.md", tool="Write")).returncode, 0)
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py", "work")).returncode, 0)
+        self.p.cupid("state", "end")
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 0)
+
+    def test_work_scope(self):
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "src" / "add.py", "work")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "README.md", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "accept" / "check_add.py", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.p.root / "src" / "add.py", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "work" / "T1-1.md", "work")).returncode, 0)
+
+    def test_test_brain_never_edit_code(self):
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.wt / "src" / "add.py", "test")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "verdict" / "T1-1.json", "test")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "think.md", "brain")).returncode, 0)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.rd / "accept" / "x.py", "brain")).returncode, 2)
+        self.assertEqual(self.p.hook("role-scope", self.ev(self.p.root / "src" / "a.py", "general-purpose")).returncode, 0)
+
+    def test_folders(self):
+        self.assertEqual(self.p.hook("folders", self.ev(self.wt / "src" / "debug.log", "work")).returncode, 2)
+        self.assertEqual(self.p.hook("folders", self.ev(self.p.root / "report.md", "test")).returncode, 2)
+        self.assertEqual(self.p.hook("folders", self.ev(self.rd / "work" / "run.log", "work")).returncode, 0)
+        self.assertEqual(self.p.hook("folders", self.ev(self.p.root / "report.md", "general-purpose")).returncode, 0)
+
+    def test_invalid_verdict_goes_back_to_test_once_then_alerts_lead(self):
+        (self.rd / "verdict" / "T1-1.json").write_text('{"verdict": "PASS"}')
+        ev = {"hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "js:test"}
+        r = self.p.hook("subagent-stop", ev)
+        self.assertEqual(r.returncode, 2)  # Test keeps going and fixes it
+        self.assertIn("isn't valid yet", r.stderr)
+        r = self.p.hook("subagent-stop", {**ev, "stop_hook_active": True})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("invalid verdict", json.loads(r.stdout)["systemMessage"])
+        self.assertIn("invalid verdict", (self.rd / "alerts.md").read_text())
+        self.assertIn("Alerts", self.p.cupid("state").stdout)
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)  # already reported: no loop
+
+    def test_tokens_are_counted_once_per_message(self):
+        tr = self.p.tmp / "agent.jsonl"
+        u = {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000}
+        lines = [{"type": "assistant", "message": {"id": "m1", "model": "claude-sonnet", "usage": u}},
+                 {"type": "assistant", "message": {"id": "m1", "model": "claude-sonnet", "usage": u}},  # same message
+                 {"type": "assistant", "message": {"id": "m2", "usage": u}}, {"type": "user"}, "not json"]
+        tr.write_text("\n".join(json.dumps(x) if not isinstance(x, str) else x for x in lines))
+        ev = {"hook_event_name": "SubagentStop", "agent_id": "w1", "agent_type": "js:work",
+              "agent_transcript_path": str(tr)}
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)  # repeated: overwritten, not doubled
+        tok = json.loads((self.rd / "tokens.json").read_text())
+        self.assertEqual(tok["work:w1"]["total"], 2 * 1115)
+        self.p.hook("session-end", {"hook_event_name": "SessionEnd", "session_id": "s1", "transcript_path": str(tr)})
+        self.assertEqual(json.loads((self.rd / "tokens.json").read_text())["lead:s1"]["role"], "lead")
+        self.assertIn("Tokens", self.p.cupid("state").stdout)
+
+    def test_parallel_stops_keep_every_token_entry(self):
+        # Atomic writes and a lock. Before, 12 diggers stopping together kept as few as 2.
+        tr = self.p.tmp / "t.jsonl"
+        tr.write_text(json.dumps({"message": {"id": "m", "usage": {"input_tokens": 1}}}))
+        procs = [subprocess.Popen([str(CUPID), "hook", "subagent-stop"], stdin=subprocess.PIPE, cwd=self.p.root,
+                                  env=self.p.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(12)]
+        for i, pr in enumerate(procs):
+            pr.stdin.write(json.dumps({"hook_event_name": "SubagentStop", "agent_id": f"d{i}", "agent_type": "js:digger",
+                                       "agent_transcript_path": str(tr), "cwd": str(self.p.root)}).encode())
+            pr.stdin.close()
+        for pr in procs:
+            pr.wait()
+        self.assertEqual(len(json.loads((self.rd / "tokens.json").read_text())), 12)
+        leftovers = list(self.rd.glob("*.tmp")) + list(self.rd.glob(".*.tmp")) + list(self.rd.glob("*.json.lock"))
+        self.assertEqual(leftovers, [])
+
+    def test_a_dead_writers_lock_is_cleared(self):
+        import cupid_cli
+        target = self.p.tmp / "x.json"
+        lock = self.p.tmp / "x.json.lock"
+        lock.write_text("{}")
+        os.utime(lock, (0, 0))  # left by a process that died long ago
+        cupid_cli.update_json(target, lambda d: d.__setitem__("k", 1))
+        self.assertEqual(json.loads(target.read_text()), {"k": 1})
+        self.assertFalse(lock.exists())
+
+    def test_abandoned_run_stops_blocking(self):
+        self.assertIn("End it first", self.p.cupid("state", "init", "other").stderr)
+        self.p.data.mkdir(exist_ok=True)
+        (self.p.data / "config.json").write_text(json.dumps({"stale_hours": 0}))
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 0)
+        self.assertIn("abandoned", self.p.cupid("state", "init", "other").stderr)
+
+    def test_nested_sessions_skip_guardrails(self):
+        self.p.env["CUPID_NESTED"] = "1"
+        self.assertEqual(self.p.hook("main-edit", self.ev(self.p.root / "src" / "add.py")).returncode, 0)
+
+    def test_malformed_event_never_breaks_session(self):
+        self.assertEqual(self.p.cupid("hook", "main-edit", stdin="not json").returncode, 0)
+
+
+class _Tiny(http.server.BaseHTTPRequestHandler):
+    status = 200
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"answer": "local says hi"} if self.status == 200 else {"error": "x"}).encode()
+        self.send_response(self.status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+class LocalTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+        self.fake = self.p.tmp / "fake-claude"
+        self.calls = self.p.tmp / "calls"
+        self.fake.write_text(f"#!/bin/sh\necho call >> {self.calls}\ncat >/dev/null\necho haiku says hi\n")
+        self.fake.chmod(0o755)
+        self.p.env["CUPID_CLAUDE_BIN"] = str(self.fake)
+        self.inp = self.p.tmp / "in.txt"
+        self.inp.write_text("some long file\n")
+
+    def tearDown(self):
+        self.p.close()
+
+    def serve(self, status):
+        handler = type("H", (_Tiny,), {"status": status})
+        srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        (self.p.data).mkdir(exist_ok=True)
+        (self.p.data / "config.json").write_text(json.dumps(
+            {"local": {"enabled": True, "url": f"http://127.0.0.1:{srv.server_port}", "timeout": 5}}))
+
+    def test_off_by_default_falls_back_to_haiku_and_caches(self):
+        r = self.p.cupid("local", "summarise", "--in", str(self.inp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("haiku says hi", Path(r.stdout.strip()).read_text())
+        log = (self.p.data / "logs" / "local.log").read_text()
+        self.assertIn("switched off", log)
+        self.p.cupid("local", "summarise", "--in", str(self.inp))
+        self.assertEqual(self.calls.read_text().count("call"), 1)  # second answer came from the hash cache
+
+    def test_local_service_answers_when_on(self):
+        self.serve(200)
+        r = self.p.cupid("local", "classify", "--in", str(self.inp), "--out", str(self.p.tmp / "o.txt"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("local says hi", (self.p.tmp / "o.txt").read_text())
+        self.assertFalse(self.calls.exists())
+
+    def test_service_error_falls_back_and_logs(self):
+        self.serve(503)
+        r = self.p.cupid("local", "sort", "--in", str(self.inp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("haiku says hi", Path(r.stdout.strip()).read_text())
+        self.assertIn("local service failed", (self.p.data / "logs" / "local.log").read_text())
+
+    def test_rejects_non_tiny_jobs(self):
+        self.assertEqual(self.p.cupid("local", "write-code", "--in", str(self.inp)).returncode, 2)
+
+
+class ServerTests(unittest.TestCase):
+    def test_stub(self):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            self.skipTest("fastapi not installed")
+        sys.path.insert(0, str(SRC / "server"))
+        import app
+        c = TestClient(app.app)
+        self.assertEqual(c.get("/health").json()["ok"], True)
+        self.assertEqual(c.post("/tiny", json={"job": "summarise", "text": "x"}).status_code, 503)
+        self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
+
+
+class EvoTidyReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_evo_records_runs_and_marks_due(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[])
+        self.p.cupid("state", "end", "--status", "failed")
+        r = self.p.hook("session-end", {"hook_event_name": "SessionEnd"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        recs = list((self.p.data / "evo" / "runs").glob("*.json"))
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(json.loads(recs[0].read_text())["fails"], 1)
+        self.assertEqual(len(json.loads((self.p.data / "evo" / "due.json").read_text())["runs"]), 1)
+        self.p.hook("session-end", {})
+        self.assertEqual(len(list((self.p.data / "evo" / "runs").glob("*.json"))), 1)  # recorded once
+
+    def test_tidy_moves_strays_to_trash(self):
+        (self.p.root / "src" / "spec.lock").write_text("{}")
+        (self.p.root / "notes.md").write_text("user file\n")
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertEqual(len(r["strays"]), 1)
+        self.assertTrue((self.p.root / "src" / "spec.lock").exists())  # report only by default
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertEqual(len(r["moved_to_trash"]), 1)
+        self.assertFalse((self.p.root / "src" / "spec.lock").exists())
+        self.assertTrue((self.p.root / "notes.md").exists())
+        self.assertTrue(list((self.p.data / "trash").rglob("notes.txt")))
+
+    def test_tidy_finds_worktrees_of_ended_runs(self):
+        rd, wt = self.p.exec_run()
+        self.assertEqual(json.loads(self.p.cupid("tidy").stdout)["leftover_worktrees"], [])  # active run: in use
+        self.p.cupid("state", "end", "--status", "stopped")
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertEqual(len(r["leftover_worktrees"]), 1)
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertEqual(len(r["removed_worktrees"]), 1)
+        self.assertFalse(wt.exists())
+        self.assertIn("cupid/", self.p.git("branch", "--list", "cupid/*"))  # the commits stay on the run branch
+
+    def test_release_build_has_no_evo(self):
+        import release
+        out = release.build(self.p.tmp / "dist")
+        self.assertFalse((out / "skills" / "evo").exists())
+        self.assertFalse((out / "lib" / "cupid_evo.py").exists())
+        self.assertIn("SessionEnd", json.loads((out / "hooks" / "hooks.json").read_text())["hooks"])  # Lead's tokens
+        self.assertNotIn("evo", (out / "lib" / "cupid_cli.py").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

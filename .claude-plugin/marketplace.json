@@ -1,0 +1,16 @@
+{
+  "name": "cupid",
+  "owner": { "name": "luvhscupid" },
+  "metadata": {
+    "description": "Install Cupid.js straight from this repo. The plugin itself lives in src/."
+  },
+  "plugins": [
+    {
+      "name": "js",
+      "description": "Cupid.js: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence.",
+      "version": "0.1.0",
+      "source": "./src",
+      "category": "development"
+    }
+  ]
+}
