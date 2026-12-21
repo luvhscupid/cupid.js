@@ -388,3 +388,15 @@ The second run (0.4.1, `claude -p`, Work and Test on Haiku) got through the spec
 - **Cost cuts that keep every check:** Brain writes /js:exec's micro-spec on Sonnet at medium effort when `models.brain` is auto (`cupid lock spec` checks it the same; /js:think keeps Opus). A run whose tasks are all tiny skips the architecture review, which would spawn Brain again. Every role's last message to Lead is 5 lines at most, and Lead passes `next` paths to the roles instead of opening them, because each line Lead reads is paid again on every later turn.
 - **Not measured here:** the saving. The next PC run and its comparison variants (Brain on Sonnet or Haiku, Lead on Haiku) give the real numbers.
 - **Loosenings:** none.
+
+---
+
+## Cycle 13 (Dec 21, 2026): third live run, first verified pass
+
+The third run (0.4.2) went all the way to `cupid verdict check` reporting verified. Then `cupid state merge` failed: the repo has no git identity, and only Work's commit line passed one. $0.69 in all, Lead on Sonnet 92% of it (1.7M tokens).
+
+- **Merge and rebase identity:** the helper's own merge and rebase pass `-c user.name=cupid-merge -c user.email=merge@cupid.invalid` (rebase: Work's stand-in) only when the repo has none, and write nothing to git config.
+- **Doctor shows Brain per command:** with `auto`, opus:high in /js:think and sonnet:medium for /js:exec's micro-spec, instead of one line that hid the second.
+- **Fewer Lead turns, the real cost:** Lead's tokens are about 95% cache reads, so cost follows the number of turns times the context size. Every Lead helper (init, preflight, worktree, step, lock spec, lock touch, verdict check, merge, finalize, rebase, skip, trust) now ends with a `cupid next:` line on stderr, so Lead no longer spends a turn on `cupid state next` after each one. Preflight and worktree are one Bash call. `cupid state init --new` starts a new run over an unfinished one (the old run is kept, marked abandoned), so a new request no longer costs a question; resuming an unfinished run still needs the user's word.
+- **Why Test ran three times:** by design. One Test does the spec check and red-first lock, a fresh one judges T1, and a fresh one judges the final tree (RUN). On a one-task run the last two judge the same tree with the same checks, so the RUN verdict is redundant there. Dropping it changes a guarantee (a fresh judge on the final tree), so it's left for the user to decide. On Haiku it costs cents; its real cost is the two Lead turns around it.
+- **Loosenings:** none.

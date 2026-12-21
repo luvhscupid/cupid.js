@@ -150,6 +150,8 @@ def models(root: Path) -> dict:
         auto = val == "auto"
         model, effort = parse_model(AUTO_MODELS[role] if auto else val)
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
+        if role == "brain" and auto:  # what each command really starts Brain with
+            rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
     return {"lead": "the session's model (/model)", "roles": rows,
             "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
                     "With auto, task tiers (9.1) apply, and Brain writing /js:exec's micro-spec uses sonnet, medium."}
@@ -501,7 +503,10 @@ def doctor_text(d: dict) -> str:
     for role, m in d["models"]["roles"].items():
         eff = f":{m['effort']}" if m["effort"] else ""
         note = " (auto)" if m["auto"] else ""
-        out.append(f"   {role}: {m['model']}{eff}{note}  [{m['source']}]")
+        if m.get("by_command"):
+            out.append(f"   {role}: " + ", ".join(f"{v} in {k}" for k, v in m["by_command"].items()) + f"{note}  [{m['source']}]")
+        else:
+            out.append(f"   {role}: {m['model']}{eff}{note}  [{m['source']}]")
     out.append("2. Installed skills" + ("" if d["skills"] else ": none"))
     for s in d["skills"]:
         out.append(f"   {s['name']} ({', '.join(s['roles'])}): {s['what']}" + ("" if s["status"] == "ok"
