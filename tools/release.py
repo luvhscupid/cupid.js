@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the public Cupid.js plugin from src/ (decision D7: the public build has no evo code).
 
-Usage: python3 tools/release.py [out_dir]   (default: dist/js)
+Usage: python3 tools/release.py [out_dir]   (default: public/js, which the marketplace serves)
 Removes skills/evo/, lib/cupid_evo.py and the evo block in cupid_cli.py. The SessionEnd hook stays:
 in the public build it only records Lead's token use.
 """
@@ -48,5 +48,5 @@ def build(out: Path) -> Path:
 
 
 if __name__ == "__main__":
-    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist" / "js"
+    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "public" / "js"
     print(build(dest.resolve()))

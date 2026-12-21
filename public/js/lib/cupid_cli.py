@@ -1,0 +1,2030 @@
+"""Cupid.js helper: `cupid lock`, `cupid verdict check`, `cupid state`, `cupid tidy`, `cupid local`.
+
+Standard library only, so it runs anywhere Claude Code runs Python. The hooks in
+src/hooks/hooks.json also call into this file through `cupid hook <name>`.
+
+Exit codes: 0 ok, 1 check failed, 2 blocked (hooks only) or bad usage.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+VERDICTS = {"PASS", "FAIL", "SPEC_GAP", "BLOCKED"}
+RESULTS = {"met", "not_met", "manual"}
+CHECK_KINDS = {"change", "keep"}  # change: fails on the base tree, passes after. keep: passes on both.
+RUN_TASK = "RUN"  # the run verdict: every locked check against the final tree; the only gate to merge
+DEFAULT_TIMEOUT = 600
+DEFAULT_STALE_HOURS = 12
+TAIL_LINES = 15
+# Dependency manifests: a change to one needs a declared dependency in deps.txt (spec 4.2).
+MANIFESTS = {
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "requirements.txt", "pyproject.toml",
+    "poetry.lock", "uv.lock", "Pipfile", "Pipfile.lock", "setup.py", "setup.cfg", "Cargo.toml", "Cargo.lock",
+    "go.mod", "go.sum", "Gemfile", "Gemfile.lock", "composer.json", "composer.lock", "pom.xml", "build.gradle",
+}
+ROLES = {"brain", "work", "test", "digger"}
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+SPEC_FIRST_LINE = "Requires /js:exec"
+
+# Commands that never exercise a change (spec section 6: "never counts as proof").
+TRIVIAL_CHECK = re.compile(
+    r"""^\s*(
+        true | : | exit(\s+0)? | echo(\s.*)? | printf(\s.*)? |
+        python3?\s+-c\s+(['"]?)\s*(pass)?\s*\5 |
+        node\s+-e\s+(['"])\s*\7
+    )\s*;?\s*$""",
+    re.VERBOSE,
+)
+
+# File names that only Cupid's roles write; outside Cupid's folders they are strays.
+CUPID_FILE_NAMES = {
+    "lessons.md", "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
+    "ledger.md", "summary.md", "incident.md", "report.md", "accept.lock", "spec.lock",
+}
+LOG_PATTERNS = ["*.log", "verdict*.json", "cupid-*"]
+# Names only Cupid ever writes; tidy moves these to the trash when found outside Cupid's folders.
+STRAY_NAMES = {"accept.lock", "spec.lock"}
+
+
+# ---------------------------------------------------------------- paths
+
+
+def project_root(start: Path | None = None) -> Path:
+    for var in ("CUPID_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
+        if os.environ.get(var):
+            return Path(os.environ[var]).resolve()
+    here = (start or Path.cwd()).resolve()
+    for p in [here, *here.parents]:
+        if (p / ".cupid").is_dir():
+            return p
+    top = _git(["rev-parse", "--show-toplevel"], cwd=here, check=False)
+    return Path(top).resolve() if top else here
+
+
+def data_dir() -> Path:
+    for var in ("CUPID_DATA_DIR", "CLAUDE_PLUGIN_DATA"):
+        if os.environ.get(var):
+            return Path(os.environ[var]).expanduser().resolve()
+    return (Path.home() / ".claude" / "plugins" / "data" / "js").resolve()
+
+
+def cupid_dir(root: Path) -> Path:
+    return root / ".cupid"
+
+
+def is_inside(path: Path, folder: Path) -> bool:
+    try:
+        path.resolve().relative_to(folder.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def in_cupid_folders(path: Path, root: Path) -> bool:
+    """Cupid's own folders: .cupid/ (minus run worktrees, which are project code) and the data folder."""
+    if is_inside(path, data_dir()):
+        return True
+    cd = cupid_dir(root)
+    if not is_inside(path, cd):
+        return False
+    rel = path.resolve().relative_to(cd.resolve()).parts
+    return not (len(rel) >= 3 and rel[0] == "runs" and rel[2] == "wt")
+
+
+# ---------------------------------------------------------------- small utils
+
+
+def _git(args, cwd: Path, check=True) -> str:
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def sha256_file(p: Path) -> str:
+    return sha256_bytes(p.read_bytes())
+
+
+def now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_json(p: Path, default=None):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_text_atomic(p: Path, text: str) -> None:
+    """Write via a temp file and rename, so a crash never leaves half a file."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def write_json(p: Path, obj) -> None:
+    write_text_atomic(p, json.dumps(obj, indent=2) + "\n")
+
+
+class LockTimeout(Exception):
+    pass
+
+
+LOCK_WAIT, LOCK_STALE = 10.0, 30.0  # seconds; locks only cover a read-modify-write, never a long command
+
+
+@contextmanager
+def locked(p: Path):
+    """Exclusive lock for one read-modify-write of `p` (short-lived).
+    Parallel hooks (a swarm of diggers stopping at once) otherwise overwrite each other's updates. A lock older than
+    LOCK_STALE belongs to a process that died mid-update and is cleared; no PID probing, which isn't safe on Windows."""
+    lock = p.with_name(p.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            if time.monotonic() > deadline:
+                raise LockTimeout(f"{lock} is held by another process")
+            time.sleep(0.02)
+    try:
+        os.write(fd, json.dumps({"pid": os.getpid(), "at": now()}).encode())
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def update_json(p: Path, change, default=None):
+    """Locked read-modify-write: `change(data)` mutates the loaded object, which is then written atomically."""
+    with locked(p):
+        data = read_json(p, default if default is not None else {})
+        if data is None:
+            data = default if default is not None else {}
+        change(data)
+        write_json(p, data)
+        return data
+
+
+def out(obj) -> None:
+    print(json.dumps(obj, indent=2))
+
+
+def die(msg: str, code: int = 1):
+    print(f"cupid: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def config() -> dict:
+    return read_json(data_dir() / "config.json", {}) or {}
+
+
+def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> dict:
+    """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    # PYTHONDONTWRITEBYTECODE: a .pyc left by an earlier run can shadow a same-size edit made in the same second.
+    env = {**os.environ, "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    start = _dt.datetime.now()
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=str(cwd), env=env, capture_output=True, timeout=timeout)
+        raw, code = r.stdout + (b"\n--- stderr ---\n" + r.stderr if r.stderr else b""), r.returncode
+    except subprocess.TimeoutExpired as e:
+        raw, code = (e.stdout or b"") + b"\n--- timed out ---\n", "timeout"
+    out_file.write_bytes(raw)
+    tail = raw.decode("utf-8", errors="replace").splitlines()[-TAIL_LINES:]
+    return {"run": cmd, "exit": code, "seconds": round((_dt.datetime.now() - start).total_seconds(), 2),
+            "output": out_file.name, "output_sha256": sha256_bytes(raw), "tail": tail}
+
+
+def stale_hours() -> float:
+    return float(config().get("stale_hours", DEFAULT_STALE_HOURS))
+
+
+def idle_hours(rd: Path) -> float:
+    """Hours since anything in the run folder (outside the worktree) last changed."""
+    latest = rd.stat().st_mtime
+    for dirpath, dirnames, filenames in os.walk(rd):
+        dirnames[:] = [d for d in dirnames if d != "wt"]
+        for f in filenames:
+            try:
+                latest = max(latest, Path(dirpath, f).stat().st_mtime)
+            except OSError:
+                pass
+    return (_dt.datetime.now().timestamp() - latest) / 3600
+
+
+# ---------------------------------------------------------------- run state
+
+
+def state_file(root: Path) -> Path:
+    return cupid_dir(root) / "state.json"
+
+
+def active_run(root: Path) -> Path | None:
+    st = read_json(state_file(root), {}) or {}
+    rid = st.get("active")
+    if not rid:
+        return None
+    rd = cupid_dir(root) / "runs" / rid
+    return rd if rd.is_dir() else None
+
+
+def run_meta(rd: Path) -> dict:
+    return read_json(rd / "run.json", {}) or {}
+
+
+def save_meta(rd: Path, meta: dict) -> None:
+    write_json(rd / "run.json", meta)
+
+
+STATE_CAP = 2048  # bytes: a fresh Lead resumes from this alone
+NEXT_CAP = 1024
+
+
+def _brief_words(rd: Path) -> str:
+    """The user's verbatim words from brief.md, flattened to one line."""
+    text = (rd / "brief.md").read_text(encoding="utf-8", errors="replace") if (rd / "brief.md").exists() else ""
+    m = re.search(r"## Your words \(verbatim\)\s*(.*?)(?:\n## |\Z)", text, re.S)
+    words = " ".join((m.group(1) if m else text).split())
+    return words or "(brief.md has no words yet)"
+
+
+def _verdict_label(task: str) -> str:
+    return "run verdict" if task == RUN_TASK else task
+
+
+def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
+    """The one next step and the paths it needs, derived from the files on disk.
+    Pointers only, never file contents. The files decide; this is a reading of them, never a gate."""
+    if not rd:
+        return "none: no active run. Start one with /js:think or /js:exec", []
+    meta = run_meta(rd)
+    r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
+    alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+    if meta.get("mode") == "think":
+        if not (rd / "spec.md").exists():
+            return ("keep thinking with the user; pass each point to the same Brain (SendMessage); Brain appends to "
+                    "think.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
+                    + alerts, r("brief.md", "think.md"))
+        if not (rd / "spec.lock").exists():
+            return ("show the user the criteria, touch list and new dependencies, then ask: save for later, or execute "
+                    "now? Either way: cupid lock spec" + alerts, r("spec.md", "tasks.md", "touch.txt", "deps.txt"))
+        return ("the spec is frozen: save (cupid state end --status saved) or, on the user's yes to execute, "
+                "continue in /js:exec with this run" + alerts, r("spec.md"))
+    if not (rd / "spec.lock").exists():
+        return ("freeze the spec: Brain writes it (a 3-line micro-spec needs one yes from the user), then "
+                "cupid lock spec" + alerts, r("spec.md", "touch.txt"))
+    if meta.get("merged") and not meta.get("finalized"):
+        return FINALIZE_STEPS + alerts, r(f"verdict/")
+    if meta.get("merged"):
+        return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens), tell "
+                "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
+    wt = rd / "wt"
+    if not wt.exists():
+        return "cupid state preflight; fix anything it flags (D12 pauses); then cupid state worktree" + alerts, []
+    if not (rd / "accept.lock").exists():
+        return ("start a Test: pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
+                "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
+    lv = latest_verdicts(rd)
+    dirty = _git(["status", "--porcelain"], cwd=wt, check=False)
+    if dirty:  # Work stopped mid-edit: never reset on its own
+        files = ", ".join(ln.split(maxsplit=1)[-1] for ln in dirty.splitlines()[:5])  # _git strips the first line
+        return ("Work left uncommitted edits in the worktree (" + files + "). If that Work still answers, ask it to "
+                "finish and commit. If it's gone, start a fresh Work with the same task packet plus: partial edits "
+                "in those files, keep or redo them. Nothing is reset automatically" + alerts, r("ledger.md"))
+    head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+    judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
+              for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
+    work_since = head != meta.get("base") and head not in judged  # a commit nobody has judged yet
+    for task in task_ids(rd) or ["T1"]:
+        v = read_json(lv[task], {}) if task in lv else None
+        if v and v.get("verdict") == "PASS":
+            continue
+        fails = sum(1 for f in (rd / "verdict").glob(f"{task}-*.json")
+                    if (read_json(f, {}) or {}).get("verdict") == "FAIL")
+        if work_since:
+            return (f"start a fresh Test: cupid verdict run {task}, then verdict/{task}-<try>.json citing that "
+                    "evidence" + alerts, r("tasks.md", "accept/checks.json"))
+        if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
+            return (f"{task} is {v['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
+                    "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
+        se = task_side_effects(rd).get(task)
+        if se and fails:
+            ans = side_effect_answer(meta, task, fails)
+            if ans is None:
+                return (f"{task} has side effects ({se[:80]}): before try {fails + 1}, ask the user what actually happened "
+                        f"in try {fails}, then cupid state step \"side effects {task} try {fails}: done|not-done|unknown\""
+                        + alerts, r(f"verdict/{lv[task].name}"))
+            if ans == "unknown":
+                return (f"{task}'s side effects in try {fails} are unknown: stop and give the user options; a retry "
+                        "could repeat a deploy, migration or message" + alerts, r(f"verdict/{lv[task].name}"))
+        if fails >= 3:
+            return (f"{task} failed 3 tries (D5): stop and give the user options (more tries, change the spec, "
+                    "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
+        evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
+        return (f"send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
+                f"FAIL evidence: {evidence}" + alerts, r("spec.md", "ledger.md", "tasks.md"))
+    if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
+        if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
+            return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
+                    "or stop)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+        return ("every task passed: start a fresh Test for the run verdict: cupid verdict run RUN, then "
+                "verdict/RUN-<try>.json covering every criterion" + alerts, r("accept/checks.json"))
+    problems = merge_problems(root, rd, meta)
+    if problems:
+        return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+    return "cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+
+
+def collect_lessons(rd: Path) -> list[dict]:
+    """What went wrong in a run and why: role issues, failed tries, BLOCKED
+    and SPEC_GAP, evidence problems, hook alerts, the user's corrections, Lead's decisions, an abandoned end.
+    Read from the files; feeds the Lead's end-of-run "fix it?" list and the incident note."""
+    out = []
+    for f in sorted((rd / "verdict").glob("*.json")):
+        v = read_json(f, {}) or {}
+        src = f"verdict/{f.name}"
+        for i in v.get("issues") or []:
+            if isinstance(i, dict) and i.get("what"):
+                out.append({"role": "test", "what": i["what"], "why": i.get("why", ""), "instead": i.get("instead", ""),
+                            "source": src})
+        if v.get("verdict") in ("FAIL", "SPEC_GAP", "BLOCKED"):
+            missed = "; ".join(str(m) for m in (v.get("missed") or [])[:3])
+            out.append({"role": "test", "what": f"{v.get('task')} try {v.get('try')} ended {v.get('verdict')}",
+                        "why": missed or "see the verdict", "source": src})
+    for f in sorted((rd / "evidence").glob("*.json")):
+        for prob in (read_json(f, {}) or {}).get("problems") or []:
+            out.append({"role": "helper", "what": prob, "why": "found by cupid verdict run", "source": f"evidence/{f.name}"})
+    for f in sorted((rd / "work").glob("*.md")):
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if text.lstrip().startswith("BLOCKED"):
+            out.append({"role": "work", "what": "BLOCKED", "why": " ".join(text.split())[8:200], "source": f"work/{f.name}"})
+        for line in re.findall(r"^issue:\s*(.+)$", text, flags=re.M):
+            parts = [x.strip() for x in line.split("|")]
+            out.append({"role": "work", "what": parts[0], "why": parts[1] if len(parts) > 1 else "",
+                        "instead": parts[2] if len(parts) > 2 else "", "source": f"work/{f.name}"})
+    if (rd / "alerts.md").exists():
+        for line in (rd / "alerts.md").read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                out.append({"role": "hook", "what": line.lstrip("- ")[:200], "why": "a guardrail hook flagged it",
+                            "source": "alerts.md"})
+    meta = run_meta(rd)
+    for e in meta.get("log", []):
+        step = str(e.get("step", ""))
+        if step.lower().startswith(("correction", "decision")):
+            out.append({"role": "lead", "what": step[:200], "why": "logged by Lead", "source": "run.json"})
+    if meta.get("status") == "abandoned":
+        out.append({"role": "lead", "what": "the run was abandoned", "why": "left active by a closed session",
+                    "source": "run.json"})
+    return out
+
+
+def write_lessons(root: Path, rd: Path) -> dict:
+    items = collect_lessons(rd)
+    meta = run_meta(rd)
+    head = f"## {rd.name} ({meta.get('status', 'active')})"
+    lines = [head, ""] + ([f"- [{i['role']}] {i['what']}. Why: {i['why']}" + (f". Instead: {i['instead']}"
+                                                                         if i.get("instead") else "")
+                          for i in items] or ["- nothing went wrong"])
+    text = "\n".join(lines) + "\n"
+    write_text_atomic(rd / "lessons.md", "# Lessons\n\n" + text)
+    log = cupid_dir(root) / "lessons.md"
+
+    def add_once():  # once per run, however often it's asked
+        old = log.read_text(encoding="utf-8") if log.is_file() else "# Cupid.js lessons\n"
+        if f"## {rd.name} " not in old:
+            write_text_atomic(log, old.rstrip("\n") + "\n\n" + text)
+    with locked(log):
+        add_once()
+    return {"lessons": len(items), "file": str(rd / "lessons.md"), "log": str(log)}
+
+
+def render_state_md(root: Path) -> None:
+    """state.md, at most STATE_CAP bytes for any run size: the user's words, where the run is, the next step."""
+    rd = active_run(root)
+    nxt, paths = next_action(root, rd)
+    if not rd:
+        write_text_atomic(cupid_dir(root) / "state.md", f"# Cupid.js state\n\nNo active run.\n\n## Next\n{nxt}\n")
+        return
+    m = run_meta(rd)
+    verdicts = [f"- {_verdict_label(t)} try {(read_json(v, {}) or {}).get('try')}: "
+                f"{(read_json(v, {}) or {}).get('verdict')}" for t, v in sorted(latest_verdicts(rd).items())]
+    tokens = read_json(rd / "tokens.json", {}) or {}
+    per_role: dict[str, int] = {}
+    for rec in tokens.values():
+        per_role[rec.get("role", "?")] = per_role.get(rec.get("role", "?"), 0) + int(rec.get("total", 0))
+    alerts = (rd / "alerts.md").read_text(encoding="utf-8").strip().splitlines()[-3:] if (rd / "alerts.md").exists() else []
+
+    def body(words: str, vs: list[str], al: list[str]) -> str:
+        out = ["# Cupid.js state", ""] + (["## Degraded guarantees", *[f"- {g[:200]}" for g in degraded(m)], ""]
+                                          if degraded(m) else []) + [f"Run: {m.get('id')} ({m.get('mode')}, {m.get('status')})",
+               f"Step: {str(m.get('step', ''))[:200]}", "", "## The user's words", words, "", "## Verdicts", *(vs or ["- none yet"])]
+        if per_role:
+            out += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
+        if al:
+            out += ["", "## Alerts", *[a[:200] for a in al]]
+        out += ["", "## Next", nxt, "", "## Paths", *[f"- {p}" for p in paths]]
+        return "\n".join(out) + "\n"
+
+    words = _brief_words(rd)
+    text = body(words[:600], verdicts, alerts)
+    big = lambda s: len(s.encode("utf-8")) > STATE_CAP  # noqa: E731
+    while big(text) and alerts:
+        alerts = alerts[1:]
+        text = body(words[:600], verdicts, alerts)
+    if big(text) and len(verdicts) > 3:
+        verdicts = verdicts[:1] + [f"- ... {len(verdicts) - 3} more in verdict/"] + verdicts[-2:]
+        text = body(words[:300], verdicts, alerts)
+    if big(text):
+        text = body(words[:120], verdicts[-3:], [])
+    write_text_atomic(cupid_dir(root) / "state.md", text.encode("utf-8")[:STATE_CAP].decode("utf-8", "ignore"))
+
+
+def ensure_cupid_dir(root: Path) -> Path:
+    cd = cupid_dir(root)
+    cd.mkdir(exist_ok=True)
+    gi = cd / ".gitignore"
+    if not gi.exists():  # D2: gitignored by default, without touching the project's own .gitignore
+        gi.write_text("*\n", encoding="utf-8")
+    return cd
+
+
+def next_number(folder: Path) -> int:
+    nums = [int(p.name.split("-")[0]) for p in folder.glob("*") if p.name.split("-")[0].isdigit()]
+    return max(nums, default=0) + 1
+
+
+def latest_verdicts(rd: Path) -> dict[str, Path]:
+    best: dict[str, tuple[int, Path]] = {}
+    for p in (rd / "verdict").glob("*.json"):
+        m = re.match(r"^(.+)-(\d+)\.json$", p.name)
+        if not m:
+            continue
+        task, tr = m.group(1), int(m.group(2))
+        if task not in best or tr > best[task][0]:
+            best[task] = (tr, p)
+    return {k: v[1] for k, v in best.items()}
+
+
+def task_ids(rd: Path) -> list[str]:
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return []
+    return re.findall(r"^#+\s*(T\d+)\b", tf.read_text(encoding="utf-8"), flags=re.M)
+
+
+SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (more tokens, no impact analysis)",
+                   "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
+
+
+def run_skills(rd: Path) -> list[str]:
+    f = rd / "skills.txt"
+    return [s.strip() for s in f.read_text(encoding="utf-8").splitlines() if s.strip()] if f.exists() else []
+
+
+def registry() -> dict:
+    return read_json(data_dir() / "skills" / "registry.json", {}) or {}
+
+
+def skill_hash(d: Path) -> str:
+    """One hash over every file of a skill folder (path and content), so any change shows."""
+    parts = [f"{p.relative_to(d).as_posix()}:{sha256_file(p)}" for p in sorted(d.rglob("*")) if p.is_file()]
+    return sha256_bytes("\n".join(parts).encode())
+
+
+def overrides(meta: dict) -> dict:
+    return {o["item"]: o for o in meta.get("overrides", [])}
+
+
+def degraded(meta: dict, rd: Path | None = None) -> list[str]:
+    """What the run lost by each item the user chose to skip ("Degraded guarantees")."""
+    out = []
+    for item, o in overrides(meta).items():
+        lost = SKIPPABLE_TOOLS.get(item) or f"skill {item} was not delivered, so its method and evidence weren't required"
+        out.append(f"{item} skipped ({o.get('reason', 'no reason given')}): {lost}")
+    return out
+
+
+def task_side_effects(rd: Path) -> dict[str, str]:
+    """Tasks with effects outside the repo (deploy, migration, external call, email): `Side effects: ...` in tasks.md."""
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return {}
+    out, cur = {}, None
+    for line in tf.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^#+\s*(T\d+)\b", line)
+        if m:
+            cur = m.group(1)
+            continue
+        m = re.match(r"^\s*[-*]?\s*Side effects?\s*:\s*(.+)$", line, flags=re.I)
+        if m and cur and m.group(1).strip().lower() not in ("none", "no", "-"):
+            out[cur] = m.group(1).strip()
+    return out
+
+
+def side_effect_answer(meta: dict, task: str, n: int) -> str | None:
+    """What the user said happened to a side-effect task's try, from Lead's log: done, not-done or unknown."""
+    ans = None
+    for e in meta.get("log", []):
+        m = re.match(rf"^side effects {re.escape(task)} try {n}\s*:\s*(done|not-done|unknown)\b",
+                     str(e.get("step", "")), flags=re.I)
+        if m:
+            ans = m.group(1).lower()
+    return ans
+
+
+def task_criteria(rd: Path) -> dict[str, list[str]]:
+    """Map each task to its criteria from a `Criteria: C1, C2` line in its tasks.md section."""
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return {}
+    out, cur = {}, None
+    for line in tf.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^#+\s*(T\d+)\b", line)
+        if m:
+            cur = m.group(1)
+            out.setdefault(cur, [])
+            continue
+        m = re.match(r"^\s*[-*]?\s*Criteria\s*:\s*(.+)$", line, flags=re.I)
+        if m and cur:
+            out[cur] += re.findall(r"\bC\d+\b", m.group(1))
+    return out
+
+
+def tree_dir(rd: Path, root: Path) -> Path:
+    wt = rd / "wt"
+    return wt if wt.exists() else root
+
+
+def is_ancestor(a: str, b: str, cwd: Path) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", a, b], cwd=str(cwd),
+                          capture_output=True).returncode == 0
+
+
+# ---------------------------------------------------------------- cupid state
+
+
+def cmd_state(a) -> int:
+    root = project_root()
+    sub = a.sub or "show"
+    if sub == "paths":
+        out({"project": str(root), "cupid": str(cupid_dir(root)), "data": str(data_dir())})
+        return 0
+    if sub == "init":
+        return state_init(root, a)
+    if sub == "read":
+        cd = ensure_cupid_dir(root)
+        reads = cd / "reads"
+        reads.mkdir(exist_ok=True)
+        rd = reads / f"{next_number(reads):03d}"
+        rd.mkdir()
+        print(rd)
+        return 0
+    rd = active_run(root)
+    if sub == "next":
+        nxt, paths = next_action(root, rd)
+        res = {"run": rd.name if rd else None, "next": nxt, "paths": paths}
+        while len(json.dumps(res).encode("utf-8")) > NEXT_CAP and res["paths"]:
+            res["paths"].pop()
+        out(res)
+        return 0
+    if sub == "confirm":  # works with or without a run: diggers can serve /js:read and /js:think too
+        return state_confirm(root, a)
+    if sub == "show":
+        if cupid_dir(root).is_dir():
+            render_state_md(root)
+            print((cupid_dir(root) / "state.md").read_text(encoding="utf-8"), end="")
+        else:
+            print("No .cupid/ folder in this project yet.")
+        return 0
+    if not rd:
+        die("no active run (start one with: cupid state init <slug> --mode think|exec)")
+    meta = run_meta(rd)
+    if sub == "step":
+        meta["step"] = " ".join(a.text)
+        meta.setdefault("log", []).append({"at": now(), "step": meta["step"]})
+        save_meta(rd, meta)
+    elif sub == "end":
+        meta.update(status=a.status, ended=now())
+        save_meta(rd, meta)
+        write_json(state_file(root), {"active": None, "last": meta["id"]})
+        if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
+            write_lessons(root, rd)
+    elif sub == "lessons":
+        out(write_lessons(root, rd))
+        return 0
+    elif sub == "skip":
+        return state_skip(root, rd, a)
+    elif sub == "skills":
+        return state_skills(rd)
+    elif sub == "finalize":
+        return state_finalize(root, rd, a)
+    elif sub == "preflight":
+        return state_preflight(root, rd)
+    elif sub == "worktree":
+        return state_worktree(root, rd, meta)
+    elif sub == "merge":
+        return state_merge(root, rd, meta)
+    elif sub == "rebase":
+        return state_rebase(root, rd, meta)
+    render_state_md(root)
+    return 0
+
+
+def state_init(root: Path, a) -> int:
+    cd = ensure_cupid_dir(root)
+    runs = cd / "runs"
+    runs.mkdir(exist_ok=True)
+    cur = active_run(root)
+    if cur and cur.name != a.resume:
+        idle = idle_hours(cur)
+        hint = (f" It has been idle for {idle:.0f} hours, so it was probably left behind by a closed session:"
+                " resume it with --resume, or end it with: cupid state end --status abandoned"
+                if idle >= stale_hours() else " End it first with: cupid state end --status <status>")
+        die(f"run {cur.name} is still active.{hint}")
+    if a.resume:
+        rd = runs / a.resume
+        if not rd.is_dir():
+            die(f"no run named {a.resume}")
+        meta = run_meta(rd)
+        meta.update(mode=a.mode or "exec", status="active", resumed=now())
+    else:
+        if not a.slug:
+            die("give a slug: cupid state init <slug> --mode think|exec", 2)
+        slug = re.sub(r"[^a-z0-9]+", "-", a.slug.lower()).strip("-")[:40] or "run"
+        rid = f"{next_number(runs):03d}-{slug}"
+        rd = runs / rid
+        for sub in ("accept", "work", "verdict"):
+            (rd / sub).mkdir(parents=True)
+        (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
+        meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief"}
+    save_meta(rd, meta)
+    write_json(state_file(root), {"active": meta["id"]})
+    render_state_md(root)
+    print(rd)
+    return 0
+
+
+def state_preflight(root: Path, rd: Path) -> int:
+    checks = []
+
+    def add(name, ok, detail="", fix=""):
+        checks.append({"name": name, "ok": ok, "detail": detail, "fix": fix})
+
+    v = verify_spec(rd)
+    add("spec hash", v["ok"], v["detail"], "" if v["ok"] else "re-freeze with cupid lock spec after Brain re-checks")
+    dirty = _git(["status", "--porcelain"], cwd=root, check=False)
+    add("git clean", dirty == "", dirty[:400], "" if not dirty else "commit or stash your changes first")
+    lock = read_json(rd / "spec.lock", {}) or {}
+    head = _git(["rev-parse", "HEAD"], cwd=root, check=False)
+    fresh = not lock.get("head") or lock.get("head") == head
+    add("spec fresh", fresh, "" if fresh else f"code moved from {lock.get('head', '')[:8]} to {head[:8]}",
+        "" if fresh else "Brain re-checks the spec before Work starts")
+    meta = run_meta(rd)
+    skipped = overrides(meta)
+    reg = registry()
+    needed = [s for s in run_skills(rd) if s not in skipped]
+    missing = [s for s in needed if s not in reg]
+    add("skills", not missing, ", ".join(missing), "" if not missing else "ask the user once, then /js:install")
+    changed = [s for s in needed if s in reg and Path(reg[s].get("path", "")).is_dir()
+               and skill_hash(Path(reg[s]["path"])) != reg[s].get("sha256")]
+    gone = [s for s in needed if s in reg and not Path(reg[s].get("path", "")).is_dir()]
+    add("skills unchanged", not changed and not gone, ", ".join(changed + gone),
+        "" if not (changed or gone) else "a registered skill changed or vanished since /js:install reviewed it: "
+                                         "re-run /js:install for it")
+    # D12: Codanna and context-mode are required.
+    for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
+                      ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
+                                       "then re-run preflight")):
+        found = shutil.which(tool)
+        if not found and tool in skipped:
+            add(tool, True, f"skipped by the user: {skipped[tool].get('reason', '')}", "")
+            continue
+        add(tool, bool(found), found or "not on PATH",
+            "" if found else fix + f"; or, on the user's word, cupid state skip {tool} --reason \"...\"")
+    if (root / ".codanna").is_dir():
+        ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
+        add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
+    ok = all(c["ok"] for c in checks)
+    out({"ok": ok, "checks": checks})
+    return 0 if ok else 1
+
+
+def state_skip(root: Path, rd: Path, a) -> int:
+    """Record the user's choice to go on without a missing tool or skill (skip with override).
+    Only tools and skills can be skipped; specs, locks, checks and verdicts never can."""
+    item = a.slug
+    if not item or not a.reason:
+        die("give the item and the user's reason: cupid state skip <codanna|context-mode|skill> --reason \"...\"", 2)
+    if item not in SKIPPABLE_TOOLS and item not in run_skills(rd):
+        die(f"{item} can't be skipped: only {', '.join(sorted(SKIPPABLE_TOOLS))} or a skill this run lists. "
+            "The spec, the locked checks and the verdicts are never skippable")
+
+    def add(meta):
+        meta.setdefault("overrides", []).append({"item": item, "reason": a.reason, "at": now()})
+        meta.setdefault("log", []).append({"at": now(), "step": f"decision: skipped {item} on the user's word ({a.reason})"})
+    update_json(rd / "run.json", add)
+    render_state_md(root)
+    out({"skipped": item, "degraded": degraded(run_meta(rd))})
+    return 0
+
+
+def state_confirm(root: Path, a) -> int:
+    """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
+    really in that file within 3 lines of the cited one. A weak root model gets a checked list instead of re-reading
+    (the dig ability's "the root confirms every finding", made cheap)."""
+    src = Path(a.slug or "")
+    if not src.is_file():
+        die("give the findings file: cupid state confirm <file>", 2)
+    base = Path(a.root).resolve() if getattr(a, "root", None) else root
+    lines_out, ok, bad = [], 0, 0
+    for ln in src.read_text(encoding="utf-8").splitlines():
+        m = re.match(r'^\s*([^|:\s][^|:]*):(\d+)\s*\|\s*"(.*?)"\s*\|?(.*)$', ln)
+        if not m:
+            lines_out.append(ln)
+            continue
+        f, n, quote = base / m.group(1).strip(), int(m.group(2)), " ".join(m.group(3).split())
+        hit = False
+        if f.is_file() and quote:
+            text = f.read_text(encoding="utf-8", errors="replace").splitlines()
+            window = " ".join(" ".join(text[max(0, n - 4):n + 3]).split())
+            hit = quote in window
+        ok, bad = ok + hit, bad + (not hit)
+        lines_out.append(("[confirmed] " if hit else "[unconfirmed (haiku only)] ") + ln.strip())
+    dest = src.with_name(src.stem + ".confirmed" + src.suffix)
+    write_text_atomic(dest, "\n".join(lines_out) + "\n")
+    out({"confirmed": ok, "unconfirmed": bad, "file": str(dest)})
+    return 0
+
+
+def state_skills(rd: Path) -> int:
+    """What to hand each role: every skill this run needs, its files and its evidence keys."""
+    reg, skipped = registry(), overrides(run_meta(rd))
+    res = []
+    for s in run_skills(rd):
+        e = reg.get(s, {})
+        res.append({"skill": s, "skipped": s in skipped, "registered": bool(e), "roles": e.get("roles", []),
+                    "files": [f for f in (str(Path(e["path"]) / "SKILL.md"), str(Path(e["path"]) / "adapter.md"))
+                              if Path(f).exists()] if e.get("path") else [],
+                    "evidence_keys": e.get("evidence_keys", [])})
+    out({"skills": res})
+    return 0
+
+
+FINALIZE_STEPS = ("finalize (report only, never edit code): re-index (codanna index), have Brain run the architecture "
+                  "review read-only into a file, then cupid state finalize --review <file> [--backlog <file>] "
+                  "--reindexed done|unavailable; or cupid state finalize --skip")
+
+
+def state_finalize(root: Path, rd: Path, a) -> int:
+    """After the merge: keep the re-index and the architecture review as records, and prove no code changed.
+    Proposals go to the backlog, never into the code."""
+    meta = run_meta(rd)
+    if not meta.get("merged"):
+        die("finalize comes after the merge: nothing verified to review yet")
+    if meta.get("finalized"):
+        die("already finalized")
+    landed = meta.get("landed_tree")
+    now_tree = _git(["rev-parse", "HEAD^{tree}"], cwd=root, check=False)
+    dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False)
+    if landed and (now_tree != landed or dirty):
+        die("the code changed since the merge, so this isn't report-only any more. Undo the edit; a proposal "
+            "the user wants becomes a new run with its own checks")
+    rec = {"at": now()}
+    if a.skip:
+        rec["skipped"] = True
+    else:
+        if not a.review or not Path(a.review).is_file():
+            die("give the review file: --review <file> (or --skip)", 2)
+        if a.reindexed not in ("done", "unavailable"):
+            die("say whether the index was refreshed: --reindexed done|unavailable", 2)
+        write_text_atomic(rd / "arch-review.md", Path(a.review).read_text(encoding="utf-8"))
+        rec.update(review="arch-review.md", reindexed=a.reindexed)
+        if a.backlog and Path(a.backlog).is_file():
+            items = [ln.strip() for ln in Path(a.backlog).read_text(encoding="utf-8").splitlines() if ln.strip()]
+            log = cupid_dir(root) / "backlog.md"
+            with locked(log):
+                old = log.read_text(encoding="utf-8") if log.is_file() else "# Cupid.js backlog (proposals only)\n"
+                if f"## {rd.name}" not in old:
+                    write_text_atomic(log, old.rstrip("\n") + f"\n\n## {rd.name}\n" +
+                                      "\n".join(i if i.startswith("-") else f"- {i}" for i in items) + "\n")
+            rec["backlog_items"] = len(items)
+
+    def setf(m):
+        m["finalized"] = rec
+    update_json(rd / "run.json", setf)
+    render_state_md(root)
+    out({"finalized": rec})
+    return 0
+
+
+def state_worktree(root: Path, rd: Path, meta: dict) -> int:
+    wt = rd / "wt"
+    if wt.exists():
+        print(wt)
+        return 0
+    branch = f"cupid/{meta['id']}"
+    base = _git(["rev-parse", "HEAD"], cwd=root)
+    base_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
+    _git(["worktree", "add", "-b", branch, str(wt), base], cwd=root)
+    meta.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch)
+    save_meta(rd, meta)
+    print(wt)
+    return 0
+
+
+def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
+    """Why the run can't land yet. The run verdict is the proof; task verdicts are the path to it."""
+    problems = []
+    lv = latest_verdicts(rd)
+    for t in task_ids(rd):
+        if t not in lv:
+            problems.append(f"{t}: no verdict")
+        elif (read_json(lv[t], {}) or {}).get("verdict") != "PASS":
+            problems.append(f"{t}: latest verdict is not PASS")
+    if RUN_TASK not in lv:
+        problems.append("no run verdict: Test must judge the final tree (cupid verdict run RUN)")
+    else:
+        r = check_verdict(lv[RUN_TASK], rd, root)
+        if r["status"] != "valid" or r["verdict"] != "PASS":
+            problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
+    if not meta.get("branch"):
+        problems.append("no worktree branch to merge")
+        return problems
+    if _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False):
+        problems.append("your working tree has uncommitted changes; commit or stash them first")
+    head = _git(["rev-parse", "HEAD"], cwd=root, check=False)
+    if head != meta.get("base"):
+        problems.append(f"your branch moved since the run started ({meta.get('base', '')[:8]} -> {head[:8]}): "
+                        "run `cupid state rebase`, then a new run verdict, so what lands is what was verified")
+    cur_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
+    if meta.get("base_branch") and cur_branch != meta["base_branch"]:
+        problems.append(f"you are on {cur_branch}, the run started from {meta['base_branch']}")
+    return problems
+
+
+def state_merge(root: Path, rd: Path, meta: dict) -> int:
+    problems = merge_problems(root, rd, meta)
+    if problems:
+        out({"merged": False, "problems": problems})
+        return 1
+    ev = read_json(rd / "evidence" / f"{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", {}) or {}
+    _git(["merge", "--no-ff", meta["branch"], "-m", f"cupid: merge run {meta['id']}"], cwd=root)
+    landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
+    meta["merged"] = now()
+    meta["landed_tree"] = landed
+    meta["landed_tree_matches_verdict"] = landed == ev.get("tree_hash")
+    save_meta(rd, meta)
+    _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
+    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": meta["landed_tree_matches_verdict"]})
+    return 0 if meta["landed_tree_matches_verdict"] else 1
+
+
+def state_rebase(root: Path, rd: Path, meta: dict) -> int:
+    """Move the run branch onto your branch's new HEAD. Every verdict before this is stale afterwards."""
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree to rebase")
+    head = _git(["rev-parse", "HEAD"], cwd=root)
+    r = subprocess.run(["git", "rebase", head], cwd=str(wt), capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["git", "rebase", "--abort"], cwd=str(wt), capture_output=True)
+        out({"rebased": False, "detail": "conflict: the run branch and your changes touch the same lines",
+             "options": ["resolve by sending Work a task to redo the change on the new base",
+                         "undo your new commits, then merge", "stop the run"]})
+        return 1
+    meta.setdefault("log", []).append({"at": now(), "step": f"rebased from {meta.get('base', '')[:8]} onto {head[:8]}"})
+    meta.update(base=head, base_branch=_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False))
+    save_meta(rd, meta)
+    out({"rebased": True, "base": head, "next": "run a new run verdict: cupid verdict run RUN"})
+    return 0
+
+
+# ---------------------------------------------------------------- cupid lock
+
+
+def verify_spec(rd: Path) -> dict:
+    spec, lock = rd / "spec.md", read_json(rd / "spec.lock")
+    if not spec.exists():
+        return {"ok": False, "detail": "no spec.md"}
+    if not lock:
+        return {"ok": False, "detail": "spec not frozen (no spec.lock)"}
+    cur = sha256_file(spec)
+    if cur != lock.get("sha256"):
+        return {"ok": False, "detail": "spec.md changed since it was frozen"}
+    if lock.get("tasks_sha256") and (rd / "tasks.md").exists() and sha256_file(rd / "tasks.md") != lock["tasks_sha256"]:
+        return {"ok": False, "detail": "tasks.md changed since the spec was frozen"}
+    return {"ok": True, "detail": cur}
+
+
+TAGS, CLASSES = {"core", "added", "optional"}, {"guarded", "build", "creative"}
+
+
+def spec_item_problems(spec_text: str) -> list[str]:
+    """The idea tags on `## What` items, checked at freeze time.
+    Each item: `- [core|added|optional, guarded|build|creative] what it must achieve`."""
+    m = re.search(r"^##\s*What\b[^\n]*\n(.*?)(?=^##\s|\Z)", spec_text, flags=re.M | re.S)
+    if not m:
+        return ["spec.md has no `## What` section"]
+    items = [ln.strip() for ln in m.group(1).splitlines() if re.match(r"^\s*[-*]\s+", ln)]
+    if not items:
+        return ["`## What` lists no items"]
+    problems, tagged = [], []
+    for ln in items:
+        tm = re.match(r"^[-*]\s+\[\s*(\w+)\s*,\s*(\w+)\s*\]", ln)
+        if not tm or tm.group(1) not in TAGS or tm.group(2) not in CLASSES:
+            problems.append(f"untagged item (needs [core|added|optional, guarded|build|creative]): {ln[:80]}")
+            continue
+        tagged.append((tm.group(1), tm.group(2), ln))
+    added = [x for x in tagged if x[0] == "added"]
+    if len(added) > 3:
+        problems.append(f"{len(added)} added items; at most 3 of Brain's own ideas per spec")
+    problems += [f"an added item can't be guarded (only the user raises a change to a protection): {x[2][:80]}"
+                 for x in added if x[1] == "guarded"]
+    if added and not any(x[0] == "core" and x[1] == "creative" for x in tagged):
+        problems.append("a pure build or fix spec takes no added items; move Brain's ideas to optional")
+    problems += [f"optional item still in the spec: the user approves it (make it core) or it goes: {x[2][:80]}"
+                 for x in tagged if x[0] == "optional"]
+    return problems
+
+
+SPEC_SECTIONS = ("Why", "What", "Acceptance", "Touch list", "Out of scope", "Risks")
+SIZES = ("tiny", "medium", "large")
+
+
+def spec_section(text: str, name: str) -> str | None:
+    m = re.search(rf"^##\s*{re.escape(name)}\b[^\n]*\n(.*?)(?=^##\s|\Z)", text, flags=re.M | re.S)
+    return m.group(1) if m else None
+
+
+def acceptance_ids(rd: Path) -> list[str]:
+    sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") if (rd / "spec.md").exists() else None
+    return list(dict.fromkeys(re.findall(r"\bC\d+\b", sec or "")))
+
+
+def spec_shape_problems(rd: Path) -> list[str]:
+    """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
+    on it (the cheap-model rule). Every rule is mechanical: nothing here needs judgment."""
+    text = (rd / "spec.md").read_text(encoding="utf-8")
+    probs = [f"spec.md has no `## {s}` section" for s in SPEC_SECTIONS if spec_section(text, s) is None]
+    for s in ("Why", "Acceptance"):
+        if spec_section(text, s) is not None and not spec_section(text, s).strip():
+            probs.append(f"`## {s}` is empty")
+    ids = acceptance_ids(rd)
+    if spec_section(text, "Acceptance") is not None and not ids:
+        probs.append("`## Acceptance` names no criteria (C1, C2, ...)")
+    touch = touch_globs(rd)
+    if not touch:
+        probs.append("touch.txt lists nothing Work may change")
+    probs += [f"touch.txt entry must be a relative path inside the repo: {g}" for g in touch
+              if g.startswith("/") or ".." in g.split("/") or re.match(r"^[A-Za-z]:", g)]
+    for f in ("skills.txt", "deps.txt"):
+        if not (rd / f).exists():
+            probs.append(f"no {f} (write it empty if there's nothing to list)")
+    tf = rd / "tasks.md"
+    if not tf.exists():
+        return probs + ["no tasks.md"]
+    tasks = task_criteria(rd)
+    if not tasks:
+        probs.append("tasks.md has no `## T1 ...` task")
+    body = tf.read_text(encoding="utf-8")
+    for task in tasks:
+        sec = re.search(rf"^#+\s*{task}\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S).group(0)
+        if not re.search(rf"\b({'|'.join(SIZES)})\b", sec):
+            probs.append(f"{task} has no size (tiny, medium or large)")
+        if not tasks[task]:
+            probs.append(f"{task} has no `Criteria:` line")
+        unknown = [c for c in tasks[task] if c not in ids]
+        if unknown:
+            probs.append(f"{task} names criteria that aren't in `## Acceptance`: {', '.join(unknown)}")
+    uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
+    if tasks and uncovered:
+        probs.append(f"criteria no task covers: {', '.join(uncovered)}")
+    return probs
+
+
+def accept_entries(rd: Path) -> list[str]:
+    acc = rd / "accept"
+    files = sorted(p for p in acc.rglob("*") if p.is_file())
+    return [f"{sha256_file(p)}  {p.relative_to(acc).as_posix()}" for p in files]
+
+
+def load_checks(rd: Path) -> dict:
+    """accept/checks.json: {"setup": [cmd...], "timeout": s, "checks": [{id, run, kind} | {id, manual}]}.
+    A bare list is read as checks of kind "change"."""
+    raw = read_json(rd / "accept" / "checks.json")
+    if isinstance(raw, list):
+        raw = {"checks": raw}
+    if not isinstance(raw, dict) or not isinstance(raw.get("checks"), list) or not raw["checks"]:
+        raise ValueError("accept/checks.json must hold a non-empty list of checks")
+    setup = raw.get("setup", [])
+    if isinstance(setup, str):
+        setup = [setup]
+    checks, seen = [], set()
+    for c in raw["checks"]:
+        if not isinstance(c, dict) or not c.get("id"):
+            raise ValueError(f"bad check entry: {c}")
+        if c["id"] in seen:
+            raise ValueError(f"check id {c['id']} appears twice")
+        seen.add(c["id"])
+        if c.get("manual"):
+            checks.append({"id": c["id"], "manual": str(c["manual"])})
+            continue
+        if not c.get("run"):
+            raise ValueError(f"check {c['id']} needs `run`, or `manual` with the reason it can't be a command")
+        kind = c.get("kind", "change")
+        if kind not in CHECK_KINDS:
+            raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
+        if TRIVIAL_CHECK.match(c["run"]):
+            raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind})
+    if not any("run" in c for c in checks):
+        raise ValueError("every check is manual: at least one criterion has to be a command")
+    return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
+            "checks": checks}
+
+
+def manifest_state(wt: Path) -> str:
+    """Hash of the dependency manifests in the worktree, so setup re-runs only when they change."""
+    files = _git(["ls-files"], cwd=wt, check=False).splitlines()
+    parts = [f"{f}:{sha256_file(wt / f)}" for f in sorted(files) if Path(f).name in MANIFESTS and (wt / f).is_file()]
+    return sha256_bytes("\n".join(parts).encode())
+
+
+def run_setup(rd: Path, wt: Path, spec: dict, force=False) -> list[dict]:
+    """Run the locked setup commands (install the project's own dependencies) when the manifests changed."""
+    if not spec["setup"]:
+        return []
+    mark = rd / "evidence" / "setup.json"
+    state = manifest_state(wt)
+    prev = read_json(mark, {}) or {}
+    if not force and prev.get("manifests") == state and prev.get("ok"):
+        return prev.get("runs", [])
+    runs = [run_cmd(cmd, wt, rd, spec["timeout"], rd / "evidence" / "setup" / f"setup-{i}.out")
+            for i, cmd in enumerate(spec["setup"])]
+    write_json(mark, {"manifests": state, "ok": all(r["exit"] == 0 for r in runs), "runs": runs, "at": now()})
+    return runs
+
+
+def lock_checks(root: Path, rd: Path, force: bool) -> int:
+    """Lock Test's checks, after proving them red-first on the base tree (spec 6)."""
+    lockf = rd / "accept.lock"
+    if lockf.exists() and not force:
+        die("checks are already locked; re-locking needs --force, keeps the old lock and is noted in the run log")
+    try:
+        spec = load_checks(rd)
+    except ValueError as e:
+        die(str(e))
+    ids = {c["id"] for c in spec["checks"]}
+    want = set(acceptance_ids(rd))
+    if want and ids != want:
+        missing, extra = sorted(want - ids), sorted(ids - want)
+        die("checks.json must have exactly one check per criterion in the spec's Acceptance"
+            + (f"; missing: {', '.join(missing)}" if missing else "") + (f"; not in the spec: {', '.join(extra)}" if extra else ""))
+    # Only the spec the user approved decides what a person checks by eye; Test can't make a hard criterion manual.
+    sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") or "" if (rd / "spec.md").exists() else ""
+    spec_manual = {c for ln in sec.splitlines() if re.search(r"\bmanual\b", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    check_manual = {c["id"] for c in spec["checks"] if "manual" in c}
+    if want and check_manual != spec_manual:
+        die("manual checks must match the criteria the spec marks manual"
+            + (f"; marked manual in checks.json only: {', '.join(sorted(check_manual - spec_manual))}"
+               if check_manual - spec_manual else "")
+            + (f"; manual in the spec but given a command: {', '.join(sorted(spec_manual - check_manual))}"
+               if spec_manual - check_manual else ""))
+    mapping = task_criteria(rd)
+    if len(mapping) > 1:
+        unmapped_tasks = [t for t, cs in mapping.items() if not cs]
+        if unmapped_tasks:
+            die(f"tasks without a `Criteria:` line: {', '.join(unmapped_tasks)} (Brain maps each task to criteria)")
+    if mapping:
+        unknown = sorted({c for cs in mapping.values() for c in cs} - ids)
+        if unknown:
+            die(f"tasks.md names criteria with no check: {', '.join(unknown)}")
+        orphan = sorted(ids - {c for cs in mapping.values() for c in cs})
+        if orphan and len(mapping) > 1:
+            die(f"criteria no task covers: {', '.join(orphan)}")
+    meta = run_meta(rd)
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
+    tmp = None
+    if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
+        if not force:
+            die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
+        # Re-lock mid-run (after a SPEC_GAP): prove the new checks on a throwaway checkout of the base commit.
+        # It sits beside wt/ so the checks' ../accept/ paths still resolve.
+        tmp = rd / ".basewt"
+        _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
+        _git(["worktree", "add", "--detach", str(tmp), meta["base"]], cwd=root)
+        wt = tmp
+    try:
+        return _prove_and_lock(root, rd, meta, spec, wt, lockf)
+    finally:
+        if tmp is not None:
+            _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
+
+
+def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lockf: Path) -> int:
+    setup = run_setup(rd, wt, spec, force=True)
+    bad = [f"setup `{r['run']}` exited {r['exit']}" for r in setup if r["exit"] != 0]
+    base_runs, wrong = {}, []
+    if not bad:
+        for c in spec["checks"]:
+            if "run" not in c:
+                continue
+            r = run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / "base" / f"{c['id']}.out")
+            base_runs[c["id"]] = {**r, "kind": c["kind"]}
+            if c["kind"] == "change" and (r["exit"] == 0 or r["exit"] == "timeout"):
+                wrong.append(f"{c['id']} (change) {'passes' if r['exit'] == 0 else 'times out'} on the base tree, "
+                             "so it can't tell the change apart; make it fail before the change, or mark it kind keep")
+            if c["kind"] == "keep" and r["exit"] != 0:
+                wrong.append(f"{c['id']} (keep) fails on the base tree (exit {r['exit']}); a keep check must hold "
+                             "before and after")
+    dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False)
+    if dirty:
+        _git(["checkout", "--", "."], cwd=wt, check=False)  # base tree, nothing of Work's yet: safe to restore
+        wrong.append("the checks changed tracked files in the worktree (restored); checks must only read and run")
+    if bad or wrong:
+        out({"locked": False, "problems": bad + wrong})
+        return 1
+    if lockf.exists():
+        n = len(list(rd.glob("accept.lock.v*"))) + 1
+        shutil.move(str(lockf), rd / f"accept.lock.v{n}")
+        meta.setdefault("log", []).append({"at": now(), "step": f"checks re-locked with --force (old lock kept as v{n})"})
+    write_json(rd / "evidence" / "base.json", {"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt),
+                                               "head": meta.get("base"), "checks": base_runs, "at": now()})
+    lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
+    meta["accept_lock"] = sha256_file(lockf)
+    save_meta(rd, meta)
+    out({"locked": True, "accept_lock": meta["accept_lock"], "checks": len(spec["checks"]),
+         "red_first": {k: v["exit"] for k, v in base_runs.items()}})
+    return 0
+
+
+def run_try(rd: Path, task: str) -> int:
+    nums = [int(m.group(1)) for p in (rd / "evidence").glob(f"{task}-*.json")
+            if (m := re.match(rf"^{re.escape(task)}-(\d+)\.json$", p.name))]
+    return max(nums, default=0)
+
+
+def changed_files(wt: Path, base: str) -> list[str]:
+    return [f for f in _git(["diff", "--name-only", base, "HEAD"], cwd=wt, check=False).splitlines() if f]
+
+
+def work_report_commit(rd: Path, task: str) -> str | None:
+    reports = sorted((rd / "work").glob(f"{task}-*.md"),
+                     key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+    if not reports:
+        return None
+    m = re.search(r"^commit:\s*([0-9a-f]{7,40})", reports[-1].read_text(encoding="utf-8", errors="replace"), re.M)
+    return m.group(1) if m else None
+
+
+def last_judged_head(rd: Path, wt: Path, head: str) -> str | None:
+    """The newest commit an earlier evidence run judged that's still in the history (the start of this try)."""
+    best = None
+    for f in sorted((rd / "evidence").glob("*-*.json"), key=lambda p: p.stat().st_mtime):
+        h = (read_json(f, {}) or {}).get("head")
+        if h and h != head and is_ancestor(h, head, wt):
+            best = h
+    return best
+
+
+def evidence_run(root: Path, rd: Path, task: str) -> int:
+    """`cupid verdict run <task>`: the helper, not a model, runs every locked check and records what happened."""
+    meta = run_meta(rd)
+    wt = rd / "wt"
+    if not wt.exists():
+        die("no worktree: nothing to judge")
+    acc = verify_accept(rd)
+    if not acc["ok"]:
+        die(acc["detail"])
+    if task != RUN_TASK and task not in task_ids(rd) and task_ids(rd):
+        die(f"{task} is not a task in tasks.md")
+    if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
+        die("the worktree has uncommitted changes: Work commits before Test judges")
+    spec = load_checks(rd)
+    head = _git(["rev-parse", "HEAD"], cwd=wt)
+    tree = _git(["rev-parse", "HEAD^{tree}"], cwd=wt)
+    base = meta.get("base", "")
+    problems = []
+    if base and not is_ancestor(base, head, wt):
+        problems.append("the worktree no longer contains the base commit (history was rewritten)")
+    for t, f in latest_verdicts(rd).items():
+        if t == RUN_TASK:
+            continue
+        d = read_json(f, {}) or {}
+        ev = read_json(rd / d.get("evidence", "-"), {}) or {}
+        if ev.get("base") != base:
+            continue  # made before `cupid state rebase` moved the run; the new run verdict replaces it
+        if d.get("verdict") == "PASS" and ev.get("head") and not is_ancestor(ev["head"], head, wt):
+            problems.append(f"{t}'s passed commit {ev['head'][:8]} is no longer in the history (reset or rebase?)")
+    reported = work_report_commit(rd, task) if task != RUN_TASK else None
+    if reported and not head.startswith(reported) and not reported.startswith(head[:len(reported)]):
+        problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
+    if task != RUN_TASK:
+        fails = sum(1 for f in (rd / "verdict").glob(f"{task}-*.json") if (read_json(f, {}) or {}).get("verdict") == "FAIL")
+        allowed = 3 + int(meta.get("extra_tries", {}).get(task, 0))
+        if fails >= allowed and not getattr(_ARGS, "extra_try", False):
+            die(f"{task} has used its {allowed} tries (D5). Ask the user; on their yes: "
+                f"cupid verdict run {task} --extra-try --approved \"<their words>\"")
+        if fails >= allowed:
+            if not getattr(_ARGS, "approved", None):
+                die("--extra-try needs --approved \"<the user's words>\"", 2)
+
+            def more(m):
+                m.setdefault("extra_tries", {})[task] = int(m.get("extra_tries", {}).get(task, 0)) + 1
+                m.setdefault("log", []).append({"at": now(), "step": f"decision: extra try for {task} (user: {_ARGS.approved})"})
+            update_json(rd / "run.json", more)
+            meta = run_meta(rd)
+    lock = read_json(rd / "spec.lock", {}) or {}
+    if lock.get("deps_sha256") and (rd / "deps.txt").exists() and sha256_file(rd / "deps.txt") != lock["deps_sha256"]:
+        problems.append("deps.txt changed after the spec was frozen; new dependencies need the user's yes and a re-freeze")
+    want_touch = current_touch_sha(rd)
+    if want_touch and (rd / "touch.txt").exists() and sha256_file(rd / "touch.txt") != want_touch:
+        problems.append("touch.txt was edited by hand; widen it only with cupid lock touch")
+    changed = changed_files(wt, base) if base else []
+    outside = [f for f in changed if not in_touch_list(f, touch_globs(rd))]
+    if outside:
+        problems.append(f"files changed outside the touch list: {', '.join(outside[:5])}")
+    manifests = [f for f in changed if Path(f).name in MANIFESTS]
+    deps = (rd / "deps.txt").read_text(encoding="utf-8").strip() if (rd / "deps.txt").exists() else ""
+    if manifests and not deps:
+        problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
+    if task != RUN_TASK:
+        report = sorted((rd / "work").glob(f"{task}-*.md"),
+                        key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+        text = report[-1].read_text(encoding="utf-8", errors="replace") if report else ""
+        if not report:
+            problems.append(f"no Work report for {task} (work/{task}-<try>.md)")
+        elif not re.search(r"^commit:\s*\S+", text, flags=re.M):
+            problems.append(f"Work's report {report[-1].name} has no `commit:` line")
+        else:
+            # Never trust a self-report: the files Work says it changed must be what git says changed.
+            fm = re.search(r"^files changed:\s*(.*)$", text, flags=re.M | re.I)
+            if not fm:
+                problems.append(f"Work's report {report[-1].name} has no `files changed:` line")
+            else:
+                said = {x.strip() for x in re.split(r"[,\s]+", fm.group(1)) if x.strip() and x.strip() != "none"}
+                since = last_judged_head(rd, wt, head) or base
+                actual = set(changed_files(wt, since)) if since else set()
+                if said != actual:
+                    problems.append("Work's report and git disagree on the files changed: report "
+                                    f"{sorted(said)[:6]}, git {sorted(actual)[:6]}")
+        skipped, reg = overrides(meta), registry()
+        work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
+        m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
+        read = {x.strip() for x in (m.group(1).split(",") if m else []) if x.strip()}
+        unread = [s for s in work_skills if s not in read]
+        if unread:
+            problems.append(f"Work's report doesn't confirm reading required skills: {', '.join(unread)}")
+        for s in work_skills:
+            for key in reg.get(s, {}).get("evidence_keys", []):
+                km = re.search(rf"^evidence {re.escape(key)}:\s*(\S+)", text, flags=re.M)
+                if not km or not ((wt / km.group(1)).exists() or (rd / km.group(1)).exists()):
+                    problems.append(f"skill {s} needs evidence `{key}`: Work's report has no `evidence {key}: <path>` "
+                                    "to an existing file")
+        if task in task_side_effects(rd) and not re.search(r"^side effects:\s*(done|not-done)\b", text,
+                                                            flags=re.M | re.I):
+            problems.append(f"{task} has side effects ({task_side_effects(rd)[task]}): Work's report must say "
+                            "`side effects: done` or `side effects: not-done`")
+    n = run_try(rd, task) + 1
+    setup = run_setup(rd, wt, spec)
+    if any(r["exit"] != 0 for r in setup):
+        problems.append("setup failed, so the checks below may fail for the wrong reason")
+    results = {}
+    for c in spec["checks"]:
+        if "run" in c:
+            results[c["id"]] = {**run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / f"{task}-{n}" /
+                                          f"{c['id']}.out"), "kind": c["kind"]}
+        else:
+            results[c["id"]] = {"manual": c["manual"]}
+    if _git(["rev-parse", "HEAD^{tree}"], cwd=wt) != tree or \
+            _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
+        problems.append("running the checks changed tracked files in the worktree")
+    if not verify_accept(rd)["ok"]:
+        problems.append("running the checks changed the locked checks")
+    ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
+          "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
+          "problems": problems, "at": now()}
+    f = rd / "evidence" / f"{task}-{n}.json"
+    write_json(f, ev)
+    out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
+         "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems})
+    return 0
+
+
+def current_touch_sha(rd: Path) -> str | None:
+    return run_meta(rd).get("touch_sha256") or (read_json(rd / "spec.lock", {}) or {}).get("touch_sha256")
+
+
+def lock_touch(root: Path, rd: Path, a) -> int:
+    """Widen the touch list mid-run, only with the user's words recorded (the cheap-model rule: no judgment call
+    about whether a path "stays inside the spec"). Hand edits to touch.txt are flagged by the evidence."""
+    path = (a.path or "").strip().replace("\\", "/")
+    if not path or path.startswith("/") or ".." in path.split("/"):
+        die("give a relative path inside the repo: cupid lock touch <path> --approved \"<the user's words>\"", 2)
+    if in_touch_list(path.rstrip("/") + ("/x" if path.endswith("/") else ""), touch_globs(rd)):
+        out({"added": False, "detail": f"{path} is already in the touch list"})
+        return 0
+    if not a.approved:
+        die(f"{path} is outside the touch list. Ask the user; on their yes run this again with "
+            "--approved \"<their words>\"")
+    tf = rd / "touch.txt"
+    write_text_atomic(tf, tf.read_text(encoding="utf-8").rstrip("\n") + f"\n{path}\n")
+
+    def rec(meta):
+        meta["touch_sha256"] = sha256_file(tf)
+        meta.setdefault("log", []).append({"at": now(), "step": f"decision: touch list + {path} (user: {a.approved})"})
+    update_json(rd / "run.json", rec)
+    out({"added": path})
+    return 0
+
+
+def lock_skill(a) -> int:
+    """Register a reviewed skill: hash its folder into the registry so a later change shows (/js:install step 6)."""
+    if not a.path:
+        die("give the skill folder: cupid lock skill <folder> --domain <d> --roles work,test", 2)
+    d = Path(a.path).expanduser().resolve()
+    store = (data_dir() / "skills").resolve()
+    if not is_inside(d, store) or is_inside(d, store / "_incoming"):
+        die(f"register a skill from Cupid's skill store ({store}), after quarantine and review, not from {d}")
+    if not (d / "SKILL.md").is_file() or not (d / "adapter.md").is_file():
+        die("a registered skill needs its SKILL.md (unedited) and Cupid's adapter.md beside it")
+    roles = [r.strip() for r in (a.roles or "").split(",") if r.strip()]
+    bad = [r for r in roles if r not in ROLES | {"lead"}]
+    if not roles or bad:
+        die(f"--roles must name roles from {sorted(ROLES | {'lead'})}")
+    m = re.search(r"^name:\s*(\S+)", (d / "SKILL.md").read_text(encoding="utf-8", errors="replace"), re.M)
+    name = m.group(1) if m else d.name
+    ev = re.search(r"^evidence:\s*(.+)$", (d / "adapter.md").read_text(encoding="utf-8", errors="replace"), re.M)
+    keys = [k.strip() for k in ev.group(1).split(",") if k.strip()] if ev else []
+    entry = {"path": str(d), "sha256": skill_hash(d), "domain": a.domain or "general", "roles": roles,
+             "evidence_keys": keys, "at": now()}
+    update_json(store / "registry.json", lambda r: r.__setitem__(name, entry))
+    out({"registered": name, **entry})
+    return 0
+
+
+def cmd_lock(a) -> int:
+    root = project_root()
+    if a.what == "skill":
+        return lock_skill(a)
+    rd = active_run(root)
+    if not rd:
+        die("no active run")
+    if a.what == "spec":
+        if a.verify:
+            v = verify_spec(rd)
+            out(v)
+            return 0 if v["ok"] else 1
+        spec = rd / "spec.md"
+        if not spec.exists():
+            die("no spec.md in the run folder")
+        first = next((ln.strip() for ln in spec.read_text(encoding="utf-8").splitlines() if ln.strip()), "")
+        if first != SPEC_FIRST_LINE:
+            die(f"spec.md must open with the line: {SPEC_FIRST_LINE}")
+        if not (rd / "touch.txt").exists():
+            die("no touch.txt: Brain must list what Work may change")
+        items = spec_shape_problems(rd) + spec_item_problems(spec.read_text(encoding="utf-8"))
+        if items:
+            die("the spec isn't ready to freeze:\n- " + "\n- ".join(items))
+        lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
+                "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
+                "deps_sha256": sha256_file(rd / "deps.txt")}
+        meta = run_meta(rd)
+        if meta.pop("touch_sha256", None):  # a re-freeze resets the touch list to what the spec now says
+            save_meta(rd, meta)
+        write_json(rd / "spec.lock", lock)
+        out(lock)
+        return 0
+    if a.what == "checks":
+        return lock_checks(root, rd, a.force)
+    if a.what == "touch":
+        return lock_touch(root, rd, a)
+    # verify
+    r = verify_accept(rd)
+    out(r)
+    return 0 if r["ok"] else 1
+
+
+def verify_accept(rd: Path) -> dict:
+    lockf = rd / "accept.lock"
+    if not lockf.exists():
+        return {"ok": False, "detail": "checks not locked (no accept.lock)"}
+    want = [ln for ln in lockf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if want != accept_entries(rd):
+        return {"ok": False, "detail": "accept/ changed since it was locked"}
+    return {"ok": True, "accept_lock": sha256_file(lockf)}
+
+
+# ---------------------------------------------------------------- cupid verdict check
+
+
+def touch_globs(rd: Path) -> list[str]:
+    tf = rd / "touch.txt"
+    if not tf.exists():
+        return []
+    return [ln.strip() for ln in tf.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")]
+
+
+def in_touch_list(rel: str, globs: list[str]) -> bool:
+    rel = rel.replace("\\", "/")
+    for g in globs:
+        g = g.replace("\\", "/")
+        if g.startswith("./"):
+            g = g[2:]
+        if g.endswith("/"):
+            if rel.startswith(g):
+                return True
+        elif rel == g or rel.startswith(g + "/") or fnmatch.fnmatch(rel, g):
+            return True
+    return False
+
+
+def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
+    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it."""
+    all_ids = [c["id"] for c in spec["checks"]]
+    if task == RUN_TASK:
+        return all_ids
+    mapped = task_criteria(rd).get(task)
+    return mapped if mapped else all_ids
+
+
+def check_verdict(path: Path, rd: Path, root: Path) -> dict:
+    """Is this verdict valid, and does it still describe the code? Test judges; the evidence comes from the helper."""
+    reasons: list[str] = []
+    data = read_json(path)
+    if not isinstance(data, dict):
+        return {"file": str(path), "verdict": None, "status": "invalid", "reasons": ["not a JSON object"]}
+    verdict, task = data.get("verdict"), data.get("task")
+    for key, typ in (("task", str), ("try", int), ("verdict", str), ("criteria", list), ("missed", list),
+                     ("left_to_do", list)):
+        if not isinstance(data.get(key), typ) or isinstance(data.get(key), bool) and typ is int:
+            reasons.append(f"field {key} missing or not {typ.__name__}")
+    if verdict not in VERDICTS:
+        reasons.append(f"verdict must be one of {sorted(VERDICTS)}")
+    ev = None
+    if verdict in ("PASS", "FAIL") and not reasons:
+        evf = rd / str(data.get("evidence", ""))
+        if not data.get("evidence") or not evf.is_file():
+            reasons.append("no evidence file: run `cupid verdict run <task>` and cite it (I3)")
+        elif sha256_file(evf) != data.get("evidence_sha256"):
+            reasons.append("evidence_sha256 doesn't match the evidence file (edited after the run?)")
+        else:
+            ev = read_json(evf, {}) or {}
+            if ev.get("task") != task or ev.get("try") != data.get("try"):
+                reasons.append(f"evidence is for {ev.get('task')} try {ev.get('try')}, not {task} try {data.get('try')}")
+            for k in ("tree_hash", "accept_lock"):
+                if k in data and data[k] != ev.get(k):
+                    reasons.append(f"{k} doesn't match the evidence")
+        acc = verify_accept(rd)
+        if not acc["ok"]:
+            reasons.append(acc["detail"])
+        elif ev and ev.get("accept_lock") != acc["accept_lock"]:
+            reasons.append("the evidence was made under a different lock of the checks")
+
+    if verdict == "PASS" and not reasons and run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}") == "FAIL":
+        # Locked outcome: asking Test again until it says PASS is not a new try.
+        reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
+    if verdict == "PASS" and ev is not None and not reasons:
+        try:
+            spec = load_checks(rd)
+        except ValueError as e:
+            spec = {"checks": []}
+            reasons.append(str(e))
+        manual_ids = {c["id"] for c in spec["checks"] if "manual" in c}
+        given = {c.get("id"): c for c in data["criteria"] if isinstance(c, dict)}
+        need = required_criteria(rd, task, spec)
+        if not need:
+            reasons.append("PASS with no criteria (empty evidence)")
+        for cid in need:
+            c = given.get(cid)
+            if not c:
+                reasons.append(f"{cid}: missing from the verdict")
+                continue
+            res = c.get("result")
+            if res not in RESULTS:
+                reasons.append(f"{cid}: result must be one of {sorted(RESULTS)}")
+            elif cid in manual_ids:
+                if res != "manual":
+                    reasons.append(f"{cid} is locked as manual: result must be manual, the user checks it")
+            elif res == "manual":
+                reasons.append(f"{cid}: only criteria locked as manual can be manual; this one has a check")
+            elif res == "not_met":
+                reasons.append(f"{cid}: not met")
+            else:
+                exit_code = (ev.get("checks", {}).get(cid) or {}).get("exit")
+                if exit_code != 0:
+                    reasons.append(f"{cid}: claimed met, but the evidence shows exit {exit_code!r}")
+        for cid, r in ev.get("checks", {}).items():  # a keep check that broke is a regression, whatever the task
+            if r.get("kind") == "keep" and r.get("exit") != 0 and cid not in need:
+                reasons.append(f"{cid} (keep) broke: exit {r.get('exit')!r}")
+        if not [c for c in need if c not in manual_ids]:
+            reasons.append("PASS needs at least one criterion proven by a check")
+        reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
+        if data["missed"]:
+            reasons.append("PASS with items in missed")
+        review = data.get("review")
+        if not isinstance(review, list) or not review or not all(
+                isinstance(r, dict) and re.search(r".+:\d+", str(r.get("at", ""))) for r in review):
+            reasons.append("PASS needs a diff review: a list of {claim, at: file:line}")
+        else:
+            wt = tree_dir(rd, root)
+            for r in review:  # a cited line has to exist in the judged commit: catches a made-up citation
+                fpath, _, line = str(r["at"]).rpartition(":")
+                shown = subprocess.run(["git", "show", f"{ev.get('head')}:{fpath}"], cwd=str(wt), capture_output=True)
+                if shown.returncode != 0:
+                    reasons.append(f"review cites {r['at']}, but {fpath} isn't in the judged commit")
+                elif int(line) < 1 or int(line) > len(shown.stdout.decode("utf-8", "replace").splitlines()):
+                    reasons.append(f"review cites {r['at']}, but {fpath} has no line {line}")
+
+    status = "invalid" if reasons else "valid"
+    if not reasons and ev is not None:  # staleness: does the verdict still describe the code?
+        wt = tree_dir(rd, root)
+        head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+        dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False)
+        if ev.get("head") != head:
+            if task != RUN_TASK and ev.get("head") and is_ancestor(ev["head"], head, wt):
+                status, reasons = "superseded", ["later commits build on it; the run verdict decides"]
+            else:
+                status, reasons = "stale", [f"code changed since the verdict ({str(ev.get('head'))[:8]} vs {head[:8]})"]
+        elif dirty:
+            status, reasons = "stale", ["uncommitted changes in the tree"]
+    return {"file": str(path), "verdict": verdict, "status": status, "reasons": reasons}
+
+
+def note_locked(rd: Path, results: list[dict]) -> None:
+    """Remember every valid FAIL verdict, so the same try can't later be rewritten as PASS."""
+    fails = []
+    for r in results:
+        if r["verdict"] == "FAIL" and r["status"] in ("valid", "superseded", "stale"):
+            d = read_json(Path(r["file"]), {}) or {}
+            fails.append(f"{d.get('task')}-{d.get('try')}")
+    if fails:
+        def add(meta):
+            meta.setdefault("locked", {}).update({k: "FAIL" for k in fails})
+        update_json(rd / "run.json", add)
+
+
+def cmd_verdict(a) -> int:
+    root = project_root()
+    rd = active_run(root)
+    if a.action == "run":
+        if not rd:
+            die("no active run")
+        if not a.file:
+            die("give the task: cupid verdict run T1 (or RUN for the final run verdict)", 2)
+        return evidence_run(root, rd, a.file)
+    if a.file:
+        p = Path(a.file).resolve()
+        rd = rd or p.parent.parent
+        results = [check_verdict(p, rd, root)]
+        note_locked(rd, results)
+        ok = results[0]["status"] in ("valid", "superseded")
+        out({"ok": ok, "results": results})
+        return 0 if ok else 1
+    if not rd:
+        die("no active run")
+    lv = latest_verdicts(rd)
+    results = [check_verdict(f, rd, root) for t, f in sorted(lv.items())]
+    note_locked(rd, results)
+    run = next((r for r in results if Path(r["file"]).name.startswith(f"{RUN_TASK}-")), None)
+    verified = bool(run and run["status"] == "valid" and run["verdict"] == "PASS")
+    detail = ("verified: the run verdict is a valid PASS for the current tree" if verified else
+              "not verified: " + ("no run verdict yet" if not run else f"run verdict is {run['verdict']} ({run['status']})"))
+    out({"ok": verified, "detail": detail, "results": results})
+    return 0 if verified else 1
+
+
+# ---------------------------------------------------------------- cupid tidy
+
+
+def cmd_tidy(a) -> int:
+    root = project_root()
+    skip = {".git", ".cupid", ".codanna", "node_modules", ".venv", "venv", "__pycache__"}
+    strays = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for f in filenames:
+            if f in STRAY_NAMES or f.startswith("cupid-"):
+                strays.append(Path(dirpath, f))
+    empty, dupes, seen = [], [], {}
+    cd = cupid_dir(root)
+    if cd.is_dir():
+        for dirpath, dirnames, filenames in os.walk(cd):
+            # evidence/ legitimately repeats output across tries; wt/ is project code
+            dirnames[:] = [d for d in dirnames if d not in ("wt", ".basewt", "evidence")]
+            if not dirnames and not filenames:
+                empty.append(Path(dirpath))
+            for f in filenames:
+                p = Path(dirpath, f)
+                if p.stat().st_size == 0 or f in ("run.json", ".gitignore"):
+                    continue
+                h = sha256_file(p)
+                if h in seen:
+                    dupes.append((p, seen[h]))
+                else:
+                    seen[h] = p
+    leftovers, removed = [], []
+    runs = cd / "runs"
+    active = (read_json(state_file(root), {}) or {}).get("active")
+    for rd in (sorted(p for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else []):
+        if rd.name != active and (rd / "wt").exists():
+            leftovers.append(str(rd / "wt"))
+            if a.apply:  # the branch keeps the commits; only a clean worktree is removed
+                r = subprocess.run(["git", "worktree", "remove", str(rd / "wt")], cwd=str(root), capture_output=True)
+                if r.returncode == 0:
+                    removed.append(str(rd / "wt"))
+    moved = []
+    if a.apply and strays:  # duplicates are only flagged: run folders may legitimately repeat a file
+        trash = data_dir() / "trash" / now().replace(":", "")
+        trash.mkdir(parents=True, exist_ok=True)
+        notes = []
+        for p, why in [(s, "stray Cupid file outside Cupid's folders") for s in strays]:
+            dest = trash / f"{len(moved):03d}-{p.name}"
+            shutil.move(str(p), dest)
+            moved.append(str(p))
+            notes.append(f"{dest.name}: {p} ({why})")
+        (trash / "notes.txt").write_text("\n".join(notes) + "\n", encoding="utf-8")
+    out({"strays": [str(s) for s in strays], "duplicates": [[str(d), str(o)] for d, o in dupes],
+         "empty_folders": [str(e) for e in empty], "moved_to_trash": moved,
+         "leftover_worktrees": leftovers, "removed_worktrees": removed})
+    return 0
+
+
+# ---------------------------------------------------------------- cupid local
+
+TINY_JOBS = {
+    "summarise": "Summarise the text below in at most 5 lines. Plain words, no preamble.",
+    "classify": "Classify the log text below as one of: error, warning, info. Answer with the one word, then one line why.",
+    "sort": "Sort the findings below from major to minor. Keep each line exactly as written.",
+    "check-folder": "The text below is a file listing and a set of folder rules. List every file that breaks a rule, one per line, or 'none'.",
+}
+
+
+def local_config() -> dict:
+    cfg = read_json(data_dir() / "config.json", {}) or {}
+    loc = cfg.get("local", {})
+    return {"enabled": bool(loc.get("enabled", False)),  # D10: off until Stage 0 shows it matches Haiku
+            "url": loc.get("url", "http://127.0.0.1:8765"),
+            "timeout": float(loc.get("timeout", 20))}
+
+
+def log_line(name: str, text: str) -> None:
+    p = data_dir() / "logs" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with p.open("a", encoding="utf-8") as f:
+        f.write(f"{now()} {text}\n")
+
+
+def cmd_local(a) -> int:
+    if a.job not in TINY_JOBS:
+        die(f"tiny jobs only: {', '.join(TINY_JOBS)}", 2)
+    text = Path(a.input).read_text(encoding="utf-8") if a.input != "-" else sys.stdin.read()
+    # The key includes the prompt, so changing a job's wording never serves an answer to the old wording.
+    key = sha256_bytes(f"v2\n{a.job}\n{TINY_JOBS[a.job]}\n{text}".encode())
+    cache = data_dir() / "cache" / "local" / f"{key}.txt"
+    dest = Path(a.output) if a.output else cache
+    if cache.exists():  # same job, same content hash: reuse, never stale
+        if dest != cache:
+            dest.write_text(cache.read_text(encoding="utf-8"), encoding="utf-8")
+        print(dest)
+        return 0
+    cfg, answer, source = local_config(), None, None
+    if cfg["enabled"]:
+        try:
+            req = urllib.request.Request(cfg["url"].rstrip("/") + "/tiny",
+                                         data=json.dumps({"job": a.job, "text": text}).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=cfg["timeout"]) as r:
+                answer, source = json.loads(r.read().decode()).get("answer"), "local"
+            if not answer:
+                raise ValueError("empty answer")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            log_line("local.log", f"fallback to haiku: local service failed ({e.__class__.__name__}: {e})")
+    else:
+        log_line("local.log", "fallback to haiku: local model switched off")
+    if answer is None:
+        # Plain `claude -p`, not --bare: --bare doesn't use the OAuth sign-in (Stage 0 finding).
+        claude = os.environ.get("CUPID_CLAUDE_BIN", "claude")
+        r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[a.job]], input=text, capture_output=True,
+                           text=True, timeout=180, env={**os.environ, "CUPID_NESTED": "1"})
+        if r.returncode != 0:
+            die(f"haiku fallback failed: {r.stderr.strip()[:300]}")
+        answer, source = r.stdout.strip(), "haiku"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(answer + "\n", encoding="utf-8")
+    if dest != cache:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(answer + "\n", encoding="utf-8")
+    log_line("local.log", f"{a.job} answered by {source}")
+    print(dest)
+    return 0
+
+
+# ---------------------------------------------------------------- hooks
+
+
+def hook_target(event: dict) -> Path | None:
+    ti = event.get("tool_input") or {}
+    raw = ti.get("file_path") or ti.get("notebook_path")
+    if not raw:
+        return None
+    p = Path(raw)
+    if not p.is_absolute():
+        p = Path(event.get("cwd") or Path.cwd()) / p
+    return p.resolve()
+
+
+def role_of(event: dict) -> str | None:
+    t = event.get("agent_type") or ""
+    r = t.split(":")[-1]
+    return r if r in ROLES else None
+
+
+def block(msg: str) -> int:
+    print(f"Cupid.js: {msg}", file=sys.stderr)
+    return 2
+
+
+def hook_main_edit(event: dict, root: Path) -> int:
+    """I5: while a run is active, the main session (Lead) edits only inside .cupid/, never a run's worktree."""
+    if event.get("agent_id") or event.get("tool_name") not in EDIT_TOOLS:
+        return 0
+    rd = active_run(root)
+    if not rd:
+        return 0
+    target = hook_target(event)
+    if target and is_inside(target, rd / "evidence"):
+        return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
+    if target and in_cupid_folders(target, root):
+        return 0
+    if idle_hours(rd) >= stale_hours():  # a run left behind by a closed session must not lock the project forever
+        print(json.dumps({"systemMessage": f"Cupid.js: run {rd.name} looks abandoned (idle {idle_hours(rd):.0f}h), so "
+                          "this edit is allowed. End it with: cupid state end --status abandoned"}))
+        return 0
+    return block(f"Lead can't edit project code during a run (I5). {target} is outside .cupid/. "
+                 f"Send the change to Work as a task instead, or end run {rd.name} with: cupid state end")
+
+
+def hook_role_scope(event: dict, root: Path) -> int:
+    """I4 and scope: Work edits only touch-list paths in its worktree; other roles write only in .cupid/."""
+    role = role_of(event)
+    if not role or event.get("tool_name") not in EDIT_TOOLS:
+        return 0
+    target = hook_target(event)
+    if not target:
+        return 0
+    rd = active_run(root)
+    if rd and is_inside(target, rd / "evidence"):
+        return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
+    if rd and is_inside(target, rd / "verdict") and run_meta(rd).get("locked", {}).get(target.stem) == "FAIL":
+        return block(f"{target.name} is a FAIL verdict and is locked; a new try needs new evidence (cupid verdict run).")
+    if role != "work":
+        if target and is_inside(target, cupid_dir(root)) and in_cupid_folders(target, root):
+            if rd and role != "test" and is_inside(target, rd / "accept"):
+                return block("only Test writes acceptance checks (I4).")
+            return 0
+        return block(f"{role} writes only inside .cupid/ (I2: it never edits code). Blocked: {target}")
+    if not rd:
+        return block("Work only runs inside an active /js:exec run.")
+    if target == (rd / "ledger.md").resolve() or is_inside(target, rd / "work"):
+        return 0
+    if is_inside(target, rd / "accept") or target.name == "accept.lock":
+        return block("Work can't edit the locked checks (I4).")
+    wt = rd / "wt"
+    if not is_inside(target, wt):
+        return block(f"Work writes code only inside the run's worktree ({wt}). Blocked: {target}")
+    rel = target.relative_to(wt.resolve()).as_posix()
+    if not in_touch_list(rel, touch_globs(rd)):
+        return block(f"{rel} is outside the touch list. Return BLOCKED with options instead.")
+    return 0
+
+
+def hook_folders(event: dict, root: Path) -> int:
+    """I7: Cupid's roles (and Lead during a run) never leave logs or reports outside Cupid's folders."""
+    if event.get("tool_name") not in EDIT_TOOLS:
+        return 0
+    if not role_of(event) and not (not event.get("agent_id") and active_run(root)):
+        return 0
+    target = hook_target(event)
+    if not target or in_cupid_folders(target, root):
+        return 0
+    name = target.name
+    if name in CUPID_FILE_NAMES or any(fnmatch.fnmatch(name, pat) for pat in LOG_PATTERNS):
+        return block(f"logs and reports live in .cupid/ or Cupid's data folder (I7). Blocked: {target}")
+    return 0
+
+
+def transcript_usage(path: str | None) -> dict | None:
+    """Sum token usage from a Claude Code transcript (JSONL), counting each API message once."""
+    if not path or not Path(path).is_file():
+        return None
+    seen, tot, models = set(), {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}, set()
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            msg = obj.get("message") if isinstance(obj, dict) else None
+            if not isinstance(msg, dict) or not isinstance(msg.get("usage"), dict):
+                continue
+            key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
+            if key in seen:
+                continue
+            seen.add(key)
+            u = msg["usage"]
+            tot["input"] += int(u.get("input_tokens") or 0)
+            tot["output"] += int(u.get("output_tokens") or 0)
+            tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
+            tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
+            if msg.get("model"):
+                models.add(msg["model"])
+    tot["total"] = sum(tot.values())
+    tot["models"] = sorted(models)
+    return tot
+
+
+def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
+    """tokens.json in the run folder, keyed per session or subagent, so a repeated hook overwrites, never doubles."""
+    if usage is None:
+        return
+    entry = {"role": role, **usage, "at": now()}
+    try:
+        update_json(rd / "tokens.json", lambda d: d.__setitem__(key, entry))
+    except LockTimeout as e:
+        log_line("hooks.log", f"tokens for {key} not recorded: {e}")
+
+
+def hook_subagent_stop(event: dict, root: Path) -> int:
+    """SubagentStop: record the subagent's tokens; send an invalid verdict back to Test once (I3)."""
+    rd = active_run(root)
+    if not rd:
+        return 0
+    role = role_of(event) or (event.get("agent_type") or "subagent")
+    record_tokens(rd, f"{role}:{event.get('agent_id', '?')}", role,
+                  transcript_usage(event.get("agent_transcript_path")))
+    if role_of(event) != "test":
+        return 0
+    marker = rd / ".verdicts-checked"
+    since = marker.stat().st_mtime if marker.exists() else 0
+    bad, seen = [], []
+    for task, f in latest_verdicts(rd).items():
+        if f.stat().st_mtime < since:
+            continue
+        r = check_verdict(f, rd, root)
+        seen.append(r)
+        if r["status"] == "invalid":
+            bad.append(f"{f.name}: {'; '.join(r['reasons'])}")
+    try:
+        note_locked(rd, seen)
+    except LockTimeout as e:
+        log_line("hooks.log", f"locked outcomes not recorded: {e}")
+    if bad and not event.get("stop_hook_active"):
+        print("Cupid.js: your verdict isn't valid yet. Fix it (or change the verdict), then run "
+              "`cupid verdict check <file>`: " + " | ".join(bad), file=sys.stderr)
+        return 2  # Test keeps going and fixes it; Lead never has to relay
+    marker.write_text(now(), encoding="utf-8")
+    if bad:
+        with (rd / "alerts.md").open("a", encoding="utf-8") as fh:
+            for b in bad:
+                fh.write(f"- {now()} invalid verdict {b}\n")
+        render_state_md(root)
+        print(json.dumps({"systemMessage": "Cupid.js: Test left an invalid verdict. " + " | ".join(bad)}))
+    return 0
+
+
+def hook_session_end(event: dict, root: Path) -> int:
+    """SessionEnd: record Lead's own tokens against the active (or last) run."""
+    st = read_json(state_file(root), {}) or {}
+    rid = st.get("active") or st.get("last")
+    rd = cupid_dir(root) / "runs" / rid if rid else None
+    if rd and rd.is_dir():
+        record_tokens(rd, f"lead:{event.get('session_id', '?')}", "lead", transcript_usage(event.get("transcript_path")))
+    return 0
+
+
+HOOKS = {
+    "main-edit": hook_main_edit,
+    "role-scope": hook_role_scope,
+    "folders": hook_folders,
+    "subagent-stop": hook_subagent_stop,
+    "session-end": hook_session_end,
+}
+
+
+def cmd_hook(a) -> int:
+    try:
+        event = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return 0  # never break the session on a malformed event
+    if os.environ.get("CUPID_NESTED"):
+        return 0  # a session Cupid itself started (tiny jobs, checks): its guardrails belong to the outer run
+    root = project_root(Path(event["cwd"]) if event.get("cwd") else None)
+    fn = HOOKS.get(a.name)
+    code = fn(event, root) if fn else 0
+    return code
+
+
+# ---------------------------------------------------------------- main
+
+
+_ARGS = None
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cupid", description="Cupid.js helpers")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
+    s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
+                                              "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read"])
+    s.add_argument("slug", nargs="?")
+    s.add_argument("text", nargs="*")
+    s.add_argument("--mode", choices=["think", "exec"])
+    s.add_argument("--resume")
+    s.add_argument("--status", default="stopped")
+    s.add_argument("--reason")
+    s.add_argument("--review")
+    s.add_argument("--backlog")
+    s.add_argument("--reindexed")
+    s.add_argument("--skip", action="store_true")
+    s.add_argument("--root")
+    s.set_defaults(fn=cmd_state)
+
+    lk = sp.add_parser("lock", help="freeze the spec or lock the acceptance checks")
+    lk.add_argument("what", choices=["spec", "checks", "verify", "skill", "touch"])
+    lk.add_argument("--approved")
+    lk.add_argument("path", nargs="?")
+    lk.add_argument("--domain")
+    lk.add_argument("--roles")
+    lk.add_argument("--verify", action="store_true")
+    lk.add_argument("--force", action="store_true")
+    lk.set_defaults(fn=cmd_lock)
+
+    vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
+    vd.add_argument("action", choices=["check", "run"])
+    vd.add_argument("file", nargs="?")
+    vd.add_argument("--extra-try", action="store_true")
+    vd.add_argument("--approved")
+    vd.set_defaults(fn=cmd_verdict)
+
+    td = sp.add_parser("tidy", help="flag stray files, duplicates and empty folders")
+    td.add_argument("--apply", action="store_true", help="move stray Cupid files to Cupid's trash")
+    td.set_defaults(fn=cmd_tidy)
+
+    lc = sp.add_parser("local", help="run a tiny job on the local model, falling back to Haiku")
+    lc.add_argument("job")
+    lc.add_argument("--in", dest="input", required=True)
+    lc.add_argument("--out", dest="output")
+    lc.set_defaults(fn=cmd_local)
+
+    hk = sp.add_parser("hook", help=argparse.SUPPRESS)
+    hk.add_argument("name")
+    hk.set_defaults(fn=cmd_hook)
+
+    a = ap.parse_args(argv)
+    global _ARGS
+    _ARGS = a
+    if a.cmd == "state" and a.sub == "step":
+        a.text = [x for x in [a.slug, *a.text] if x]
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
