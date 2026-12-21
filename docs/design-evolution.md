@@ -301,3 +301,8 @@ Run one small task with Work and Test on Haiku (`model:` override per task) and 
 ### Kept on purpose
 - `## Your words (verbatim)` in `brief.md`: the helper parses that heading, and it means the plugin user's words. Renaming it would change behaviour.
 - `"owner"` in `.claude-plugin/marketplace.json`: a required manifest field.
+
+### Explainer page (site/)
+- A top bar and a footer link the repo, the install steps, the spec and this ledger; the step list and each mode link their spec section. Only the repo and its files are linked.
+- Fixed from an outside review: the curved "checks" label hidden behind the caption (the caption is now a strip below the diagram), the low-contrast frame when a box changes state (box and text now swap colour together), grey-on-grey steps in the list (no colour fade on state change), Reset leaving the diagram and list behind (everything resets at once), modes without their roles (role pills per mode), and the cursor ring blurring text (no blur, hidden over text).
+- The copy follows SPEC v0.4 and names no other project. Checked in a browser at 1366 px and 500 px wide (the narrowest the test browser allows).
