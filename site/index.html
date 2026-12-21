@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cupid.js: how it fits together</title>
-<meta name="description" content="An interactive map of Cupid.js, a from-scratch Claude Code plugin: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it.">
+<meta name="description" content="An interactive map of Cupid.js, a Claude Code plugin built so cheap models do the work properly: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,700;1,9..144,600;1,9..144,700&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
@@ -40,6 +40,19 @@ button{font:inherit;color:inherit;cursor:pointer}
 .band{padding-block:clamp(28px,4vw,64px);padding-inline:max(5vw,16px)}
 .wrap{max-width:1240px;margin-inline:auto}
 
+/* nav + footer */
+.nav{padding-block:14px;border-bottom:1px solid var(--line)}
+.nav .wrap,.foot .wrap{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 22px}
+.brand{font-family:var(--head);font-style:italic;font-weight:700;font-size:22px;color:var(--ink);text-decoration:none}
+.links{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0;padding:0;list-style:none}
+.links a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:999px;color:var(--ink);font-weight:600;font-size:15px;text-decoration:none;transition:background .2s}
+.links a:hover{background:var(--soft)}
+.links a.gh{border:2px solid var(--ink)}
+.foot{border-top:1px solid var(--line);padding-block:28px}
+.foot p{color:var(--mute);font-size:15px;max-width:60ch}
+.install{margin-top:18px;background:var(--soft);border-radius:14px;padding:14px 16px;font-family:var(--mono);font-size:15px;overflow-x:auto;white-space:pre;color:var(--ink)}
+a.inl{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1.5px}
+
 /* top */
 .top .wrap{display:grid;gap:18px 48px;grid-template-columns:minmax(0,auto) minmax(0,1fr);align-items:end}
 .top p{font-size:19px;color:var(--mute);max-width:52ch}
@@ -62,7 +75,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 @keyframes flow{to{stroke-dashoffset:-28}}
 .elabel{font-size:14px;font-weight:600;fill:#151115;paint-order:stroke;stroke:var(--red);stroke-width:5px}
 .node{cursor:pointer;transition:opacity .25s}
-.node rect{fill:#fff;stroke:#151115;stroke-width:2.5;transition:fill .25s,transform .35s var(--ease)}
+.node rect{fill:#fff;stroke:#151115;stroke-width:2.5;transition:transform .35s var(--ease)}
 .node .t{font-size:20px;font-weight:700;fill:#151115}
 #map .node .t{font-family:var(--head)}
 .node .s{font-size:15px;fill:#5c555b}
@@ -97,7 +110,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .side :focus-visible{outline-color:#fff}
 ol#steps{list-style:none;margin:0;padding:0;counter-reset:s}
 #steps li{counter-increment:s}
-#steps button{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;width:100%;text-align:left;background:none;border:0;padding:8px 10px;border-radius:10px;color:#cfc6cb;font-size:15px;line-height:1.4;transition:background .25s,color .25s}
+#steps button{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;width:100%;text-align:left;background:none;border:0;padding:8px 10px;border-radius:10px;color:#cfc6cb;font-size:15px;line-height:1.4}
 #steps button::before{content:counter(s);font-family:var(--mono);font-size:13px;color:#8d8389;padding-top:2px}
 #steps button:hover{background:#2a2226;color:#fff}
 #steps li.cur button{background:#fff;color:#151115}
@@ -142,7 +155,12 @@ section.band{border-top:1px solid var(--line)}
 #mdesc{font-size:18px;max-width:58ch}
 .meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .tag{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:600;border-radius:999px;padding:4px 12px;border:1.5px solid currentColor}
-.tag.ok{color:#9fe3b4}
+.tag.ok{color:#9fe3b4;text-decoration:none}
+a.tag.ok:hover{background:rgba(159,227,180,.14)}
+.mroles{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;color:#b5abb0}
+.mroles .pill{font-weight:600;font-size:14px;border-radius:999px;padding:4px 12px;background:#2c2428;color:#f5f0f2}
+.mroles .pill.lead{background:#f5f0f2;color:#151115}
+.mroles .via{flex-basis:100%;font-size:14px}
 #copy{min-height:44px;border-radius:999px;border:2px solid #f5f0f2;background:none;color:#f5f0f2;padding:0 16px;font-weight:600;font-size:15px}
 #copy:hover{background:#f5f0f2;color:#151115}
 
@@ -181,8 +199,8 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 #glow,#ring{position:fixed;left:0;top:0;pointer-events:none;display:none}
 .fx #glow,.fx #ring{display:block}
 #glow{width:560px;height:560px;margin:-280px 0 0 -280px;border-radius:50%;background:radial-gradient(circle,rgba(255,59,92,.2),rgba(255,59,92,0) 65%);z-index:-1}
-#ring{width:38px;height:38px;margin:-19px 0 0 -19px;border-radius:50%;z-index:60;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.8);box-shadow:0 0 0 1px rgba(21,17,21,.16),inset 0 1px 1px rgba(255,255,255,.9),0 6px 18px rgba(30,5,15,.25);-webkit-backdrop-filter:blur(4px) saturate(180%);backdrop-filter:blur(4px) saturate(180%);transition:width .25s var(--ease),height .25s var(--ease),margin .25s var(--ease),opacity .25s}
-#ring.big{width:62px;height:62px;margin:-31px 0 0 -31px}
+#ring{width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;z-index:60;background:transparent;border:1.5px solid rgba(255,59,92,.55);transition:width .25s var(--ease),height .25s var(--ease),margin .25s var(--ease),opacity .25s}
+#ring.big{width:48px;height:48px;margin:-24px 0 0 -24px;opacity:.6}
 #ring.off{opacity:0}
 
 
@@ -197,9 +215,10 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 .cine.rolling .vig{opacity:1}
 .cine.flash .vig{background:radial-gradient(ellipse at center,transparent 30%,rgba(21,17,21,.62));opacity:1;transition:opacity .15s}
 .cine.rolling #map .node:not(.on):not(.from){opacity:.5}
-#cap{position:absolute;left:50%;bottom:calc(7% + 10px);translate:-50% 0;z-index:3;width:max-content;max-width:min(92%,560px);background:rgba(21,17,21,.84);color:#fff;border-radius:12px;padding:8px 14px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:baseline;opacity:0;transition:opacity .3s;pointer-events:none}
-#cap.show{opacity:1}
-#cap .n{font-family:var(--mono);font-size:13px;color:#ff8da3;white-space:nowrap}
+#cap{position:relative;z-index:3;background:#151115;color:#fff;padding:10px 18px;min-height:66px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:center;pointer-events:none}
+#cap .n:empty{display:none}
+#cap:not(.show) .t{color:#b5abb0}
+#cap .n{font-family:var(--mono);font-size:13px;color:#ff8da3;white-space:nowrap;flex:none}
 #cap.anim{animation:capIn .5s var(--ease)}
 @keyframes capIn{from{opacity:0;transform:translateY(10px)}}
 #stamp{position:absolute;left:50%;top:42%;z-index:3;translate:-50% -50%;font-family:var(--head);font-style:italic;font-weight:700;font-size:clamp(28px,5vw,50px);padding:6px 22px;border-radius:14px;opacity:0;pointer-events:none;white-space:nowrap}
@@ -208,7 +227,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 #stamp.end{background:rgba(255,255,255,.92);color:#151115;animation:stampOk 2.4s var(--ease) forwards}
 @keyframes stampBad{0%{opacity:0;transform:scale(1.7) rotate(-9deg)}14%{opacity:1;transform:scale(1) rotate(-4deg)}22%{transform:rotate(-4deg) translateX(-7px)}30%{transform:rotate(-4deg) translateX(7px)}38%{transform:rotate(-4deg) translateX(0)}82%{opacity:1;transform:rotate(-4deg)}100%{opacity:0;transform:rotate(-4deg) scale(.94)}}
 @keyframes stampOk{0%{opacity:0;transform:scale(.55) rotate(5deg)}18%{opacity:1;transform:scale(1.1) rotate(3deg)}28%{transform:scale(1) rotate(3deg)}82%{opacity:1}100%{opacity:0;transform:scale(1.03) rotate(3deg)}}
-@media(max-width:600px){#cap{font-size:15px;padding:7px 12px}}
+@media(max-width:600px){#cap{font-size:15px;padding:8px 14px;min-height:62px}}
 
 /* love layer */
 .stage{position:relative;overflow:hidden;isolation:isolate}
@@ -234,10 +253,21 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 <body>
 <div id="glow" aria-hidden="true"></div><div id="ring" class="off" aria-hidden="true"></div>
 
+<nav class="band nav" aria-label="Cupid.js links">
+  <div class="wrap">
+    <a class="brand" href="https://github.com/luvhscupid/cupid.js">Cupid.js</a>
+    <ul class="links">
+      <li><a href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md">Spec</a></li>
+      <li><a href="https://github.com/luvhscupid/cupid.js#install-from-this-repo">Install</a></li>
+      <li><a class="gh" href="https://github.com/luvhscupid/cupid.js">GitHub</a></li>
+    </ul>
+  </div>
+</nav>
+
 <header class="band top">
   <div class="wrap">
     <h1>Cupid.js</h1>
-    <p><b>A from-scratch Claude Code plugin.</b> You talk to one gateway, and behind it the plan gets made, built and checked. "js" means just, not JavaScript.</p>
+    <p><b>A Claude Code plugin built so cheap models do the work properly.</b> You talk to one gateway, and behind it the plan gets made, built and proven with evidence. Every step is spelled out and checked by a helper, so Haiku or a local model can fill any role. "js" means just, not JavaScript.</p>
   </div>
 </header>
 
@@ -247,12 +277,12 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <div>
       <h2>Watch one run</h2>
       <p class="lede">Only Lead talks to you. Hover or tap any box to see what it does and who it talks to.</p>
-      <div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="cap" aria-live="polite"><span class="n"></span><span class="t"></span></div><div id="stamp" aria-hidden="true"></div></div>
-      <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you, acting on your behalf. Supervises every role, holds why the run started, and answers for every mistake the team makes.</span></div>
+      <div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div><div id="stamp" aria-hidden="true"></div></div>
+      <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you. Holds why the run started, follows the helper's next step, never edits code during a run, and never says done without a valid verdict.</span></div>
     </div>
     <aside class="side glass dark" aria-label="Run controls">
       <h3>One run, step by step</h3>
-      <p class="small">A simplified /js:exec run. The full flow is in the spec, section 4.2.</p>
+      <p class="small">A simplified /js:exec run. The full flow is in <a class="inl" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md#42-jsexec-execute">the spec, section 4.2</a>.</p>
       <div class="ctrl">
         <button id="play" type="button" aria-pressed="false">Play</button>
         <button id="next" type="button">Next step</button>
@@ -285,7 +315,8 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
       <div class="screen" role="tabpanel" id="screen">
         <div class="prompt"><span class="pre">&gt;</span><span id="typed">/js:think</span><span class="caret" aria-hidden="true"></span></div>
         <p id="mdesc">Plan. Lead talks with you while Brain explores ideas, paths and other angles.</p>
-        <div class="meta"><span id="mtag" class="tag ok">In the spec</span><button id="copy" type="button">Copy command</button></div>
+        <div class="mroles" id="mroles" aria-label="Roles this mode uses"></div>
+        <div class="meta"><a id="mtag" class="tag ok" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md#41-jsthink-plan">In the spec</a><button id="copy" type="button">Copy command</button></div>
       </div>
     </div>
   </div>
@@ -295,7 +326,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
   <div class="wrap">
     <div class="head">
       <h2>A tidy root, runs kept outside</h2>
-      <p>Only src/, bin/, tools/ and three docs sit at the top, and the plugin itself lives in src/. What Cupid writes goes to your project's .cupid/ folder or to its own data folder, so an update never wipes it.</p>
+      <p>The plugin itself lives in src/; the root holds only dev folders and three docs. What Cupid writes goes to your project's .cupid/ folder or to its own data folder, so an update never wipes it.</p>
     </div>
     <div class="treebox">
       <div class="tree glass" id="tree" aria-label="Folder layout"></div>
@@ -308,52 +339,70 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
   <div class="wrap">
     <div class="head"><h2>Why it's built this way</h2></div>
     <div class="why">
-      <p>Aims to <em>beat CouncilFlow's known failure points</em>, not to copy it.</p>
+      <p>Built for <em>cheap models</em>: every step is spelled out and checked, so the structure holds even when a weak model fills the role.</p>
       <p>Lead is the only gateway, so <em>nothing reaches you without supervision</em>.</p>
       <p>Work <em>never grades itself</em>. Test does the checking.</p>
-      <p>Abilities (dig, ficent) are <em>shared tools</em>, not extra roles.</p>
+      <p>Proof comes first: checks are <em>locked and proven red-first</em> before Work starts, so an empty test can't pass.</p>
+      <p>Only the helper runs the checks, so <em>no model ever types an exit code</em> or writes "verified" for itself.</p>
+      <p>A merge needs a <em>run verdict on the exact final tree</em>, and lands only if your branch hasn't moved.</p>
       <p>Each role holds only its own context, so <em>context rot stays away</em>: Lead keeps the why, Work keeps the build.</p>
-      <p>Skills <em>adapt to Cupid.js</em>, not the other way round.</p>
+      <p>Abilities (dig, ficent) are <em>shared tools</em>, not extra roles, and skills <em>adapt to Cupid.js</em>, not the other way round.</p>
     </div>
   </div>
 </section>
 
+<footer class="band foot">
+  <div class="wrap">
+    <div>
+      <a class="brand" href="https://github.com/luvhscupid/cupid.js">Cupid.js</a>
+      <p>A Claude Code plugin. The design is in the spec; every design change and its reasoning is in the <a class="inl" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/design-evolution.md">design ledger</a>.</p>
+      <div class="install" aria-label="Install commands">/plugin marketplace add luvhscupid/cupid.js
+/plugin install js@cupid</div>
+    </div>
+    <ul class="links">
+      <li><a href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md">Spec</a></li>
+      <li><a href="https://github.com/luvhscupid/cupid.js#install-from-this-repo">Install</a></li>
+      <li><a class="gh" href="https://github.com/luvhscupid/cupid.js">GitHub</a></li>
+    </ul>
+  </div>
+</footer>
+
 <script>
 {
 const N={
-  you:{t:'You',s:'ask + approve',d:'You type a /js: mode and talk only to Lead. You say yes or no to every /js:evo patch.'},
-  lead:{t:'Lead',s:'sole gateway',d:'The one gateway to you, acting on your behalf. Supervises every role, holds why the run started, and answers for every mistake the team makes.'},
-  brain:{t:'Brain',s:'plan + spec',d:'The smartest role in the room. Brainstorms, sharpens your prompt, plans for /js:exec, then writes the spec and the tasks Work can run.'},
-  work:{t:'Work',s:'builds',d:'Starts fresh, then stays in one session for quality and consistency. Auto-compacts at 300K, asks no questions, never grades itself. Production-grade code only.'},
-  test:{t:'Test',s:'verifies',d:'Checks Brain\'s spec and locks the checks before Work starts, then judges Work against them and finds what was missed. A fail goes back to Work\'s session; a pass goes to Lead to explain to you.'},
-  dig:{t:'dig',s:'Haiku swarm',d:'An ability, not a role: a swarm of Haiku sub-agents that read in parallel and report back to their root Sonnet or Opus.'},
-  ficent:{t:'ficent',s:'efficiency',d:'An ability, not a role: keeps everything efficient, clean and clear, with a dedicated folder for each thing.'}
+  you:{t:'You',s:'ask + approve',d:'You type a /js: mode and talk only to Lead. You approve the plan before it runs, and every choice only you can make comes back to you.'},
+  lead:{t:'Lead',s:'sole gateway',d:'The one gateway to you. Holds why the run started, follows the helper\'s next step, never edits code during a run, and never says done without a valid verdict.'},
+  brain:{t:'Brain',s:'plan + spec',d:'Brainstorms with you, sharpens your request, then writes the spec, the sized tasks, the touch list Work may change and the acceptance criteria.'},
+  work:{t:'Work',s:'builds',d:'One session for the whole run, building in its own git worktree, one commit per try. Asks no questions, never grades itself, and returns a facts report the helper checks against git.'},
+  test:{t:'Test',s:'verifies',d:'Checks Brain\'s spec and locks the checks, proven red-first, before Work starts. Then judges the evidence the helper recorded for Work\'s exact commit. A fail goes back to Work; a pass goes to Lead.'},
+  dig:{t:'dig',s:'Haiku swarm',d:'An ability, not a role: Haiku diggers read narrow slices in parallel. Every finding needs file:line and a quote, and the helper confirms it before it counts.'},
+  ficent:{t:'ficent',s:'efficiency',d:'An ability, not a role: files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
 };
 const LAY={
-  wide:{W:880,H:470,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
+  wide:{W:880,H:470,B:14,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
     p:{you:[440,40],lead:[440,158],dig:[130,158],ficent:[750,158],brain:[150,318],work:[440,318],test:[730,318]}},
-  tall:{W:400,H:500,sz:{you:[140,54],lead:[124,62],dig:[112,52],ficent:[112,52],brain:[168,62],work:[168,62],test:[176,62]},
+  tall:{W:400,H:500,B:10,sz:{you:[140,54],lead:[124,62],dig:[112,52],ficent:[112,52],brain:[168,62],work:[168,62],test:[176,62]},
     p:{you:[200,36],lead:[200,140],dig:[66,140],ficent:[334,140],brain:[104,290],work:[296,290],test:[200,436]},nosub:['dig','ficent']}
 };
 const E=[['you','lead','route'],['lead','brain','route'],['lead','work','route'],['lead','test','route'],['test','brain','verify'],['test','work','verify'],['lead','dig','ability'],['lead','ficent','ability']];
 const S=[
-  ['you','lead','You type a /js: mode and your ask. Only Lead hears you.'],
-  ['lead','brain','Lead hands the thinking to Brain: brainstorm, plan, spec.'],
-  ['brain','test','Test checks the plan before anything gets built.'],
-  ['test','lead','The plan passes, and Test tells Lead.'],
-  ['lead','work','Lead sends Work to build from the checked plan.'],
-  ['work','test','Work never grades itself, so the build goes to Test.'],
-  ['test','work','A check fails. Test sends it back to the same Work session.',1],
-  ['work','test','Work fixes it and hands it back. This time it passes.'],
-  ['test','lead','Test hands the pass to Lead.'],
-  ['lead','you','Lead explains the result to you. Done.']
+  ['you','lead','You type /js:exec and your ask. Only Lead hears you.'],
+  ['lead','brain','Brain writes the spec, the tasks and the touch list, and you approve it.'],
+  ['brain','test','Test checks the spec and locks the checks, proven red-first on the untouched code.'],
+  ['test','lead','The checks are locked before anything gets built.'],
+  ['lead','work','Lead sends Work a task packet. Work builds in its own worktree.'],
+  ['work','test','Work commits. The helper runs the locked checks and Test judges the evidence.'],
+  ['test','work','A check fails. Test sends the evidence back to the same Work session.',1],
+  ['work','test','Work fixes it in a new commit. The helper runs the checks again: pass.'],
+  ['test','lead','A fresh Test judges the final tree. Only that run verdict can merge.'],
+  ['lead','you','Lead merges and explains the result to you, quoting the verdict.']
 ];
 const svg=document.getElementById('map'),tip=document.getElementById('tip'),list=document.getElementById('steps');
 const playB=document.getElementById('play'),RM=matchMedia('(prefers-reduced-motion: reduce)');
 const k=(a,b)=>[a,b].sort().join('-');
 let lay='wide',cur=-1,playing=false,sel=null,hov=null,timer=0,raf=0,seen=true;
 const cine=document.getElementById('cine'),cap=document.getElementById('cap'),stamp=document.getElementById('stamp');
-let cam={x:0,y:0,w:880,h:470},camRaf=0,camOn=false,lead=0,stT=0;
+let cam={x:0,y:0,w:880,h:484},camRaf=0,camOn=false,lead=0,stT=0,endT=0,flT=0;
 const NS='http://www.w3.org/2000/svg',HP='M12 21s-7.4-4.5-9.4-9.1C1.1 8.3 3.3 4.6 7 4.6c2 0 3.5 1 5 2.9 1.5-1.9 3-2.9 5-2.9 3.7 0 5.9 3.7 4.4 7.3C19.4 16.5 12 21 12 21z';
 
 function clip(a,b,s,g){const dx=b[0]-a[0],dy=b[1]-a[1];const t=Math.min(dx?(s[0]/2+g)/Math.abs(dx):1e9,dy?(s[1]/2+g)/Math.abs(dy):1e9);return[a[0]+dx*t,a[1]+dy*t]}
@@ -365,7 +414,7 @@ function draw(){
     const A=L.p[a],B=L.p[b];let d,lx,ly;
     if(lay=='wide'&&a=='test'&&b=='brain'){
       const s=[A[0],A[1]+L.sz.test[1]/2+6],e=[B[0],B[1]+L.sz.brain[1]/2+6];
-      d=`M${s} Q${(s[0]+e[0])/2},${L.H-6} ${e}`;lx=(s[0]+e[0])/2;ly=L.H-28;
+      const cy=L.H-6;d=`M${s} Q${(s[0]+e[0])/2},${cy} ${e}`;lx=(s[0]+e[0])/2;ly=(s[1]+e[1])/4+cy/2-12;
     }else{
       const s=clip(A,B,L.sz[a],6),e=clip(B,A,L.sz[b],6);d=`M${s} L${e}`;lx=(s[0]+e[0])/2;ly=(s[1]+e[1])/2-10;
       if(lay=='tall'&&c=='verify'){lx+=a=='test'&&b=='brain'?-34:34;ly+=14}
@@ -430,14 +479,14 @@ function travel(a,b,bad,done){
   };raf=requestAnimationFrame(f);
 }
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-function full(){const L=LAY[lay];return{x:0,y:0,w:L.W,h:L.H}}
+function full(){const L=LAY[lay];return{x:0,y:0,w:L.W,h:L.H+L.B}}
 function setVB(v){svg.setAttribute('viewBox',`${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.w.toFixed(1)} ${v.h.toFixed(1)}`)}
 function shot(a,b){
   const L=LAY[lay],A=L.p[a],B=L.p[b],curve=lay=='wide'&&k(a,b)==k('test','brain');
   const sx=Math.abs(A[0]-B[0])+(L.sz[a][0]+L.sz[b][0])/2+70,sy=Math.abs(A[1]-B[1])+(L.sz[a][1]+L.sz[b][1])/2+(curve?170:90);
-  const z=Math.max(1,Math.min(lay=='wide'?1.6:1.3,L.W/sx,L.H/sy)),w=L.W/z,h=L.H/z;
+  const TH=L.H+L.B,z=Math.max(1,Math.min(lay=='wide'?1.6:1.3,L.W/sx,TH/(sy+L.B))),w=L.W/z,h=TH/z;
   const cx=(A[0]+B[0])/2,cy=(A[1]+B[1])/2+(curve?45:0);
-  return{x:clamp(cx-w/2,0,L.W-w),y:clamp(cy-h/2,0,L.H-h),w,h};
+  return{x:clamp(cx-w/2,0,L.W-w),y:clamp(cy-h/2,0,TH-h),w,h};
 }
 function camTo(t,dur){
   cancelAnimationFrame(camRaf);
@@ -456,7 +505,7 @@ function showStamp(txt,cls,ms){
   clearTimeout(stT);stamp.textContent=txt;stamp.className='';stamp.getBoundingClientRect();stamp.className=cls;
   if(RM.matches){stamp.style.opacity=1;stT=setTimeout(()=>{stamp.style.opacity='';stamp.className=''},ms||1500)}
 }
-function flash(){if(RM.matches)return;cine.classList.add('flash');setTimeout(()=>cine.classList.remove('flash'),700)}
+function flash(){if(RM.matches)return;cine.classList.add('flash');clearTimeout(flT);flT=setTimeout(()=>cine.classList.remove('flash'),700)}
 function go(i){
   cur=i;paint();clearTimeout(lead);cancelAnimationFrame(raf);
   const [a,b,txt,bad]=S[i],last=i==S.length-1,retry=i>0&&S[i-1][3];
@@ -467,7 +516,7 @@ function go(i){
     if(bad){flash();showStamp('Check failed','bad')}
     if(retry){showStamp('Passed \u2665','ok');burstAt(svg.querySelector('#n-'+b),12)}
     else if(b=='lead'&&a=='test')burstAt(svg.querySelector('#n-'+b),6);
-    if(last){burstAt(svg.querySelector('#n-you'),16);setTimeout(()=>{if(cur!=i)return;camOn=false;camTo(full(),1400);showStamp('Delivered with love','end',2400)},700)}
+    if(last){burstAt(svg.querySelector('#n-you'),16);clearTimeout(endT);endT=setTimeout(()=>{if(cur!=i)return;camOn=false;camTo(full(),1400);showStamp('Delivered with love','end',2400)},700)}
     if(playing){clearTimeout(timer);timer=setTimeout(()=>{if(!playing)return;if(!seen){timer=setTimeout(()=>go((cur+1)%S.length),600);return}go(cur+1>=S.length?0:cur+1)},last?3600:bad||retry?2100:1500)}
   }),RM.matches?0:320);
 }
@@ -479,7 +528,16 @@ list.innerHTML=S.map((s,i)=>`<li class="${s[3]?'bad':''}"><button type="button" 
 list.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;setPlay(false);go(+b.dataset.i)});
 playB.addEventListener('click',()=>setPlay(!playing));
 document.getElementById('next').addEventListener('click',()=>{setPlay(false);go(cur+1>=S.length?0:cur+1)});
-document.getElementById('reset').addEventListener('click',()=>{setPlay(false);clearTimeout(lead);cancelAnimationFrame(raf);cur=-1;sel=null;paint();hl();showTip('lead');camOn=false;camTo(full());cap.classList.remove('show');stamp.className='';const pk=svg.querySelector('#pk');if(pk)pk.style.opacity=0});
+function resetAll(){
+  setPlay(false);[lead,timer,endT,flT,stT].forEach(clearTimeout);cancelAnimationFrame(raf);cancelAnimationFrame(camRaf);
+  cur=-1;sel=null;hov=null;paint();hl();showTip('lead');
+  svg.querySelectorAll('.pulse,.shake').forEach(n=>n.classList.remove('pulse','shake'));
+  camOn=false;cam=full();setVB(cam);
+  cap.classList.remove('show','anim');cap.querySelector('.n').textContent='';cap.querySelector('.t').textContent='Press Play, or pick a step.';
+  stamp.className='';stamp.textContent='';stamp.style.opacity='';cine.classList.remove('flash');
+  const pk=svg.querySelector('#pk');if(pk)pk.style.opacity=0;
+}
+document.getElementById('reset').addEventListener('click',resetAll);
 svg.addEventListener('click',e=>{if(!e.target.closest('.node')&&sel){sel=null;hl()}});
 const ro=new ResizeObserver(()=>{const want=cine.parentElement.clientWidth<620?'tall':'wide';if(want!=lay||!svg.firstChild)draw()});ro.observe(cine.parentElement);
 draw();
@@ -515,28 +573,30 @@ stg.addEventListener('click',e=>{if(e.target.closest('button'))return;burst(e.cl
 
 /* roles */
 const R=[
-  ['lead','Lead','Manages the context and the whole process.',['The only role that talks to you, on your behalf.','Supervises the team and answers for every mistake it makes.','Holds why the run started, so the others can stay focused.']],
-  ['brain','Brain','Thinks, sharpens and plans.',['The smartest role in the room.','Brainstorms and improves your prompt.','Writes a spec only for /js:exec; thinking out loud just gets a log.','Writes the spec, then tasks Work can run.']],
-  ['work','Work','Produces high-quality results.',['Starts fresh, then keeps one session for consistency.','Auto-compacts at 300K.','Asks no questions and never grades itself. When stuck, it sends Lead a BLOCKED report.','Production-grade code only.']],
-  ['test','Test','Tests Brain and Work against each other.',['Checks Brain\'s spec, then locks the checks before Work starts.','Judges Work only against those locked checks, with evidence.','Finds what Work missed and what is left to do.','Fail: back to Work\'s session. Pass: to Lead.']]
+  ['lead','Lead','Holds the why and runs the loop.',['The only role that talks to you.','Follows one fixed loop: ask the helper for the next step, do it, repeat.','Never edits project code during a run, and never says done without a valid verdict.','Resumes from a 2 KB state file after a restart.']],
+  ['brain','Brain','Thinks, sharpens and plans.',['Brainstorms with you and sharpens your request.','Writes a spec only for /js:exec; thinking out loud just gets a log.','Sizes every task, tags every idea, and lists the files Work may touch.','Has no shell: it reads, it never runs code.']],
+  ['work','Work','Builds production-grade code.',['One session for the whole run, in its own git worktree.','One new commit per try; the history is evidence.','Asks no questions and never grades itself. When stuck, it sends Lead a BLOCKED report.','Its facts report is checked against git.']],
+  ['test','Test','Proves or rejects, with evidence.',['Checks Brain\'s spec, then locks the checks, proven red-first, before Work starts.','Judges only the evidence the helper recorded for Work\'s exact commit.','Every claim cites file:line in the judged code.','Fail: back to Work. Pass: to Lead. Only a run verdict on the final tree can merge.']]
 ];
 document.getElementById('rolegrid').innerHTML=R.map(([c,t,l,m])=>`<details class="role glass tilt ${c}"><summary><div class="row"><h3>${t}</h3><span class="dot"></span></div><p>${l}</p><span class="more">Details <i></i></span></summary><ul>${m.map(x=>`<li>${x}</li>`).join('')}</ul></details>`).join('');
-document.getElementById('abil').innerHTML=[['dig','Swarms several Haiku sub-agents that report back to Sonnet or Opus.'],['ficent','Efficient, clean, tidy: a dedicated folder for each thing.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
+document.getElementById('abil').innerHTML=[['dig','Haiku diggers read in parallel; every finding needs file:line and a quote, confirmed by the helper.'],['ficent','Files instead of context, capped reports, Cupid\'s own folders, trash instead of delete.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
 
 /* modes */
 const M=[
-  ['/js:think','Plan. Lead talks with you while Brain explores ideas, paths and other angles. Brain logs everything in the run folder, and the session ends with one question: save the spec for later, or execute now.'],
-  ['/js:exec','Execute. Preflight checks the spec, git and skills, and asks once about anything missing before work starts. Test checks the spec and locks the checks, Work builds task by task, Test decides pass or fail, and Lead tells you, holding why the run started.'],
-  ['/js:read','Verify. A fresh Test acts as a dedicated engineer: reads the spec and files, finds bugs, flaws and what was left out, ranks fixes from major to minor, and writes one report with patch instructions. Every finding has evidence. Can use dig.'],
-  ['/js:install','Skill installer. Quarantines a skill, shows you what it contains, and adds a small adapter so it fits Cupid.js without editing the original. On a real conflict it asks which you prefer.'],
-  ['/js:evo','Self-improve. Records every run, analyses after a fail, a block or your correction (and every 5th clean run), and proposes patches that wait for your yes or no. Only in your own version.']
+  ['/js:think','Plan. Lead talks with you while Brain explores ideas, paths and other angles. Brain logs everything in the run folder, and the session ends with one question: save the spec for later, or execute now.',['lead','brain'],'','41-jsthink-plan'],
+  ['/js:exec','Execute. Preflight checks the spec, git, skills and tools, and asks once about anything missing. Test locks the checks, Work builds task by task, the helper records the evidence, Test judges it, and a run verdict on the final tree gates the merge.',['lead','brain','work','test'],'','42-jsexec-execute'],
+  ['/js:read','Verify. A fresh Test reviews the spec and files, finds bugs, flaws and what was left out, ranks them from major to minor, and writes one report with patch instructions. Every finding has evidence. Runs nothing; can use dig.',['lead','test'],'','43-jsread-verify'],
+  ['/js:install','Skill installer. Lead quarantines a skill, shows you what it contains, and adds a small adapter so it fits Cupid.js without editing the original. On a real conflict it asks which you prefer.',['lead'],'Work and Test then get the skill in their task packets.','44-jsinstall-skill-installer'],
+  ['/js:evo','Self-improve. Records every run, analyses after a fail, a block or your correction (and every 5th clean run), and proposes patches that wait for your yes or no. Private build only.',['lead'],'A patch you approve runs through /js:exec, so Brain, Work and Test check it.','45-jsevo-self-improvement-private-build-only']
 ];
-const cmds=document.getElementById('cmds'),typed=document.getElementById('typed'),md=document.getElementById('mdesc'),mt=document.getElementById('mtag');
+const cmds=document.getElementById('cmds'),typed=document.getElementById('typed'),md=document.getElementById('mdesc'),mt=document.getElementById('mtag'),mr=document.getElementById('mroles');
+const RN={lead:'Lead',brain:'Brain',work:'Work',test:'Test'};
 let mi=0,tt=0;
 cmds.innerHTML=M.map((m,i)=>`<button type="button" role="tab" id="m${i}" aria-controls="screen" aria-selected="${i==0}">${m[0]}</button>`).join('');
 function pick(i,anim){
   mi=i;[...cmds.children].forEach((b,j)=>b.setAttribute('aria-selected',j==i));
-  const [c,d]=M[i];md.textContent=d;
+  const [c,d,ro,via,anc]=M[i];md.textContent=d;mt.href='https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md#'+anc;
+  mr.innerHTML='<span>Roles:</span>'+ro.map(x=>`<span class="pill ${x}">${RN[x]}</span>`).join('')+(via?`<span class="via">${via}</span>`:'');
   clearInterval(tt);
   if(!anim||RM.matches){typed.textContent=c;return}
   let n=0;typed.textContent='';tt=setInterval(()=>{typed.textContent=c.slice(0,++n);if(n>=c.length)clearInterval(tt)},45);
@@ -552,6 +612,8 @@ const T=[
   ['├── ','src/','The plugin itself: skills, agents, hooks, the local FastAPI server and the cupid helper.'],
   ['├── ','bin/','Your recycle bin for junk and failed files to review. Never on PATH.'],
   ['├── ','tools/','Dev scripts: release build (strips evo), self-tests, validate.'],
+  ['├── ','docs/','The spec and the design ledger: what Cupid.js does, and why each design change was made.'],
+  ['├── ','site/','This page.'],
   ['├── ','README.md','One of the three docs at the root.'],
   ['├── ','CLAUDE.md','For working on Cupid.js itself. The plugin does not load it.'],
   ['└── ','AGENTS.md','One of the three docs at the root.'],
@@ -584,8 +646,9 @@ if(FX.matches&&!RM.matches){
     if(e.pointerType!='mouse')return;
     mx=e.clientX;my=e.clientY;
     if(first){first=false;rx=gx=mx;ry=gy=my}
-    ring.classList.remove('off');
-    ring.classList.toggle('big',!!e.target.closest('button,summary,a,.node,[role=tab]'));
+    const over=e.target.closest('button,summary,a,.node,[role=tab]');
+    ring.classList.toggle('off',!over&&!!e.target.closest('p,li,h1,h2,h3,.prompt,.install,#tip'));
+    ring.classList.toggle('big',!!over);
     if(!run){run=true;requestAnimationFrame(loop)}
     const g=e.target.closest('.glass');
     if(g){const r=g.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
