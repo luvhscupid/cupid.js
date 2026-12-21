@@ -304,3 +304,17 @@ Run one small task with Work and Test on Haiku (`model:` override per task) and 
 - A top bar and a footer link the repo, the install steps, the spec and this ledger; the step list and each mode link their spec section. Only the repo and its files are linked.
 - Fixed from an outside review: the curved "checks" label hidden behind the caption (the caption is now a strip below the diagram), the low-contrast frame when a box changes state (box and text now swap colour together), grey-on-grey steps in the list (no colour fade on state change), Reset leaving the diagram and list behind (everything resets at once), modes without their roles (role pills per mode), and the cursor ring blurring text (no blur, hidden over text).
 - The copy follows SPEC v0.4 and names no other project. Checked in a browser at 1366 px and 500 px wide (the narrowest the test browser allows).
+
+---
+
+## Cycle 8 (Dec 21, 2026): design for Cupid's own cache and compressor (not built)
+
+Recorded as SPEC 9.5, design only, so it can be read before anything is built.
+
+- **Read cache first:** hashes of what a role already read; an unchanged second read returns "unchanged since step N" and a path. Cheap, mechanical, and it never touches evidence.
+- **Compressor per receiver:** the same output is cut differently for Work (what to fix), Test (what to judge) and Lead (one status line), which is smaller than one summary for everyone.
+- **The model picks lines, it never rewrites them.** Rules cut the safe lines first, code keeps each receiver's must-keep lines, the model selects from the rest by line number, and the helper checks every kept line exists word for word in the original. A bad pick falls back to the rules-only cut. Why: a model that rewrites output can paraphrase an error or drop the one line that mattered, and nobody can tell afterwards. That is the failure Cupid.js exists to prevent, and picking is easy enough for the cheapest tier.
+- **Full output always kept and retrievable** for the session, at least about an hour.
+- **Opt-in, never automatic.** After about an hour of work Lead suggests it once, as a token and context saving for smaller plans, not as a fix. It only shrinks output from then on; it can't shrink what is already in the context.
+- **Open:** Q6 (where it hooks in without a sixth hook or a clash with context-mode), Q7 (cache scope), Q8 (retention). Build order stages 6 and 7.
+- **Loosenings:** none. The design adds checks; a compressed view never counts as proof.
