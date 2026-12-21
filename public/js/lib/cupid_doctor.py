@@ -17,7 +17,8 @@ from pathlib import Path
 import cupid_cli as C
 
 ROLES = ("brain", "work", "test", "digger")
-AUTO_MODELS = {"brain": "opus:high", "work": "sonnet:medium", "test": "sonnet:medium", "digger": "haiku:low"}
+AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medium", "digger": "haiku:low"}
+# Haiku is the recommended /js:exec setup (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None}
@@ -152,9 +153,11 @@ def models(root: Path) -> dict:
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
         if role == "brain" and auto:  # what each command really starts Brain with
             rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
-    return {"lead": "the session's model (/model)", "roles": rows,
+    return {"lead": "the session's model (/model). Recommended for /js:exec: start Claude Code with "
+                    "`claude --model haiku`", "roles": rows,
             "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
-                    "With auto, task tiers (9.1) apply, and Brain writing /js:exec's micro-spec uses sonnet, medium."}
+                    "With auto, /js:exec runs on Haiku: Brain's micro-spec, Work and Test, with Work and Test on "
+                    "sonnet:medium when Brain sized a task large. /js:think's Brain keeps opus:high."}
 
 
 # ---------------------------------------------------------------- trusted folders

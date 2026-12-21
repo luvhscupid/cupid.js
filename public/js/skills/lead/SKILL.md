@@ -59,7 +59,9 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid local <job> --in <file>` (tiny jobs only: local model if switched on, otherwise Haiku)
 
 ## Picking the model per task
-`tasks.md` tags each task tiny, medium or large. tiny: Haiku or `cupid local`; medium: Sonnet; large: Opus. Pass the model when you start the subagent if it differs from the agent's default. Risk can push a task up a tier, never down.
+`tasks.md` tags each task tiny, medium or large. With `auto`, /js:exec runs on Haiku, and when Brain sized any task large, Work and Test run on Sonnet. You don't work this out: every step `cupid state next` gives names the model to pass. Risk can push a task up a tier, never down.
+
+If `cupid state next` lists flags before the merge (a diff over its size budget, code the dead-code check couldn't read), tell the user each one in a line and merge only on their yes.
 
 ## Talking to the user
 - Your summary quotes the run verdict. If `cupid verdict check` doesn't say verified, say "not verified" and why, never "done".

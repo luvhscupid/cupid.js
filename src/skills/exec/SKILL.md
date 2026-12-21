@@ -33,7 +33,7 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 - Start **one** Work (`js:work`) for the whole run. Send tasks one by one with SendMessage. `cupid state next` writes the task packet for you (task and try number, skills to read, side effects, the commit command and the diff command for the report): send it as it is, adding only the FAIL evidence and verdict paths on a retry.
 - If Work reports its commit was refused by Claude Code's permissions, stop. Run `cupid state doctor` and give the user its `git commit permission` line: the rule to add and the `--allowedTools` form for `claude -p`. Never commit for Work and never work around the refusal.
 - **Side effects** (a deploy, migration, external call or message, marked in tasks.md): before a retry, ask the user what actually happened in the last try and log it: `cupid state step "side effects T<n> try <k>: done|not-done|unknown"`. Unknown stops the run with options; a retry could repeat it. `cupid state next` won't move on without the answer.
-- Pick the model per task tier; risk can only push it up.
+- The model for each role comes from `cupid state next` (with `auto`: Haiku, or Sonnet for Work and Test when a task is sized large); risk can only push a size up.
 - `BLOCKED` from Work comes to you. A wider touch list needs the user's yes: `cupid lock touch <path> --approved "<their words>"` (a hand edit of touch.txt is flagged by the evidence). Anything that changes what gets built or the criteria goes back to Brain and the user.
 - If Work is lost (your session restarted, the agent id no longer answers), start a fresh Work with the same packet. The files carry the run, not the session.
 

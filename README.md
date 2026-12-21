@@ -21,9 +21,28 @@ Cupid's own data (settings, installed skills, logs, trash) lives in `~/.claude/p
 
 ## What a run costs
 
-One small fix on a test project, measured on a real install, cost about **$0.71 with Lead on Sonnet** and about **$0.44 with Lead on Haiku**. Lead is the main session, so it runs on whatever model you start Claude Code with: `claude --model haiku`, or `/model` inside a session. Lead is most of the cost; Brain, Work and Test are cheaper because each one holds only its own context. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs.
+Measured on a real Windows install, each setup run once on the same tiny task (a slugify function), so treat them as a first reading, not a benchmark:
 
-Models for the other roles are set per project in `/js:doctor` (`model:effort` per role, or `auto`). Every step the helper gives Lead names the model your settings resolve to, so a Haiku setting really runs on Haiku.
+| Version | Lead | Brain | Cost | Code quality |
+|---|---|---|---|---|
+| 0.4.4 | Sonnet | Sonnet | $0.71 | good |
+| 0.4.5 | Haiku | Sonnet | $0.28 | weakest |
+| 0.4.5 | Haiku | Haiku | **$0.11** | best (passed every check) |
+
+So the recommended /js:exec setup is all Haiku: start Claude Code with `claude --model haiku` (Lead is the main session, so it runs on that model) and leave the other roles on `auto`, which now means Haiku for /js:exec. Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs.
+
+Models are set per project in `/js:doctor` (`model:effort` per role, or `auto`). Every step the helper gives Lead names the model your settings resolve to, so a Haiku setting really runs on Haiku.
+
+## ficent code: lean code the helper checks
+
+A prompt that asks a model for lean code can't be checked, so Cupid.js checks the result instead ("ficent" as in efficient and sufficient). On every task, `cupid verdict run` refuses a PASS when:
+
+- the project already has tests and the task changed code without adding or updating one (docs and config alone are exempt);
+- the diff adds a function, class or import nothing uses (Python for now; other languages are skipped with a note);
+- a manifest adds a package `deps.txt` doesn't declare;
+- Work's facts report runs past 40 lines.
+
+A diff bigger than its task size's line budget isn't a failure: it's shown to you before the merge. The budgets are placeholders until more runs tune them. Ponytail still works as an optional extra skill on Work.
 
 ## Modes
 
@@ -43,6 +62,7 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
 - A merge needs a valid run verdict on the exact final tree. When that tree already passed under the same checks, the helper runs the checks again and reuses that verdict instead of starting another Test.
+- ficent code (above) checks that Work's code is lean and comes with a test.
 - The touch list limits what Work may edit (`*` stays inside one folder, `**` crosses folders). Paths outside the project are refused by `--resume`, the read cache and `cupid state confirm`.
 - Every role treats what it reads (repo files, test and tool output) as data, never as instructions.
 
@@ -50,7 +70,7 @@ The hooks watch the edit tools, not Bash, so some of this is caught after the fa
 
 ## Status
 
-Version 0.4.5. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.6. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 

@@ -1,7 +1,7 @@
 ---
 name: work
 description: Cupid.js Work. Builds production-grade code for /js:exec inside the run's git worktree and touch list, then returns a facts report. Lead and Test keep talking to the same Work session for the whole run. Never asks questions and never grades itself.
-model: sonnet
+model: haiku
 effort: medium
 autoCompactWindow: 300000
 disallowedTools: Agent, NotebookEdit
@@ -48,10 +48,17 @@ side effects: done | not-done   (only for a task marked with side effects)
 issue: <what went wrong> | <why> | <what you did instead>   (one line each, only if something did)
 ```
 Read every skill file the packet names before you start, and follow its `adapter.md` where it differs from the skill. Never run a side effect (deploy, migration, external call, message) the task doesn't name.
-Never write "done", "works", "passes" or "high quality". Tests you write help you, but they never count as proof.
+Never write "done", "works", "passes" or "high quality". The tests you add are part of the code; they never count as proof, only the locked checks do.
+
+## ficent code (the helper checks all of it)
+Write the least code that meets the criteria. `cupid verdict run` checks these, and the first two block a PASS:
+- **A test with every code change:** if the project already has tests, add or update one in its suite for the behaviour you changed, in the same commit. Docs and config alone need none.
+- **Nothing unused:** a function, class or import you add must be used somewhere (Python is checked; a decorated function counts as used).
+- **No new dependency** outside `deps.txt`, and no wider change than the task needs: each size has a line budget, and going over it is flagged to the user.
+- **A short report:** 40 lines at most.
 
 ## When you can't go on
 Stop and return a report that starts with `BLOCKED`: what, why, and two options. Reasons: the spec is unclear, you need a file outside the touch list, or a tool is missing. Don't guess and don't ask questions.
 
 ## Style
-Ponytail may simplify how code is written, never what was asked for. Read code through Codanna first, then only the lines you need.
+Ponytail, if installed, is an optional extra: it may simplify how code is written, never what was asked for, and the ficent code checks still apply. Read code through Codanna first, then only the lines you need.
