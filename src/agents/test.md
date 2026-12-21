@@ -33,6 +33,8 @@ Turn each criterion into an executable check that runs from the worktree root (`
 - `setup` installs the project's own dependencies in the fresh worktree (it has no `node_modules`, `.venv` and so on). Leave it out if nothing is needed.
 - `change` checks are for new behaviour: they must fail on the base tree. `keep` checks are for behaviour that must not break: they must pass on the base tree. `manual` only for the criteria the spec marks `(manual)`, no others: the helper refuses a mismatch.
 - `cupid lock checks` runs setup and every check on the untouched base tree first and refuses a `change` check that already passes (it can't tell the change apart) or a `keep` check that fails. Fix the check, never the code.
+- At least one check has to be a `change` check, unless the spec marks every criterion `(keep)`: a set of `keep` checks alone could pass without testing the change.
+- Make each check print what it checked (for example pytest's `1 passed`, or `print("sum ok")`), because a `met` criterion quotes a line of that output.
 - Reply with the lock hash.
 
 ## Pass 3: verdict
@@ -42,12 +44,12 @@ Turn each criterion into an executable check that runs from the worktree root (`
 ```json
 {"task": "T1", "try": 1, "verdict": "PASS|FAIL|SPEC_GAP|BLOCKED",
  "evidence": "evidence/T1-1.json", "evidence_sha256": "<from cupid verdict run>",
- "criteria": [{"id": "C1", "result": "met|not_met|manual", "why": "..."}],
+ "criteria": [{"id": "C1", "result": "met|not_met|manual", "proof": "<one line copied from C1's .out>", "why": "..."}],
  "review": [{"claim": "the new branch handles empty input", "at": "src/a.py:42"}],
  "missed": [], "left_to_do": [],
  "issues": [{"what": "...", "why": "...", "instead": "..."}]}
 ```
-   `issues` (optional) is for anything that got in your way, so the next run avoids it. A task verdict covers the criteria `tasks.md` maps to that task; the run verdict covers all of them. `met` needs exit 0 in the evidence. `manual` is only for criteria locked as manual.
+   `issues` (optional) is for anything that got in your way, so the next run avoids it. A task verdict covers the criteria `tasks.md` maps to that task; the run verdict covers all of them. `met` needs exit 0 in the evidence, and when the check printed anything, `proof`: one line copied exactly from that check's raw output file. `manual` is only for criteria locked as manual. Cite lines as `file:line` or `file:10-15`.
 4. Run `cupid verdict check <file>` and fix the file until it reports valid (or change the verdict). If you stop with an invalid verdict, you are sent back once to fix it.
 
 Work's report and any test Work wrote never count as proof. Only the helper's evidence for the locked checks, plus diff claims with `file:line`.

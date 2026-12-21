@@ -21,7 +21,8 @@ AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medi
 # Haiku is the recommended /js:exec setup (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
-DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None}
+DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
+            "allow_agents": []}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -117,8 +118,11 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         C.update_json(path, lambda d: d.__setitem__("workspace", str(ws)))
     elif key == "home":
         return move_home(value)
+    elif key == "allow_agents":  # other subagents allowed to write in the project during a run (default: none)
+        names = [] if value.strip().lower() in ("none", "") else [x.strip() for x in value.split(",") if x.strip()]
+        C.update_json(path, lambda d: d.__setitem__("allow_agents", names))
     else:
-        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace or home")
+        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home or allow_agents")
     return merged(root)[0]
 
 
@@ -363,10 +367,10 @@ def health(root: Path) -> list[dict]:
         runs = sorted((C.cupid_dir(root) / "runs").glob("*/tokens.json")) if C.cupid_dir(root).is_dir() else []
         if runs:
             seen = {"subagent-stop": f"(tokens recorded in run {runs[-1].parent.name})"}
-    rows.append(_line("hooks", "ok" if seen else "missing",
-                      ", ".join(f"{k} {seen[k]}" for k in sorted(seen)) if seen else "no hook has run yet",
-                      "" if seen else "restart Claude Code after installing, make one edit, then run doctor again; "
-                                      "/hooks shows whether Cupid.js's hooks are loaded"))
+    rows.append(_line("hooks", "ok" if seen else "not seen yet",
+                      ", ".join(f"{k} {seen[k]}" for k in sorted(seen)) if seen else
+                      "they fire on the first edit or subagent; nothing has triggered one yet",
+                      "" if seen else "after one edit, run doctor again; /hooks shows whether Cupid.js's hooks are loaded"))
     h = home()
     try:
         h.mkdir(parents=True, exist_ok=True)
@@ -384,6 +388,9 @@ def health(root: Path) -> list[dict]:
     rows.append(_line("trusted folder", "ok" if is_trusted(root) else "missing", str(root),
                       "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
                                                   '"<their words>". ' + C.trust_hint(root)))
+    allow = merged(root)[0].get("allow_agents") or []
+    rows.append(_line("other agents", "ok", ("allowed to write during a run: " + ", ".join(allow)) if allow else
+                      "none may write in the project during a run (cupid state settings set allow_agents <type>)", ""))
     return rows
 
 
@@ -498,7 +505,7 @@ def doctor(root: Path) -> dict:
 
 
 def doctor_text(d: dict) -> str:
-    mark = {"ok": "OK", "missing": "MISSING", "broken": "BROKEN", "installed": "OK"}
+    mark = {"ok": "OK", "missing": "MISSING", "broken": "BROKEN", "installed": "OK", "not seen yet": "NOT SEEN YET"}
     out = ["0. Health"]
     for r in d["health"]:
         out.append(f"   {mark.get(r['status'], r['status'])}  {r['name']}: {r['detail']}" + (f"  -> {r['fix']}"
