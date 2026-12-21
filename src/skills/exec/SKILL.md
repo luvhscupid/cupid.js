@@ -11,9 +11,9 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 
 ## 0. Which spec
 - A saved run: `cupid state init --resume <run>` (or the run /js:think just froze).
-- An unfinished run already active: never pick it up on your own. Ask the user: resume it or start new. The helper refuses to resume it without `--approved "<their words>"`. If nobody can answer (`claude -p`), print both commands it gives and stop.
+- A new request from the user while an unfinished run is active: `cupid state init <slug> --mode exec --new` (the old run is kept, marked abandoned). Resuming an unfinished run is only on the user's word: `--resume <run> --approved "<their words>"`.
 - A /js:read report: it is input, not a spec. Open a run, give Brain the report path, and Brain writes the spec (D8 flow below). Test never judges a spec Test wrote.
-- No spec (D8): open a run with `cupid state init <slug> --mode exec`, fill `brief.md` (the user's words exactly, then Why and Limits, or `not given`; a hook refuses Brain until it's filled), ask Brain for a 3-line micro-spec (still `Requires /js:exec`, a touch list, `deps.txt` and checkable criteria), show it to the user and get one yes. Then `cupid lock spec`.
+- No spec (D8): open a run with `cupid state init <slug> --mode exec --new`, fill `brief.md` (the user's words exactly, then Why and Limits, or `not given`; a hook refuses Brain until it's filled), ask Brain for a 3-line micro-spec (still `Requires /js:exec`, a touch list, `deps.txt` and checkable criteria), show it to the user and get one yes. Then `cupid lock spec`.
 
 ## 1. Preflight
 `cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present.

@@ -388,7 +388,15 @@ def brief_fix(rd: Path, empty: list[str]) -> str:
 
 
 WORK_IDENTITY = ("cupid-work", "work@cupid.invalid")
+MERGE_IDENTITY = ("cupid-merge", "merge@cupid.invalid")  # only for `cupid state merge` in a repo with no identity
 MICRO_BRAIN = ("sonnet", "medium")  # Brain for /js:exec's micro-spec with models.brain on auto; /js:think keeps Opus
+
+
+def identity_args(cwd: Path, who: tuple[str, str]) -> list[str]:
+    """`-c user.name=.. -c user.email=..` when the repo has no git identity, else nothing. Never writes config."""
+    if _git(["config", "user.email"], cwd=cwd, check=False) and _git(["config", "user.name"], cwd=cwd, check=False):
+        return []
+    return ["-c", f"user.name={who[0]}", "-c", f"user.email={who[1]}"]
 
 
 def commit_command(wt: Path, task: str, n: int) -> str:
@@ -447,7 +455,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
     wt = rd / "wt"
     if not wt.exists():
-        return "cupid state preflight; fix anything it flags (D12 pauses); then cupid state worktree" + alerts, []
+        return ("cupid state preflight && cupid state worktree (one Bash call; if preflight flags something, fix it "
+                "first: D12 pauses)" + alerts, [])
     if not (rd / "accept.lock").exists():
         return ("start a Test: pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
@@ -846,13 +855,19 @@ def state_init(root: Path, a) -> int:
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
     cur = active_run(root)
+    if cur and getattr(a, "new", False) and not a.resume:  # a new request: the old run is kept, marked abandoned
+        m = run_meta(cur)
+        m.update(status="abandoned", ended=now(), reason="a new /js:exec request replaced it")
+        save_meta(cur, m)
+        write_json(state_file(root), {"active": None, "last": m["id"]})
+        cur = None
     if cur and cur.name != a.resume:
         idle = idle_hours(cur)
         hint = (f" It has been idle for {idle:.0f} hours, so it was probably left behind by a closed session."
                 if idle >= stale_hours() else "")
         die(f"run {cur.name} is still active.{hint} Ask the user: resume it (cupid state init --resume {cur.name} "
-            f'--mode exec --approved "<their words>") or start new (cupid state end --status abandoned, then init '
-            "again). If nobody can answer (claude -p), print both commands and stop.", 4)
+            f'--mode exec --approved "<their words>") or start new (cupid state init <slug> --mode exec --new: the old '
+            "run is kept and marked abandoned). A new request from the user means --new.", 4)
     if a.resume:
         rd = runs / a.resume
         if not rd.is_dir():
@@ -862,8 +877,8 @@ def state_init(root: Path, a) -> int:
         if meta.get("status") != "saved" and not frozen_think and not a.approved:
             die(f"run {a.resume} was left unfinished ({meta.get('status')}, last step: {meta.get('step', '?')}). Never "
                 "resume it silently: ask the user to resume it or start a new run. Resume: cupid state init --resume "
-                f'{a.resume} --mode exec --approved "<their words>". New: cupid state end --status abandoned, then '
-                "cupid state init <slug> --mode exec. If nobody can answer (claude -p), print both commands and stop.", 4)
+                f'{a.resume} --mode exec --approved "<their words>". New: cupid state init <slug> --mode exec --new. '
+                "If nobody can answer (claude -p), print both commands and stop.", 4)
         if a.approved:
             meta.setdefault("log", []).append({"at": now(), "step": f"resumed on the user's word: {a.approved}"})
         meta.update(mode=a.mode or "exec", status="active", resumed=now())
@@ -1090,7 +1105,8 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         out({"merged": False, "problems": problems})
         return 1
     ev = read_json(rd / "evidence" / f"{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", {}) or {}
-    _git(["merge", "--no-ff", meta["branch"], "-m", f"cupid: merge run {meta['id']}"], cwd=root)
+    _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
+          f"cupid: merge run {meta['id']}"], cwd=root)
     landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     meta["merged"] = now()
     meta["landed_tree"] = landed
@@ -1107,7 +1123,8 @@ def state_rebase(root: Path, rd: Path, meta: dict) -> int:
     if not wt.exists():
         die("no worktree to rebase")
     head = _git(["rev-parse", "HEAD"], cwd=root)
-    r = subprocess.run(["git", "rebase", head], cwd=str(wt), capture_output=True, text=True)
+    r = subprocess.run(["git", *identity_args(wt, WORK_IDENTITY), "rebase", head], cwd=str(wt), capture_output=True,
+                       text=True)
     if r.returncode != 0:
         subprocess.run(["git", "rebase", "--abort"], cwd=str(wt), capture_output=True)
         out({"rebased": False, "detail": "conflict: the run branch and your changes touch the same lines",
@@ -2234,6 +2251,7 @@ def main(argv=None) -> int:
     s.add_argument("--project", action="store_true")
     s.add_argument("--json", action="store_true")
     s.add_argument("--seen", action="store_true")
+    s.add_argument("--new", action="store_true", help="init: start a new run; an unfinished active run is kept as abandoned")
     s.add_argument("--role")
     s.add_argument("--for", dest="receiver", choices=["work", "test", "lead"])
     s.set_defaults(fn=cmd_state)
@@ -2274,7 +2292,30 @@ def main(argv=None) -> int:
     _ARGS = a
     if a.cmd == "state" and a.sub == "step":
         a.text = [x for x in [a.slug, *a.text] if x]
-    return a.fn(a)
+    code = a.fn(a)
+    if code == 0 and _leads_next(a):
+        _print_next()
+    return code
+
+
+# Lead's helpers print the next step themselves, so Lead needs no extra `cupid state next` turn after each one.
+# Every Lead turn re-reads its whole context, so a turn saved is the biggest saving there is.
+LEAD_NEXT = {("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
+             ("state", "finalize"), ("state", "merge"), ("state", "rebase"), ("state", "skip"),
+             ("state", "trust"), ("lock", "spec"), ("lock", "touch"), ("verdict", "check")}
+
+
+def _leads_next(a) -> bool:
+    return (a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)) in LEAD_NEXT
+
+
+def _print_next() -> None:
+    try:
+        root = project_root()
+        nxt, _ = next_action(root, active_run(root))
+        print(f"cupid next: {nxt}", file=sys.stderr)
+    except Exception:  # a hint must never turn a finished command into a failure
+        pass
 
 
 if __name__ == "__main__":

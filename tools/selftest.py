@@ -1330,7 +1330,7 @@ class LiveRun2Tests(unittest.TestCase):
         r = self.p.cupid("state", "init", "two", "--mode", "exec")
         self.assertEqual(r.returncode, 4)
         self.assertIn("--resume 001-one", r.stderr)
-        self.assertIn("claude -p", r.stderr)
+        self.assertIn("--new", r.stderr)
         r = self.p.cupid("state", "init", "--resume", "001-one", "--mode", "exec")
         self.assertEqual(r.returncode, 4)  # needs the user's word
         self.assertEqual(self.p.cupid("state", "init", "--resume", "001-one", "--mode", "exec",
@@ -1402,6 +1402,50 @@ class LiveRun2Tests(unittest.TestCase):
         import cupid_cli
         (self.p.run / "tasks.md").write_text("## T1 fix add (tiny)\nCriteria: C1\n## T2 more (TINY)\n")
         self.assertEqual(cupid_cli.task_sizes(self.p.run), {"T1": "tiny", "T2": "tiny"})
+
+
+class LiveRun3Tests(unittest.TestCase):
+    """Fixes from the third live run: merge identity, Brain per command, fewer Lead turns."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_merge_works_in_a_repo_with_no_git_identity(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        env = {k: v for k, v in self.p.env.items() if not k.startswith("GIT_")}
+        env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
+        subprocess.run(["git", "config", "--unset-all", "user.name"], cwd=self.p.root, env=env)
+        r = subprocess.run([str(CUPID), "state", "merge"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["merged"])
+        self.assertIn("cupid-merge", subprocess.run(["git", "log", "-1", "--format=%cn"], cwd=self.p.root, env=env,
+                                                    capture_output=True, text=True).stdout)
+        self.assertEqual(subprocess.run(["git", "config", "user.email"], cwd=self.p.root, env=env,
+                                        capture_output=True, text=True).stdout, "")  # config untouched
+
+    def test_doctor_shows_brain_per_command(self):
+        brain = json.loads(self.p.cupid("state", "models").stdout)["roles"]["brain"]
+        self.assertEqual(brain["by_command"], {"/js:think": "opus:high", "/js:exec micro-spec": "sonnet:medium"})
+        self.assertIn("sonnet:medium in /js:exec micro-spec", self.p.cupid("state", "doctor").stdout)
+
+    def test_lead_helpers_print_the_next_step(self):
+        r = self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.assertIn("cupid next: fill runs/001-x/brief.md", r.stderr)
+        self.assertNotIn("cupid next", self.p.cupid("state", "paths").stderr)  # only Lead's step helpers
+
+    def test_a_new_request_replaces_an_unfinished_run_without_a_question(self):
+        self.p.cupid("state", "init", "one", "--mode", "exec")
+        r = self.p.cupid("state", "init", "two", "--mode", "exec", "--new")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        old = json.loads((self.p.root / ".cupid" / "runs" / "001-one" / "run.json").read_text())
+        self.assertEqual(old["status"], "abandoned")  # kept, not deleted
+        self.assertTrue(self.p.run.name.endswith("two"))
 
 
 class DoctorTests(unittest.TestCase):
