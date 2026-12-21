@@ -344,3 +344,17 @@ Recorded as SPEC 4.6 and built on its own branch, not merged until it has run on
 - Found on a real install: the marketplace pointed at `src/`, so installing from it delivered the private build, `/js:evo` included.
 - Fix: `tools/release.py` now writes `public/js/`, which is committed, and the marketplace serves that. A self-test fails whenever `public/js/` differs from a fresh build, and it checks that only the user's modes are commands. The private build is `claude --plugin-dir ./src`.
 - lead, dig and ficent stay in the install, since the roles load them, but they are marked `user-invocable: false`, so they never show as commands.
+
+---
+
+## Cycle 10 (Dec 21, 2026): the read cache and the compressor, built (stages 6 and 7)
+
+Built from SPEC 9.5 as `cupid state cache`, `cupid state compress` and `cupid state nudge` in a new module (`cupid_cache.py`). No new hook or helper.
+
+- **Read cache:** a role asks `cupid state cache read <path> --role <role>` before reading a file again; an unchanged file answers "unchanged since step N" with the copy's path. It is per role (Work's read doesn't count for Test) and refuses anything under `evidence/`. Asking is a rule in the role files, not a hook: a role that skips it reads normally and loses only tokens, never correctness.
+- **Compressor:** saves the full output first, cuts colour codes, progress bars, passing tests and repeated lines in code, keeps each receiver's must-keep lines in code, and calls the model (`cupid local pick`) only when the view would pass 60 lines. The model answers line numbers; a number that isn't one of the offered lines, or any answer that isn't a plain list, means the rules-only cut is used. Lead's line is computed in code, no model.
+- **Opt-in:** a `compress` setting, off by default, per project over global. When on, `cupid state next` tells Lead to compress the FAIL evidence for Work and still sends the evidence path itself.
+- **Nudge:** once per run, while compression is off, from `tokens.json`: tokens in the run's first 30 minutes, or the fullest single prompt as a share of the window. The token counter now records that fullest prompt (`context`, kept out of the total). The thresholds are placeholders, marked in the code and shown by `cupid state nudge`, until a real install tunes them.
+- **Found while testing:** the count reader matched a number on one line with "FAILED" on the next ("expected 5" + "FAILED test_b" read as "5 failed"); counts are now read within a line only.
+- **Loosenings:** none. A view is never proof; the evidence files are untouched by compression.
+- **Not proven here:** that it saves tokens per passed task against the Stage 0 baseline, and the thresholds. Both need a real install.

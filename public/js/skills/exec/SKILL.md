@@ -38,7 +38,7 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 
 ## 5. Verdict per task (Test)
 - A **fresh** Test per verdict. It runs `cupid verdict run <task>`, reviews, writes `verdict/<task>-<try>.json`. The SubagentStop hook sends an invalid verdict back to Test once; you run `cupid verdict check` yourself.
-- FAIL: send the evidence and verdict paths to the **same** Work session. Retry budget: 3 tries per task (D5), enforced by the helper: after the third FAIL, `cupid verdict run` refuses until the user agrees to more, then `cupid verdict run <task> --extra-try --approved "<their words>"`. Never a silent stop.
+- FAIL: send the evidence and verdict paths to the **same** Work session. If `cupid state next` says to compress first (the user turned compression on), add the cut view's path to the packet; the evidence path still goes too. If it adds a one-time offer of the compressor, ask the user in one line, then `cupid state nudge done` whatever they say. Retry budget: 3 tries per task (D5), enforced by the helper: after the third FAIL, `cupid verdict run` refuses until the user agrees to more, then `cupid verdict run <task> --extra-try --approved "<their words>"`. Never a silent stop.
 - SPEC_GAP mid-run: stop the loop. Brain revises the spec, you show the user what changed in the spec and criteria and get a yes, `cupid lock spec`, then Test re-locks with `cupid lock checks --force` (the old lock is kept). Verdicts under the old lock no longer count. A SPEC_GAP doesn't use up Work's retries.
 
 ## 6. Run verdict, merge and summary

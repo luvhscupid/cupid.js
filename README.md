@@ -8,7 +8,7 @@ A from-scratch Claude Code plugin. You talk to one Lead; behind it a Brain plans
 
 ## Status
 
-Built so far: the Stage 0 skeleton plus the design-cycle fixes: crash-safe writes, locked FAIL verdicts, a 2 KB hand-off note, lessons, idea tags, skill delivery, skips with degraded guarantees, the side-effect rule and a report-only finalize. The self-tests pass; the checks that need a real Claude Code session are listed in spec section 12 and `docs/design-evolution.md`.
+Built so far: the Stage 0 skeleton plus the design-cycle fixes: crash-safe writes, locked FAIL verdicts, a 2 KB hand-off note, lessons, idea tags, skill delivery, skips with degraded guarantees, the side-effect rule, a report-only finalize, /js:doctor, and Cupid's own read cache and opt-in compressor (each run keeps them in its `cache/` folder). The self-tests pass; the checks that need a real Claude Code session are listed in spec section 12 and `docs/design-evolution.md`.
 
 Needs: Codanna and context-mode (checked before every run), Python 3.9+ for the helper.
 
