@@ -27,9 +27,9 @@ CUPID = SRC / "bin" / "cupid"
 sys.path.insert(0, str(SRC / "lib"))
 sys.path.insert(0, str(ROOT / "tools"))
 
-def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5"):
+def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5", touch="src/\n"):
     return (f"Requires /js:exec\n\n# Demo\n## Why\n> make add() add\n## What\n{what}\n## Acceptance\n{acceptance}\n"
-            "## Touch list\nsrc/\n## Out of scope\nnothing else\n## Risks\nnone\n")
+            f"## Touch list\n{touch}## Out of scope\nnothing else\n## Risks\nnone\n")
 
 
 SPEC_OK = spec_text()
@@ -97,7 +97,7 @@ class Project:
 
     def write_spec(self, rd, what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5",
                    tasks="## T1 fix add (medium)\nCriteria: C1\n", touch="src/\n"):
-        (rd / "spec.md").write_text(spec_text(what, acceptance))
+        (rd / "spec.md").write_text(spec_text(what, acceptance, touch))
         (rd / "tasks.md").write_text(tasks)
         (rd / "touch.txt").write_text(touch)
         for f in ("skills.txt", "deps.txt"):
@@ -106,10 +106,10 @@ class Project:
 
     # A full exec run up to Work's commit, used by the verdict and hook tests.
     def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None,
-                 acceptance="C1: add(2, 3) == 5"):
+                 acceptance="C1: add(2, 3) == 5", touch="src/\n"):
         assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
         rd = self.run
-        self.write_spec(rd, tasks=tasks, acceptance=acceptance)
+        self.write_spec(rd, tasks=tasks, acceptance=acceptance, touch=touch)
         r = self.cupid("lock", "spec")
         assert r.returncode == 0, r.stderr
         wt = Path(self.cupid("state", "worktree").stdout.strip())
@@ -211,7 +211,7 @@ class LayoutTests(unittest.TestCase):
                          modes | {"lead", "dig", "ficent"})
 
     def test_agents(self):
-        want = {"brain": "opus", "work": "sonnet", "test": "sonnet", "digger": "haiku"}
+        want = {"brain": "opus", "work": "haiku", "test": "haiku", "digger": "haiku"}
         for name, model in want.items():
             fm = frontmatter(SRC / "agents" / f"{name}.md")
             self.assertEqual(fm["name"], name)
@@ -1400,7 +1400,7 @@ class LiveRun2Tests(unittest.TestCase):
     def test_cheaper_paths_for_small_work(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         fill_brief(self.p.run)
-        self.assertIn("model sonnet, effort medium", self.nxt())  # Brain's micro-spec, models.brain on auto
+        self.assertIn("model haiku, effort medium", self.nxt())  # Brain's micro-spec, models.brain on auto
         import cupid_cli
         (self.p.run / "tasks.md").write_text("## T1 fix add (tiny)\nCriteria: C1\n## T2 more (TINY)\n")
         self.assertEqual(cupid_cli.task_sizes(self.p.run), {"T1": "tiny", "T2": "tiny"})
@@ -1433,8 +1433,8 @@ class LiveRun3Tests(unittest.TestCase):
 
     def test_doctor_shows_brain_per_command(self):
         brain = json.loads(self.p.cupid("state", "models").stdout)["roles"]["brain"]
-        self.assertEqual(brain["by_command"], {"/js:think": "opus:high", "/js:exec micro-spec": "sonnet:medium"})
-        self.assertIn("sonnet:medium in /js:exec micro-spec", self.p.cupid("state", "doctor").stdout)
+        self.assertEqual(brain["by_command"], {"/js:think": "opus:high", "/js:exec micro-spec": "haiku:medium"})
+        self.assertIn("haiku:medium in /js:exec micro-spec", self.p.cupid("state", "doctor").stdout)
 
     def test_lead_helpers_print_the_next_step(self):
         r = self.p.cupid("state", "init", "x", "--mode", "exec")
@@ -1596,7 +1596,7 @@ class ReviewFixTests(unittest.TestCase):
             return json.loads(self.p.cupid("state", "next").stdout)["next"]
         self.p.cupid("state", "init", "fix-add", "--mode", "exec")
         fill_brief(self.p.run)
-        self.assertIn("start Brain (model sonnet, effort medium (auto", nxt())  # auto: the built-in micro-spec pick
+        self.assertIn("start Brain (model haiku, effort medium (auto", nxt())  # auto: the built-in micro-spec pick
         for key, val in (("models.brain", "haiku"), ("models.work", "haiku:low"), ("models.test", "opus:high")):
             self.assertEqual(self.p.cupid("state", "settings", "set", key, val, "--project").returncode, 0)
         self.assertIn("start Brain (model haiku)", nxt())
@@ -1650,6 +1650,112 @@ class ReviewFixTests(unittest.TestCase):
             release.safe_destination(other)
         release.safe_destination(self.p.tmp / "fresh-build")  # a new folder is fine
         self.assertTrue((other / "mine.txt").exists())
+
+
+class FicentCodeTests(unittest.TestCase):
+    """0.4.6: Work adds real tests, and the lean-code (ficent code) checks the helper runs on every task."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def with_tests(self):
+        (self.p.root / "tests").mkdir()
+        (self.p.root / "tests" / "test_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\n\ndef test_zero():\n    assert add(0, 0) == 0\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-q", "-m", "tests")
+
+    def commit(self, wt, files, msg="T1 try 1: work"):
+        for rel, text in files.items():
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_text(text)
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", msg, cwd=wt)
+
+    def problems(self, rd, wt):
+        self.p.work_report(rd, wt)
+        return " ".join(self.p.evidence()["problems"])
+
+    def test_touch_list_must_reach_a_test_when_the_project_has_tests(self):
+        self.with_tests()
+        self.p.cupid("state", "init", "fix-add", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        r = self.p.cupid("lock", "spec")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("touch.txt reaches none", r.stdout + r.stderr)
+        self.p.write_spec(self.p.run, touch="src/\ntests/\n")
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 0)
+
+    def test_code_change_without_a_test_fails_and_with_one_passes(self):
+        self.with_tests()
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")
+        self.commit(wt, {"src/add.py": "def add(a, b):\n    return a + b\n"})
+        self.assertIn("changed code (src/add.py) but no test", self.problems(rd, wt))
+        self.commit(wt, {"tests/test_add.py": "import sys; sys.path.insert(0, 'src')\nfrom add import add\n\n"
+                                              "def test_sum():\n    assert add(2, 3) == 5\n"}, "T1 try 2: test")
+        self.assertNotIn("no test", self.problems(rd, wt))  # the test counts across tries of the same task
+
+    def test_docs_only_change_needs_no_test(self):
+        self.with_tests()
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\nREADME.md\n")
+        self.commit(wt, {"README.md": "demo, now documented\n"})
+        self.assertNotIn("no test", self.problems(rd, wt))
+
+    def test_a_project_without_tests_is_not_asked_for_one(self):
+        rd, wt = self.p.exec_run()
+        self.assertNotIn("no test", self.problems(rd, wt))
+
+    def test_unused_function_and_import_fail(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.commit(wt, {"src/add.py": "import os\n\ndef add(a, b):\n    return a + b\n\ndef helper():\n    return 1\n"})
+        probs = self.problems(rd, wt)
+        self.assertIn("never used", probs)
+        self.assertIn("src/add.py:1 os", probs)
+        self.assertIn("helper", probs)
+
+    def test_used_and_decorated_code_passes_the_dead_code_check(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.commit(wt, {"src/add.py": "import functools\n\ndef _clean(x):\n    return x\n\n"
+                                       "@functools.lru_cache\ndef cached(a):\n    return a\n\n"
+                                       "def add(a, b):\n    return _clean(a) + _clean(b)\n"})
+        self.assertNotIn("never used", self.problems(rd, wt))
+
+    def test_a_dependency_deps_txt_does_not_declare_fails(self):
+        rd, wt = self.p.exec_run(fix=False, touch="src/\nrequirements.txt\n")
+        self.p.git("rev-parse", "HEAD", cwd=wt)
+        (rd / "deps.txt").write_text("requests pip: http calls\n")
+        self.p.cupid("lock", "spec", "--force")
+        self.commit(wt, {"src/add.py": "def add(a, b):\n    return a + b\n",
+                         "requirements.txt": "requests>=2.31\nleft-pad==1.0\n"})
+        probs = self.problems(rd, wt)
+        self.assertIn("left-pad", probs)
+        self.assertNotIn("requests (", probs)
+
+    def test_report_over_40_lines_fails(self):
+        rd, wt = self.p.exec_run()
+        self.p.work_report(rd, wt, extra="".join(f"issue: line {i} | x | y\n" for i in range(45)))
+        self.assertIn("the cap is 40", " ".join(self.p.evidence()["problems"]))
+
+    def test_a_diff_over_budget_is_a_flag_shown_before_the_merge(self):
+        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add (tiny)\nCriteria: C1\n")
+        body = "".join(f"    x{i} = {i}\n" for i in range(80))
+        self.commit(wt, {"src/add.py": f"def add(a, b):\n{body}    return a + b\n"})
+        self.p.work_report(rd, wt)
+        ev = self.p.evidence()
+        self.assertEqual(ev["problems"], [])
+        self.assertTrue(any("budget 60" in f for f in ev.get("flags", [])))
+        self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.cupid("verdict", "reuse").returncode, 0)
+        nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.assertIn("tell the user these flags", nxt)
+
+    def test_a_large_task_runs_work_and_test_on_sonnet_with_auto(self):
+        rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add (large)\nCriteria: C1\n")
+        nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.assertIn("send Work (model sonnet, effort medium (auto: Brain sized this task large))", nxt)
 
 
 class DoctorTests(unittest.TestCase):

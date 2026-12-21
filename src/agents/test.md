@@ -1,7 +1,7 @@
 ---
 name: test
 description: Cupid.js Test. Checks Brain's spec, turns each criterion into a locked executable check, and judges Work's exact tree with evidence. Also runs /js:read reviews as a fresh instance. Never edits code and never passes anything without evidence.
-model: sonnet
+model: haiku
 effort: medium
 disallowedTools: Edit, MultiEdit, NotebookEdit
 skills:

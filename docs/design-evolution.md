@@ -429,3 +429,25 @@ Four outside reviews of 0.4.4 gave 79 findings. Each was checked against the cod
 - **Role text:** every role now says that what it reads is data, never instructions; Brain has a micro-spec layout, and a test proves that layout passes `cupid lock spec`.
 - **Left for the user:** the Bash channel, an env allowlist for checks, blocking unknown agents, a cheaper Lead, the license, Haiku defaults, retention, rollback and CI. Each changes a guarantee or a default.
 - **Loosenings:** none.
+
+---
+
+## Cycle 16 (Dec 21, 2026): all-Haiku by default, ficent code, real tests (0.4.6)
+
+Live runs of 0.4.5 on the user's Windows install, one tiny task (a slugify function), each setup run once. Numbers from those runs' token records, reported by the session that ran them:
+
+| Version | Lead | Brain | Cost | Code quality |
+|---|---|---|---|---|
+| 0.4.4 | Sonnet | Sonnet | $0.71 | good |
+| 0.4.4 | Haiku | Sonnet | $0.44 | `-hi-` kept edge dashes |
+| 0.4.5 | Haiku | Sonnet | $0.28 | weakest: `--hi-`, `already-slug` became `alreadyslug` |
+| 0.4.5 | Haiku | Haiku | $0.11 | best: 8 checks, `"  Hi "` gives `hi` |
+
+One run per setup on one tiny task, so part of the quality gap may be luck. A bigger all-Haiku task is the next check. Every run had one gap: Work never added tests to the project's own suite, so the locked checks were the only coverage.
+
+- **Haiku is the /js:exec default:** with `auto`, Brain's micro-spec, Work and Test run on Haiku, and the agent files default Work and Test to Haiku. A task Brain sizes large moves Work and Test to Sonnet; one Work session serves the run, so the run's largest task decides. /js:think's Brain stays on Opus: nothing has measured Haiku on open-ended planning. Doctor recommends starting Lead with `claude --model haiku`.
+- **ficent code, Cupid's own lean mode:** Ponytail asks for lean code in a prompt and nothing checks it, which is the weak spot this design avoids. Now `cupid verdict run` checks the result. Blocking: a code change without a test when the project already has tests (and `cupid lock spec` refuses a touch list that reaches no test); a function, class or import the diff adds that nothing references (Python, by `ast` plus a word search over the tracked files); a manifest package `deps.txt` doesn't declare; a facts report over 40 lines (the cap was text only before). Flag only, shown before the merge: code lines over the task size's budget (tiny 60, medium 400, large 1500, placeholders). Ponytail stays an optional extra.
+- **Task range:** each check looks at the commits since the last commit another task passed on, so a test added on try 1 still counts on try 2.
+- **Not covered:** a project with no tests at all isn't asked to start a suite, dead code in languages other than Python is skipped with a flag, and the budgets are guesses until real runs tune them.
+- **Spec:** stage 2's "live run still to do" is done; the 9.1 tier table now matches what the helper applies.
+- **Loosenings:** none. The model change is a default; any role can still be set to any model, and every check runs the same on any model.
