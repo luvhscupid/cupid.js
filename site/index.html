@@ -206,8 +206,8 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 
 
 /* cinema */
-.cine{position:relative;border-radius:18px;overflow:hidden}
-.cine[data-l=tall]{max-width:480px;margin-inline:auto}
+.film[data-l=tall]{max-width:480px;margin-inline:auto}
+.cine{position:relative;border-radius:18px 18px 0 0;overflow:hidden}
 .cine::before,.cine::after{content:"";position:absolute;left:0;right:0;height:0;background:#151115;z-index:2;transition:height .7s var(--ease);pointer-events:none}
 .cine::before{top:0}.cine::after{bottom:0}
 .cine.rolling::before,.cine.rolling::after{height:7%}
@@ -215,7 +215,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 .cine.rolling .vig{opacity:1}
 .cine.flash .vig{background:radial-gradient(ellipse at center,transparent 30%,rgba(21,17,21,.62));opacity:1;transition:opacity .15s}
 .cine.rolling #map .node:not(.on):not(.from){opacity:.5}
-#cap{position:relative;z-index:3;background:#151115;color:#fff;padding:10px 18px;min-height:66px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:center;pointer-events:none}
+#cap{position:relative;border-radius:0 0 18px 18px;background:#151115;color:#fff;padding:10px 18px;min-height:66px;font-size:16px;line-height:1.35;display:flex;gap:10px;align-items:center;pointer-events:none}
 #cap .n:empty{display:none}
 #cap:not(.show) .t{color:#b5abb0}
 #cap .n{font-family:var(--mono);font-size:13px;color:#ff8da3;white-space:nowrap;flex:none}
@@ -277,7 +277,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <div>
       <h2>Watch one run</h2>
       <p class="lede">Only Lead talks to you. Hover or tap any box to see what it does and who it talks to.</p>
-      <div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div><div id="stamp" aria-hidden="true"></div></div>
+      <div class="film" id="film"><div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="stamp" aria-hidden="true"></div></div><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div></div>
       <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you. Holds why the run started, follows the helper's next step, never edits code during a run, and never says done without a valid verdict.</span></div>
     </div>
     <aside class="side glass dark" aria-label="Run controls">
@@ -313,7 +313,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <div class="term glass dark">
       <div class="cmds" id="cmds" role="tablist" aria-label="Modes"></div>
       <div class="screen" role="tabpanel" id="screen">
-        <div class="prompt"><span class="pre">&gt;</span><span id="typed">/js:think</span><span class="caret" aria-hidden="true"></span></div>
+        <div class="prompt"><span class="pre">&gt;</span><span><span class="fixed">/js:</span><span id="typed">think</span></span><span class="caret" aria-hidden="true"></span></div>
         <p id="mdesc">Plan. Lead talks with you while Brain explores ideas, paths and other angles.</p>
         <div class="mroles" id="mroles" aria-label="Roles this mode uses"></div>
         <div class="meta"><a id="mtag" class="tag ok" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md#41-jsthink-plan">In the spec</a><button id="copy" type="button">Copy command</button></div>
@@ -355,7 +355,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
   <div class="wrap">
     <div>
       <a class="brand" href="https://github.com/luvhscupid/cupid.js">Cupid.js</a>
-      <p>A Claude Code plugin. The design is in the spec; every design change and its reasoning is in the <a class="inl" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/design-evolution.md">design ledger</a>.</p>
+      <p>A Claude Code plugin. The design is in the <a class="inl" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md">spec</a>; every design change and its reasoning is in the <a class="inl" href="https://github.com/luvhscupid/cupid.js/blob/main/docs/design-evolution.md">design ledger</a>.</p>
       <div class="install" aria-label="Install commands">/plugin marketplace add luvhscupid/cupid.js
 /plugin install js@cupid</div>
     </div>
@@ -401,14 +401,14 @@ const svg=document.getElementById('map'),tip=document.getElementById('tip'),list
 const playB=document.getElementById('play'),RM=matchMedia('(prefers-reduced-motion: reduce)');
 const k=(a,b)=>[a,b].sort().join('-');
 let lay='wide',cur=-1,playing=false,sel=null,hov=null,timer=0,raf=0,seen=true;
-const cine=document.getElementById('cine'),cap=document.getElementById('cap'),stamp=document.getElementById('stamp');
+const cine=document.getElementById('cine'),film=document.getElementById('film'),cap=document.getElementById('cap'),stamp=document.getElementById('stamp');
 let cam={x:0,y:0,w:880,h:484},camRaf=0,camOn=false,lead=0,stT=0,endT=0,flT=0;
 const NS='http://www.w3.org/2000/svg',HP='M12 21s-7.4-4.5-9.4-9.1C1.1 8.3 3.3 4.6 7 4.6c2 0 3.5 1 5 2.9 1.5-1.9 3-2.9 5-2.9 3.7 0 5.9 3.7 4.4 7.3C19.4 16.5 12 21 12 21z';
 
 function clip(a,b,s,g){const dx=b[0]-a[0],dy=b[1]-a[1];const t=Math.min(dx?(s[0]/2+g)/Math.abs(dx):1e9,dy?(s[1]/2+g)/Math.abs(dy):1e9);return[a[0]+dx*t,a[1]+dy*t]}
 function draw(){
-  const w=cine.parentElement.clientWidth;lay=w<620?'tall':'wide';svg.dataset.l=lay;
-  const L=LAY[lay];cine.dataset.l=lay;
+  const w=film.parentElement.clientWidth;lay=w<620?'tall':'wide';svg.dataset.l=lay;
+  const L=LAY[lay];cine.dataset.l=lay;film.dataset.l=lay;
   let h='';
   for(const [a,b,c] of E){
     const A=L.p[a],B=L.p[b];let d,lx,ly;
@@ -539,7 +539,7 @@ function resetAll(){
 }
 document.getElementById('reset').addEventListener('click',resetAll);
 svg.addEventListener('click',e=>{if(!e.target.closest('.node')&&sel){sel=null;hl()}});
-const ro=new ResizeObserver(()=>{const want=cine.parentElement.clientWidth<620?'tall':'wide';if(want!=lay||!svg.firstChild)draw()});ro.observe(cine.parentElement);
+const ro=new ResizeObserver(()=>{const want=film.parentElement.clientWidth<620?'tall':'wide';if(want!=lay||!svg.firstChild)draw()});ro.observe(film.parentElement);
 draw();
 const io=new IntersectionObserver(es=>{seen=es[0].isIntersecting},{threshold:.15});io.observe(document.getElementById('stage'));
 if(!RM.matches)setTimeout(()=>{if(cur<0&&!playing)setPlay(true)},700);
@@ -598,8 +598,9 @@ function pick(i,anim){
   const [c,d,ro,via,anc]=M[i];md.textContent=d;mt.href='https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md#'+anc;
   mr.innerHTML='<span>Roles:</span>'+ro.map(x=>`<span class="pill ${x}">${RN[x]}</span>`).join('')+(via?`<span class="via">${via}</span>`:'');
   clearInterval(tt);
-  if(!anim||RM.matches){typed.textContent=c;return}
-  let n=0;typed.textContent='';tt=setInterval(()=>{typed.textContent=c.slice(0,++n);if(n>=c.length)clearInterval(tt)},45);
+  const nm=c.replace('/js:','');
+  if(!anim||RM.matches){typed.textContent=nm;return}
+  let n=0;typed.textContent='';tt=setInterval(()=>{typed.textContent=nm.slice(0,++n);if(n>=nm.length)clearInterval(tt)},45);
 }
 cmds.addEventListener('click',e=>{const b=e.target.closest('button');if(b)pick([...cmds.children].indexOf(b),1)});
 cmds.addEventListener('keydown',e=>{const d=e.key=='ArrowDown'||e.key=='ArrowRight'?1:e.key=='ArrowUp'||e.key=='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();const i=(mi+d+M.length)%M.length;pick(i,1);cmds.children[i].focus()});
