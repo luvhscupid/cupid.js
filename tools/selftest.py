@@ -18,12 +18,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 CUPID = SRC / "bin" / "cupid"
+# Windows can't start a bash script by itself: run the launcher through Git Bash, as Claude Code does for hooks.
+CUPID_CMD = [shutil.which("bash") or "bash", str(CUPID)] if os.name == "nt" else [str(CUPID)]
 sys.path.insert(0, str(SRC / "lib"))
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -54,6 +58,11 @@ def fill_brief(rd, words="make add() return the sum"):
                                  "## Limits\nnot given\n")
 
 
+def cupid_sha(p):
+    import hashlib
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
 class Project:
     """A throwaway git project plus a throwaway Cupid data folder."""
 
@@ -80,7 +89,7 @@ class Project:
                               capture_output=True, text=True).stdout.strip()
 
     def cupid(self, *args, stdin=None, cwd=None):
-        return subprocess.run([str(CUPID), *args], cwd=cwd or self.root, env=self.env, input=stdin,
+        return subprocess.run([*CUPID_CMD, *args], cwd=cwd or self.root, env=self.env, input=stdin,
                               capture_output=True, text=True)
 
     def hook(self, name, event):
@@ -952,7 +961,7 @@ class HookTests(unittest.TestCase):
         # Atomic writes and a lock. Before, 12 diggers stopping together kept as few as 2.
         tr = self.p.tmp / "t.jsonl"
         tr.write_text(json.dumps({"message": {"id": "m", "usage": {"input_tokens": 1}}}))
-        procs = [subprocess.Popen([str(CUPID), "hook", "subagent-stop"], stdin=subprocess.PIPE, cwd=self.p.root,
+        procs = [subprocess.Popen([*CUPID_CMD, "hook", "subagent-stop"], stdin=subprocess.PIPE, cwd=self.p.root,
                                   env=self.p.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(12)]
         for i, pr in enumerate(procs):
             pr.stdin.write(json.dumps({"hook_event_name": "SubagentStop", "agent_id": f"d{i}", "agent_type": "js:digger",
@@ -1333,7 +1342,7 @@ class LiveRun2Tests(unittest.TestCase):
         env = {k: v for k, v in self.p.env.items() if not k.startswith("GIT_")}
         env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
-        r = subprocess.run([str(CUPID), "state", "next"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        r = subprocess.run([*CUPID_CMD, "state", "next"], cwd=self.p.root, env=env, capture_output=True, text=True)
         cmd = json.loads(r.stdout)["next"].split("commit with: ")[1].split(";")[0].split(" Then")[0]
         self.assertIn("git -c user.name=cupid-work -c user.email=work@cupid.invalid commit", cmd)
         cmd = cmd.replace("<what>", "test")
@@ -1439,7 +1448,7 @@ class LiveRun3Tests(unittest.TestCase):
         env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
         subprocess.run(["git", "config", "--unset-all", "user.name"], cwd=self.p.root, env=env)
-        r = subprocess.run([str(CUPID), "state", "merge"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        r = subprocess.run([*CUPID_CMD, "state", "merge"], cwd=self.p.root, env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(json.loads(r.stdout)["merged"])
         self.assertIn("cupid-merge", subprocess.run(["git", "log", "-1", "--format=%cn"], cwd=self.p.root, env=env,
@@ -1850,11 +1859,14 @@ class Round2Tests(unittest.TestCase):
         self.p.write_spec(rd)
         self.p.cupid("lock", "spec", "--approved", "ok")
         self.p.cupid("state", "worktree")
-        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 -c \"import sys\"",
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 -c \"import sys; sys.exit(0)\"",
                                                                 "kind": "keep"}]))
         r = self.p.cupid("lock", "checks")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("every check is `keep`", r.stderr)
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 -c \"import sys\"",
+                                                                "kind": "keep"}]))
+        self.assertIn("doesn't exercise the change", self.p.cupid("lock", "checks").stderr)  # 0.4.8: blocklist too
 
     def test_a_met_criterion_quotes_its_output_when_the_check_prints(self):
         rd, wt = self.p.exec_run(checks=[{"id": "C1", "run": "python3 ../accept/check_add.py && echo '1 passed: sum ok'"}])
@@ -2265,6 +2277,260 @@ class EvoTidyReleaseTests(unittest.TestCase):
         self.assertFalse((out / "lib" / "cupid_evo.py").exists())
         self.assertIn("SessionEnd", json.loads((out / "hooks" / "hooks.json").read_text())["hooks"])  # Lead's tokens
         self.assertNotIn("evo", (out / "lib" / "cupid_cli.py").read_text())
+
+
+class Round3Tests(unittest.TestCase):
+    """0.4.8: the round-2 "later" items and the round-1 leftovers."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def passed_run(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        return rd, wt
+
+    # -- the seal: helper state kept outside the project
+    def test_a_rewritten_lock_or_evidence_is_caught_by_the_seal(self):
+        rd, wt = self.passed_run()
+        seal = list((self.p.data / "seals").glob("*.json"))
+        self.assertEqual(len(seal), 1)
+        self.assertFalse(str(seal[0]).startswith(str(self.p.root)))  # outside the project
+        self.assertEqual(self.p.verdict(rd / "verdict" / "T1-1.json")[0], 0)
+        ev = rd / "evidence" / "T1-1.json"
+        data = json.loads(ev.read_text())
+        data["checks"]["C1"]["exit"] = 0
+        ev.write_text(json.dumps(data, indent=1))  # same content, other bytes: still a rewrite
+        v = json.loads((rd / "verdict" / "T1-1.json").read_text())
+        v["evidence_sha256"] = cupid_sha(ev)  # the forger recomputes the hash the verdict cites
+        (rd / "verdict" / "T1-1.json").write_text(json.dumps(v))
+        self.assertIn("evidence/T1-1.json was changed outside the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
+
+    def test_planted_evidence_and_a_relocked_spec_are_refused(self):
+        rd, wt = self.passed_run()
+        (rd / "evidence" / "T1-9.json").write_text("{}")
+        self.assertIn("evidence/T1-9.json wasn't written by the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
+        (rd / "evidence" / "T1-9.json").unlink()
+        lock = json.loads((rd / "spec.lock").read_text())
+        lock["approved"] = "someone else"
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.p.write_verdict(rd, wt, task="RUN")
+        r = self.p.cupid("state", "merge")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("spec.lock was changed outside the helper", r.stdout)
+
+    def test_a_fail_lock_removed_from_run_json_still_holds(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["x"])
+        self.p.verdict(rd / "verdict" / "T1-1.json")  # records the FAIL lock
+        meta = json.loads((rd / "run.json").read_text())
+        meta.pop("locked")
+        (rd / "run.json").write_text(json.dumps(meta))
+        self.assertIn("FAIL locks removed", self.p.reasons(rd / "verdict" / "T1-1.json"))
+
+    def test_extra_tries_added_by_hand_are_caught(self):
+        rd, wt = self.passed_run()
+        meta = json.loads((rd / "run.json").read_text())
+        meta["extra_tries"] = {"T1": 5}
+        (rd / "run.json").write_text(json.dumps(meta))
+        self.assertIn("extra tries for T1 were added outside the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
+
+    def test_a_run_from_before_the_seal_still_works(self):
+        rd, wt = self.passed_run()
+        meta = json.loads((rd / "run.json").read_text())
+        meta.pop("schema_version")
+        (rd / "run.json").write_text(json.dumps(meta))
+        shutil.rmtree(self.p.data / "seals")
+        self.assertEqual(self.p.verdict(rd / "verdict" / "T1-1.json")[0], 0)
+
+    # -- checks run with an environment allowlist
+    def test_checks_dont_see_the_sessions_secrets_unless_allowed(self):
+        self.p.env["CUPID_TEST_SECRET_TOKEN"] = "s3cret"
+        rd, wt = self.p.exec_run(checks=[{"id": "C1", "run": "python3 ../accept/check_add.py && echo \"tok=$CUPID_TEST_SECRET_TOKEN\""}])
+        self.p.work_report(rd, wt)
+        out_file = rd / "evidence" / "T1-1" / "C1.out"
+        self.p.evidence()
+        self.assertIn("tok=\n", out_file.read_text())
+        self.assertEqual(self.p.cupid("state", "settings", "set", "check_env", "CUPID_TEST_*", "--project").returncode, 0)
+        self.p.evidence()
+        self.assertIn("tok=s3cret", (rd / "evidence" / "T1-2" / "C1.out").read_text())
+        self.assertNotEqual(self.p.cupid("state", "settings", "set", "check_env", "bad name;rm").returncode, 0)
+
+    # -- schema version and migration
+    def test_runs_carry_a_schema_version_and_migrate_up(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        rd = self.p.run
+        self.assertEqual(json.loads((rd / "run.json").read_text())["schema_version"], 1)
+        meta = json.loads((rd / "run.json").read_text())
+        meta.pop("schema_version")
+        (rd / "run.json").write_text(json.dumps(meta))
+        r = json.loads(self.p.cupid("state", "migrate").stdout)
+        self.assertEqual(r["migrated"], [f"{rd.name}: schema 1"])
+        self.assertEqual(json.loads((rd / "run.json").read_text())["schema_version"], 1)
+        meta["schema_version"] = 99
+        (rd / "run.json").write_text(json.dumps(meta))
+        r = self.p.cupid("state", "step", "hi")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("newer Cupid.js", r.stderr)
+
+    # -- merge record and rollback
+    def test_a_merged_run_rolls_back_with_a_revert_and_the_users_yes(self):
+        rd, wt = self.passed_run()
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertEqual(self.p.cupid("state", "merge").returncode, 0)
+        meta = json.loads((rd / "run.json").read_text())
+        self.assertEqual(meta["merge_commit"], self.p.git("rev-parse", "HEAD"))
+        self.p.cupid("state", "end", "--status", "passed")
+        self.assertIn("return a + b", (self.p.root / "src" / "add.py").read_text())
+        r = self.p.cupid("state", "rollback")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--approved", r.stderr)
+        before = self.p.git("rev-list", "--count", "HEAD")
+        r = self.p.cupid("state", "rollback", "--approved", "undo that run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("return a - b", (self.p.root / "src" / "add.py").read_text())
+        self.assertEqual(int(self.p.git("rev-list", "--count", "HEAD")), int(before) + 1)  # a new commit, no reset
+        self.assertIn(meta["merge_commit"], self.p.git("log", "--format=%H"))
+        self.assertIn("already rolled back", self.p.cupid("state", "rollback", "--approved", "again").stderr)
+
+    # -- tidy: opt-in retention and temp files
+    def test_tidy_moves_old_finished_runs_only_when_asked(self):
+        self.p.cupid("state", "init", "old", "--mode", "think")
+        old = self.p.run
+        self.p.cupid("state", "end", "--status", "saved")
+        self.p.cupid("state", "init", "new", "--mode", "think")
+        for p in [old, *old.rglob("*")]:
+            os.utime(p, (1, 1))
+        tmpf = self.p.run / ".run.json.123.tmp"
+        tmpf.write_text("half")
+        os.utime(tmpf, (1, 1))
+        r = json.loads(self.p.cupid("tidy").stdout)
+        self.assertEqual(r["old_runs"], [])  # nothing about age unless asked
+        self.assertEqual(r["stale_temp_files"], [str(tmpf)])
+        r = json.loads(self.p.cupid("tidy", "--older-than", "30").stdout)
+        self.assertEqual(r["old_runs"], [str(old)])
+        self.assertTrue(old.exists())  # listed, not moved
+        r = json.loads(self.p.cupid("tidy", "--older-than", "30", "--apply").stdout)
+        self.assertFalse(old.exists())
+        self.assertFalse(tmpf.exists())
+        self.assertTrue(self.p.run.exists())  # the active run stays
+        self.assertTrue(any((self.p.data / "trash").rglob("notes.txt")))
+
+    # -- doctor
+    def test_doctor_names_one_next_step_and_the_claude_code_version_row(self):
+        d = self.p.j("doctor", "--json") if hasattr(self.p, "j") else json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+        self.assertIn("claude code", [r["name"] for r in d["health"]])
+        self.assertTrue(d["next"])
+        self.assertIn("Next: ", self.p.cupid("state", "doctor").stdout)
+        import cupid_doctor
+        old = cupid_doctor._version
+        try:
+            cupid_doctor._version = lambda cmd: "2.0.1 (Claude Code)"
+            with mock.patch("shutil.which", return_value="/usr/bin/claude"):
+                row = cupid_doctor.claude_version_row()
+            self.assertEqual(row["status"], "broken")
+        finally:
+            cupid_doctor._version = old
+
+    # -- verdict fix repairs types only
+    def test_verdict_fix_repairs_types_and_spelling_only(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        v = json.loads(f.read_text())
+        v.update({"try": "1", "verdict": "pass", "missed": None, "left_to_do": "", "task": "t1"})
+        v["criteria"][0]["result"] = "Met"
+        f.write_text(json.dumps(v))
+        self.assertNotEqual(self.p.verdict(f)[0], 0)
+        r = json.loads(self.p.cupid("verdict", "fix", str(f)).stdout)
+        self.assertTrue(r["fixed"])
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        v = json.loads(f.read_text())
+        self.assertEqual((v["try"], v["verdict"], v["missed"], v["criteria"][0]["result"]), (1, "PASS", [], "met"))
+
+    # -- smaller ones
+    def test_transcript_is_read_from_where_it_stopped(self):
+        import cupid_cli
+        tr, cache = self.p.tmp / "t.jsonl", self.p.tmp / "tc"
+        line = lambda i, n: json.dumps({"message": {"id": f"m{i}", "usage": {"input_tokens": n}}}) + "\n"
+        tr.write_text(line(1, 5) + line(1, 5) + line(2, 7))
+        self.assertEqual(cupid_cli.transcript_usage(str(tr), cache)["total"], 12)
+        with tr.open("a") as fh:
+            fh.write(line(3, 10) + '{"message": {"id": "m4", "usa')  # half a line: read next time
+        self.assertEqual(cupid_cli.transcript_usage(str(tr), cache)["total"], 22)
+        with tr.open("a") as fh:
+            fh.write('ge": {"input_tokens": 1}}}\n')
+        self.assertEqual(cupid_cli.transcript_usage(str(tr), cache)["total"], 23)
+        self.assertEqual(cupid_cli.transcript_usage(str(tr))["total"], 23)  # same as a full read
+        tr.write_text(line(9, 2))  # a new, shorter file: start over
+        self.assertEqual(cupid_cli.transcript_usage(str(tr), cache)["total"], 2)
+
+    def test_trivial_checks_with_holes_are_refused(self):
+        import cupid_cli
+        for c in ('node -e ";"', 'python3 -c "import sys"', 'py -3 -c "import os, sys; pass"'):
+            self.assertTrue(cupid_cli.TRIVIAL_CHECK.match(c), c)
+        for c in ('python -c "import mypkg"', 'pytest -q', 'node -e "require(1)"'):
+            self.assertFalse(cupid_cli.TRIVIAL_CHECK.match(c), c)
+
+    def test_installed_layout_is_found_without_a_fixed_depth(self):
+        import cupid_cli
+        plugins = self.p.tmp / "cfg" / "plugins"
+        ver = plugins / "cache" / "cupid" / "js" / "0.4.8"
+        (ver / "lib").mkdir(parents=True)
+        (plugins / "installed_plugins.json").write_text("{}")
+        with mock.patch.object(cupid_cli, "__file__", str(ver / "lib" / "cupid_cli.py")):
+            self.assertEqual(cupid_cli._installed_layout(), (plugins.resolve(), "js@cupid"))
+        with mock.patch.object(cupid_cli, "__file__", str(self.p.tmp / "src" / "lib" / "cupid_cli.py")):
+            self.assertIsNone(cupid_cli._installed_layout())
+
+    def test_a_plugin_dir_copy_uses_one_data_folder_from_hooks_and_bash(self):
+        import cupid_cli
+        home = self.p.tmp / "home"
+        env = {k: v for k, v in os.environ.items() if k not in ("CUPID_DATA_DIR", "CLAUDE_PLUGIN_DATA")}
+        with mock.patch.dict(os.environ, {**env, "HOME": str(home), "CLAUDE_PLUGIN_DATA": str(self.p.tmp / "hd")}, clear=True), \
+                mock.patch.object(Path, "home", return_value=home):
+            self.assertEqual(cupid_cli.base_data_dir(), (self.p.tmp / "hd").resolve())  # a hook
+        with mock.patch.dict(os.environ, {**env, "HOME": str(home)}, clear=True), \
+                mock.patch.object(Path, "home", return_value=home):
+            self.assertEqual(cupid_cli.base_data_dir(), (self.p.tmp / "hd").resolve())  # Bash, later
+
+    @unittest.skipIf(os.name == "nt", "POSIX process check")
+    def test_a_live_holders_lock_isnt_taken_over_early(self):
+        import cupid_cli
+        lock = self.p.tmp / "x.json.lock"
+        lock.write_text(json.dumps({"pid": os.getpid()}))
+        old = time.time() - 60
+        os.utime(lock, (old, old))  # past LOCK_STALE, but its process is alive
+        with mock.patch.object(cupid_cli, "LOCK_WAIT", 0.2):
+            with self.assertRaises(cupid_cli.LockTimeout):
+                with cupid_cli.locked(self.p.tmp / "x.json"):
+                    pass
+        lock.write_text(json.dumps({"pid": 2 ** 22 + 12345}))  # no such process
+        os.utime(lock, (old, old))
+        cupid_cli.update_json(self.p.tmp / "x.json", lambda d: d.__setitem__("k", 1))
+
+    def test_non_ascii_paths_come_back_as_they_are(self):
+        import cupid_cli
+        (self.p.root / "src" / "café.py").write_text("x = 1\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "c")
+        self.assertIn("src/café.py", cupid_cli.changed_files(self.p.root, "HEAD~1"))
+
+    @unittest.skipIf(os.name == "nt", "bash launcher test")
+    def test_launcher_skips_a_python_thats_too_old(self):
+        fake = self.p.tmp / "fakebin"
+        fake.mkdir()
+        (fake / "python3").write_text("#!/bin/sh\necho 'Python 3.8.10'\nexit 0\n")
+        (fake / "python3").chmod(0o755)
+        real = shutil.which("python3") or sys.executable
+        (fake / "python").write_text(f"#!/bin/sh\nexec {real} \"$@\"\n")
+        (fake / "python").chmod(0o755)
+        env = {**self.p.env, "PATH": f"{fake}:/usr/bin:/bin"}
+        r = subprocess.run([*CUPID_CMD, "state", "paths"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('"project"', r.stdout)
 
 
 if __name__ == "__main__":

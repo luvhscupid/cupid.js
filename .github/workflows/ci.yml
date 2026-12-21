@@ -1,0 +1,28 @@
+# Self-tests on Linux and Windows for every push and pull request. The manifest validator needs the claude CLI,
+# which CI doesn't install, so tools/validate.sh runs it on a developer's machine before a push.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Self-tests (Git Bash on Windows)
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: python tools/selftest.py
