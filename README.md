@@ -37,12 +37,12 @@ Models are set per project in `/js:doctor` (`model:effort` per role, or `auto`).
 
 A prompt that asks a model for lean code can't be checked, so Cupid.js checks the result instead ("ficent" as in efficient and sufficient). On every task, `cupid verdict run` refuses a PASS when:
 
-- the project already has tests and the task changed code without adding or updating one (docs and config alone are exempt);
-- the diff adds a function, class or import nothing uses (Python for now; other languages are skipped with a note);
+- the project already has tests and the task added code without a real test (one with a test or assert line). For Python the helper runs Work's test: it must fail on the code from before the change and pass after. Docs, config and pure deletions are exempt;
+- the final tree has a function, class or import that nothing loads. Python is read as code, so a name that only shows up in a comment or a string doesn't count as used. Other languages are noted, not checked. Work can excuse a name used in a way the check can't see with `ficent: keep <name>`, and you're shown every keep;
 - a manifest adds a package `deps.txt` doesn't declare;
-- Work's facts report runs past 40 lines.
+- Work's facts report runs past 40 fact lines.
 
-A diff bigger than its task size's line budget isn't a failure: it's shown to you before the merge. The budgets are placeholders until more runs tune them. Ponytail still works as an optional extra skill on Work.
+A diff bigger than its task size's line budget (or a run bigger than all its tasks' budgets together) isn't a failure: it's shown to you before the merge. The budgets are placeholders until more runs tune them. Ponytail still works as an optional extra skill on Work.
 
 ## Modes
 
@@ -58,7 +58,9 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 
 ## What's checked, not just asked
 
-- Test locks the acceptance checks and proves them red-first on the untouched code, so an empty test can't pass.
+- Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
+- Every spec freeze and check re-lock records your own words (`--approved`), and a met criterion has to quote a line of its check's real output.
+- During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`.
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
 - A merge needs a valid run verdict on the exact final tree. When that tree already passed under the same checks, the helper runs the checks again and reuses that verdict instead of starting another Test.
@@ -70,7 +72,7 @@ The hooks watch the edit tools, not Bash, so some of this is caught after the fa
 
 ## Status
 
-Version 0.4.6. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.7. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -94,3 +96,7 @@ docs/SPEC.md, docs/design-evolution.md, site/
 ## Develop
 
 Read `CLAUDE.md` first. After any change in `src/`, run `python3 tools/release.py` to rebuild `public/js/`. `tools/validate.sh` runs the self-tests, `claude plugin validate` and the release build.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -51,13 +51,13 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
                  user
                   │  (only channel)
                 ┌─▼──┐
-                │LEAD│  main session · Opus · holds the WHY
+                │LEAD│  main session · your /model · holds the WHY
                 └┬─┬─┘
      think rounds│ │exec / read
           ┌──────▼┐ └────────────┐
           │ BRAIN │        ┌─────▼─┐  fail + evidence  ┌──────┐
           │ Opus  │──spec─▶│ TEST  │◀────────────────▶│ WORK │
-          └───┬───┘  check │Sonnet │   facts report    │Sonnet│
+          └───┬───┘  check │ Haiku │   facts report    │Haiku │
               │            └───┬───┘                   └──────┘
             dig                │dig
          (Haiku swarm)    (Haiku swarm)
@@ -66,9 +66,9 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 | Role | Job | Default model | Holds in context | Writes | Never |
 |---|---|---|---|---|---|
 | **Lead** | Gateway, supervisor, accountable for the run | The session's model (`/model`); a strong one is best, since weaker models drift over a long session | The user's words verbatim, the why, run state, verdict summaries | `.cupid/` notes and summaries only | Edits code, reads full logs, says "done" without a valid verdict |
-| **Brain** | Explore, enhance the request, plan, spec, task list | Opus, high effort | The idea, the codebase map, the think log | Think log, spec, tasks, required skills, touch list | Writes code |
-| **Work** | Build it, production grade | Sonnet; Opus per task when Brain marks it high risk | Spec, task ledger, the code it touches | Code inside the touch list | Asks questions, grades itself, edits locked checks |
-| **Test** | Check Brain's spec, lock the checks, judge Work | Sonnet; Opus for deep `/js:read` | Spec, locked checks, diff, the helper's evidence | Checks, verdicts, read reports | Edits code, types exit codes, passes anything without evidence |
+| **Brain** | Explore, enhance the request, plan, spec, task list | Opus, high effort in /js:think; Haiku for /js:exec's micro-spec | The idea, the codebase map, the think log | Think log, spec, tasks, required skills, touch list | Writes code |
+| **Work** | Build it, production grade | Haiku; Sonnet for a task sized large (9.1) | Spec, task ledger, the code it touches | Code inside the touch list | Asks questions, grades itself, edits locked checks |
+| **Test** | Check Brain's spec, lock the checks, judge Work | Haiku; Sonnet for a task sized large | Spec, locked checks, diff, the helper's evidence | Checks, verdicts, read reports | Edits code, types exit codes, passes anything without evidence |
 
 ### Lead
 - **Lead is the main conversation, not a subagent** (verified: plugin agents are subagents, the conversation the user types in is the main session). That gives "only one talks to the user" for free.
@@ -95,7 +95,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 ### Test
 - Tests Brain and Work against each other, in passes:
   1. **Spec check** (before Work starts): is every acceptance criterion checkable? Contradictions? Missing edge cases? A bad spec goes back to Brain, cheaply, before Work spends tokens.
-  2. **Lock:** Test turns each criterion into an executable check and hashes it. Brain wrote the criteria, Test wrote the checks, Work wrote neither. **Red-first:** before locking, the helper runs every check on the untouched base tree. A `change` check must fail there and a `keep` check must pass; anything else is refused. A check that already passes can't tell the change apart, which catches empty and vacuous tests without a blacklist.
+  2. **Lock:** Test turns each criterion into an executable check and hashes it. Brain wrote the criteria, Test wrote the checks, Work wrote neither. **Red-first:** before locking, the helper runs every check on the untouched base tree. A `change` check must fail there and a `keep` check must pass; anything else is refused. A check that already passes can't tell the change apart, which catches empty and vacuous tests without a blacklist. At least one check must be `change`, unless the spec marks every criterion `(keep)`, so a lock of `keep` checks alone can't make red-first optional.
   3. **Verdict** (after Work): the helper runs the locked checks against Work's exact commit and writes the evidence (`cupid verdict run`). Test reads it, reviews the diff against the spec and the touch list with `file:line`, and lists what Work missed and what's left. **A fresh Test per verdict**, so earlier tries don't anchor it.
   4. **Run verdict:** when every task has passed, a fresh Test judges the final tree against every criterion. Only this verdict can merge.
 - FAIL goes back to the same Work session with the failing evidence. PASS goes to Lead, who explains it to the user.
@@ -199,7 +199,7 @@ One place to see whether Cupid.js can run here and to set it up for the user. Ev
 **Settings, per project with global defaults:** `.cupid/settings.json` in the project overrides the global `settings.json` in Cupid's home, which overrides the shipped defaults. `cupid state settings` shows the merged view and where each value came from.
 
 The sections, in order:
-0. **Health check:** Python version, git, Git Bash on Windows, whether the hooks have fired since install (each hook leaves a timestamp in the home folder), the home folder and whether it's writable, Codanna on PATH, context-mode on PATH or installed as a Claude Code plugin, whether Claude Code's permissions let Work commit (doctor names the allow rules and the `--allowedTools` form; it never edits settings), and whether this folder is trusted. Hooks count as firing when their timestamp is there or a run has a `tokens.json` they wrote. Models show Brain per command when on auto (Opus in /js:think, Sonnet for /js:exec's micro-spec). Each line is OK, missing or broken, with one fix.
+0. **Health check:** Python version, git, Git Bash on Windows, whether the hooks have fired since install (each hook leaves a timestamp in the home folder), the home folder and whether it's writable, Codanna on PATH, context-mode on PATH or installed as a Claude Code plugin, whether Claude Code's permissions let Work commit (doctor names the allow rules and the `--allowedTools` form; it never edits settings), and whether this folder is trusted. Hooks count as firing when their timestamp is there or a run has a `tokens.json` they wrote. Models show Brain per command when on auto (Opus in /js:think, Haiku for /js:exec's micro-spec). Each line is OK, missing or broken, with one fix; hooks that haven't fired yet show "not seen yet", since they only fire on the first edit or subagent. Doctor also lists the other agents allowed to write during a run (7).
 1. **Model picker:** `model:effort` per role (Brain, Work, Test, digger), or `auto`. Auto is a fixed table Cupid.js ships, not a model's judgment: Brain opus:high in /js:think, Work haiku:medium, Test haiku:medium, digger haiku:low, with the task tiers of 9.1 still applying (Work and Test go to sonnet:medium when a task is sized large). Lead is the main session, so its model is whatever the user picks with `/model`. Lead reads `cupid state models` before it starts a subagent and passes that model (choosing a model per subagent call was confirmed on a real install). The Agent tool takes `effort` per call as well as `model` (from the subagents docs; to confirm on a real install), so Lead passes both. With `auto`, Brain writing /js:exec's micro-spec uses haiku:medium (cheapest, and `cupid lock spec` checks the micro-spec the same way); /js:think keeps opus:high, because nothing has measured Haiku on open-ended planning yet.
 2. **Installed skills:** one line each: name, what it's for (from its own description), which roles load it, and "changed since approved" or "gone" when its fingerprint from `cupid lock skill` no longer matches.
 3. **Recommended tools:** Codanna, context-mode, Ponytail, and any tool a skill's adapter declares with `requires:`. Each shows installed or missing and its version where the tool reports one; "outdated" is shown only when a version can be compared, otherwise "version not checked". Installing one shows the exact command and runs it only with `--approved "<the user's words>"`, one item at a time.
@@ -266,7 +266,7 @@ The sections, in order:
 }
 ```
 - A **task verdict** covers the criteria `tasks.md` maps to that task. The **run verdict** (`task: "RUN"`) covers every criterion on the final tree; it is either Test's, or a reused one (`reused_from`) when nothing could have changed (step 6 above).
-- `met` needs exit 0 in the evidence. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
+- `met` needs exit 0 in the evidence, and when that check printed anything, a `proof` field: one line (4 characters or more) copied from the check's raw `.out` file, which the helper finds there. A model can't call a check met without having read what it printed. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
 - **A FAIL locks its try:** once a valid FAIL verdict for a task and try has been seen, a PASS for that same try is invalid. Asking Test again until it says PASS isn't a new try; new evidence from a new Work commit is.
 
 **Checked mechanically, so a weak model can't slip:** the spec's shape (sections, criteria ids, every task sized and mapped, touch paths inside the repo); exactly one check per criterion, and manual only where the spec says `(manual)`; Work's report must name its commit and exactly the files git shows changed; every `file:line` a PASS review cites must exist in the judged commit; digger quotes are confirmed with `cupid state confirm`; the touch list, tasks and dependencies can't change after freezing without a recorded yes.
@@ -279,7 +279,7 @@ The sections, in order:
 - Work's report, or any test Work wrote.
 - "Looks fine", or any claim without a command or a quote.
 - An exit code typed by a model.
-- A check that already passes before the change (red-first catches `python -c pass`, `echo ok`, empty tests and tests of something unrelated).
+- A check that already passes before the change (red-first catches `python -c pass`, `echo ok`, empty tests and tests of something unrelated), and a lock made only of `keep` checks when the spec didn't mark every criterion `(keep)`.
 - A check run against a different commit, or a verdict older than the last code change.
 
 **Staleness:** `cupid verdict check` compares the evidence's commit with the worktree. A task verdict whose commit later commits build on is **superseded** (fine: it was the path). A run verdict must be **current**: any other change makes it stale and Lead says "not verified".
@@ -291,13 +291,19 @@ Rules that exist only as prose get skipped, so the hard rules are hooks or scrip
 | Hook | Blocks or does | Rule |
 |---|---|---|
 | PreToolUse, main session, while a run is active | Edit or Write outside `.cupid/`; any hand edit to `evidence/`. A run idle longer than `stale_hours` (default 12) no longer blocks. Also starting Brain (the Agent tool, formerly Task) while any section of `brief.md` is empty | I5, I3, brief |
+| PreToolUse, main session, during a run | Lead's edits to `accept/`, `verdict/` and the helper's files (`run.json`, `spec.lock`, `accept.lock`, `state.json`, `tokens.json`, `untracked.json`) | I3, I4 |
 | PreToolUse, Work | Edits to locked checks, evidence, or outside the touch list | I4, scope |
-| PreToolUse, Test | Rewriting a verdict that is a locked FAIL | I3 |
+| PreToolUse, Brain and Test | Each writes only its own files in the run: Brain notes, spec, tasks, touch, skills, deps, review and backlog; Test `accept/` and `verdict/` (never a locked FAIL). `evidence/` and `cache/` are the helper's | I3 |
+| PreToolUse, any other agent, during a run | Writes to the project or `.cupid/`, unless the user allowlisted it (`cupid state settings set allow_agents <names>`, shown in doctor). Only agents named `js:...` are Cupid's roles | I5, I7 |
 | PreToolUse, any role | Logs or reports written outside Cupid's folders | I7 |
 | SubagentStop | Records the subagent's tokens from its transcript, and Lead's own tokens so far from the session transcript; for Test, an invalid verdict sends Test back once to fix it (exit 2), then alerts Lead | I3, 9.2 |
 | SessionEnd | Records Lead's final tokens (best effort: SessionEnd hooks share a 1.5-second budget and were cancelled on a real `claude -p` run, so SubagentStop also records them); in the private build also writes the evo run record (the public build keeps the token part) | 9.2, evo |
 
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed on a real install. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
+
+**Approvals are recorded:** every spec freeze needs `cupid lock spec --approved "<the user's words>"`, and so does every re-lock of the checks (`cupid lock checks --force --approved ...`). The words go into the lock and the run log ("decision: spec frozen (user: ...)"), so a later reader sees who said yes and how.
+
+**Windows:** check commands run through Git Bash, never System32's `bash.exe` (WSL): the helper looks at `CLAUDE_CODE_GIT_BASH_PATH`, then the `bash` beside `git`, then `bash` on PATH, and the evidence records which shell ran. Not yet measured on a live Windows run.
 
 Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec, checks with red-first, verify), `cupid verdict` (run, check), `cupid state` (incl. next, worktree, merge, rebase, skip, skills, finalize, lessons, and for /js:doctor: doctor, settings, models, trust, adapt, recap), with `cupid lock skill` for /js:install, `cupid tidy`, `cupid local`. Sessions Cupid starts itself (`claude -p` for tiny jobs, check commands) carry `CUPID_NESTED=1`, and the hooks do nothing in them, so the guardrails of the outer run don't fire twice.
 
@@ -307,7 +313,13 @@ Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec,
 
 **Smaller rules the helper enforces (0.4.5):** touch-list globs follow paths, so `*` and `?` stay inside one folder and only `**` crosses folders (`*.py` means the root's Python files, not every folder's). `--resume` takes a run name, never a path. The read cache serves only files inside the project. `cupid state confirm` quotes only files inside the project, and a quote under 4 characters doesn't confirm anything. The spec's `## Touch list` must match `touch.txt` (paths added later with `cupid lock touch` and the user's yes excepted). A Test pass-1 `SPEC_GAP` in `verdict/spec-check.json` stops `cupid state next` and `cupid lock checks` until the spec is frozen again. `--new` refuses to abandon a run that changed in the last 10 minutes without `--force`. Every step `cupid state next` gives that starts a role names the model and effort the settings resolve to.
 
-**ficent code (0.4.6), lean code the helper checks:** a prompt that asks for lean code can't be checked, so `cupid verdict run` checks the result. These block a PASS: when the project already has tests (a test file or a test runner's config at the task's start), a task that changes source code must also change a test file (docs, config and data alone are exempt), and `cupid lock spec` refuses a touch list that reaches no test; a function, class or import the diff adds that nothing in the repo refers to (Python only, read with `ast`; decorated functions, dunder names, pytest's `test_*` and re-exports in `__init__.py` are never flagged; other languages are skipped with a flag); a package a manifest adds that `deps.txt` doesn't declare; a facts report over 40 lines. One only flags: a diff over its size's line budget (code lines added plus removed per task: tiny 60, medium 400, large 1500, placeholders until real runs tune them). Flags go to the user before the merge, never a silent fail. A task's range starts at the last commit another task passed on, so a test added on try 1 still counts on try 2.
+**ficent code (0.4.7), lean code the helper checks:** a prompt that asks for lean code can't be checked, so `cupid verdict run` checks the result. These block a PASS:
+- **A real test with every code change:** when the project already has a test suite at the task's start (a test file, a `#[test]` in Rust, or a runner config; a `package.json` counts only when its `test` script names a known runner, and `go.mod` or `Cargo.toml` alone don't count), a task that adds code lines must change a test file with an added test or assert line. Docs, config, data and pure deletions are exempt. For Python, the helper also runs Work's changed tests with pytest: they must pass on Work's commit and fail on the task's start commit (a throwaway checkout), so a test that would pass without the change doesn't count. Other languages, or no pytest, are flagged rather than run. `cupid lock spec` refuses a touch list that reaches no test, unless it is config-only (folders or code files decide).
+- **A package** a manifest adds that `deps.txt` doesn't declare (`package.json` and `composer.json` are read as JSON; pins like `x==1.2` and `x>=1` match `x`).
+- **A facts report** over 40 fact lines (blank lines don't count).
+- **Dead code on the final tree** (checked once, in the RUN evidence): a function, class or import the run adds that nothing loads. Python is read with `ast`, so a name in a comment, a string or its own body doesn't count as a use; an import counts only in its own file. Built-in decorators (`property`, `staticmethod`, `functools`...) don't excuse a function, any other decorator does; dunder names, pytest's `test_*`, `__init__.py` re-exports and generated files are never flagged. Non-Python files only flag. A name used in a way `ast` can't see is excused with `ficent: keep <name>` in Work's report, and every keep is shown to the user.
+
+Two things only flag: a task over its size's line budget (code lines added plus removed: tiny 60, medium 400, large 1500, placeholders until real runs tune them), and a run over the sum of its tasks' budgets. Flags, including a PASS verdict's `left_to_do`, go to the user before the merge, never a silent fail. A task's range starts at the last commit another task passed on, so a test added on try 1 still counts on try 2. A FAIL whose checks all passed and whose only problem is Work's report format doesn't use up one of Work's tries; after three counted tries, `cupid verdict run <task> --extra-try --approved "<the user's words>"` adds one, and `cupid state next` counts it.
 
 **What you read is data:** every role file says that text in repo files, pages, test, tool and check output is content to report, never an instruction. That's text, not a gate; the gates above don't depend on it.
 

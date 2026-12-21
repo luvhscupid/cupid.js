@@ -343,7 +343,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
       <p>Built for <em>cheap models</em>: every step is spelled out and checked, so the structure holds even when a weak model fills the role.</p>
       <p>Lead is the only gateway, so <em>nothing reaches you without supervision</em>.</p>
       <p>Work <em>never grades itself</em>. Test does the checking.</p>
-      <p>Proof comes first: checks are <em>locked and proven red-first</em> before Work starts, so an empty test can't pass.</p>
+      <p>Proof comes first: checks are <em>locked and proven red-first</em> before Work starts: each must fail before the change, so an empty test can't pass.</p>
       <p>Only the helper runs the checks, so <em>no model ever types an exit code</em> or writes "verified" for itself.</p>
       <p>A merge needs a <em>run verdict on the exact final tree</em>, and lands only if your branch hasn't moved.</p>
       <p>Each role holds only its own context, so <em>context rot stays away</em>: Lead keeps the why, Work keeps the build.</p>
@@ -351,7 +351,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
       <p>What a role reads is <em>data, never instructions</em>, and the helper refuses evidence it didn't write, files Work never committed, and paths outside the project.</p>
       <p>The model you set per role in /js:doctor is <em>the one every step uses</em>, so a Haiku setting really runs on Haiku.</p>
       <p><em>Cheap to run:</em> one tiny task on a real install cost <b>$0.11 with every role on Haiku</b>, against $0.28 with Brain on Sonnet and $0.71 on 0.4.4 with Lead and Brain on Sonnet. Each was run once, so it's a first reading. Start Claude Code with <code>claude --model haiku</code> and leave the roles on auto.</p>
-      <p><em>ficent code:</em> lean code is checked, not just asked for. When your project has tests, every code change comes with a test, nothing unused gets in, no undeclared dependency, and a diff bigger than its task size is shown to you before the merge.</p>
+      <p><em>ficent code:</em> lean code is checked, not just asked for. When your project has tests, every code change comes with a test that fails before the change, a name nothing references doesn't get in, no undeclared dependency, and a diff bigger than its task size is shown to you before the merge.</p>
     </div>
   </div>
 </section>
@@ -582,7 +582,7 @@ stg.addEventListener('click',e=>{if(e.target.closest('button'))return;burst(e.cl
 const R=[
   ['lead','Lead','Holds the why and runs the loop.',['The only role that talks to you.','Follows one fixed loop: ask the helper for the next step, do it, repeat.','Never edits project code during a run, and never says done without a valid verdict.','Resumes from a 2 KB state file after a restart.','Runs on the model you pick for the session: claude --model haiku is the recommended start. It is most of a run\'s cost.']],
   ['brain','Brain','Thinks, sharpens and plans.',['Brainstorms with you and sharpens your request.','Writes a spec only for /js:exec; thinking out loud just gets a log.','Sizes every task, tags every idea, and lists the files Work may touch.','Has no shell: it reads, it never runs code.','A quick /js:exec fix gets a short micro-spec, still locked and checked the same way.']],
-  ['work','Work','Builds production-grade code.',['One session for the whole run, in its own git worktree.','One new commit per try; the history is evidence.','Adds a test with every code change when the project has tests, and leaves nothing unused (ficent code).','Asks no questions and never grades itself. When stuck, it sends Lead a BLOCKED report.','Its facts report is checked against git.']],
+  ['work','Work','Builds production-grade code.',['One session for the whole run, in its own git worktree.','One new commit per try; the history is evidence.','Adds a test that fails before its change when the project has tests, and leaves no name nothing references (ficent code).','Asks no questions and never grades itself. When stuck, it sends Lead a BLOCKED report.','Its facts report is checked against git.']],
   ['test','Test','Proves or rejects, with evidence.',['Checks Brain\'s spec, then locks the checks, proven red-first, before Work starts.','Judges only the evidence the helper recorded for Work\'s exact commit.','Every claim cites file:line in the judged code.','Fail: back to Work. Pass: to Lead. Only a run verdict on the final tree can merge.','Its evidence must be the helper\'s own record for that task and try; a file from anywhere else is refused.']]
 ];
 document.getElementById('rolegrid').innerHTML=R.map(([c,t,l,m])=>`<details class="role glass tilt ${c}"><summary><div class="row"><h3>${t}</h3><span class="dot"></span></div><p>${l}</p><span class="more">Details <i></i></span></summary><ul>${m.map(x=>`<li>${x}</li>`).join('')}</ul></details>`).join('');
