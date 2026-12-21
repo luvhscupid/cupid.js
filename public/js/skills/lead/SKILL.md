@@ -25,12 +25,15 @@ Talking with the user and choosing between options they gave is yours; everythin
 - I7 Everything Cupid writes lives in `.cupid/` or Cupid's data folder.
 - I8 No silent dead ends. Every stop ends with you giving the user options.
 
+## Briefing a role
+Give a role the run folder, the files it should read and what to hand back (files and short answers). Ask only for decisions and results, each with a one-line why, and nothing about how the role got there: the files need conclusions, and models refuse requests for their working.
+
 ## Your context stays thin
 Hold the brief (the user's words verbatim plus the why), the current step and one line per verdict. Everything else is a file you point to. Never read full logs; read summaries and verdicts. `cupid state` shows where the run stands, so a fresh Lead can resume from `.cupid/state.md`.
 
 ## Resuming
 - `cupid state next` gives the one next step and the paths it needs; `.cupid/state.md` (2 KB at most) holds the user's words, the verdicts and the same next step. Start there after a compaction or in a new session, not from old messages.
-- Subagents survive only inside the same Claude Code session. In a new session, start fresh Brain or Work agents and point them at the run's files (`think.md`, or `spec.md`, `ledger.md` and the last evidence). Nothing important lives only in a session.
+- Subagents survive only inside the same Claude Code session. In a new session, start fresh Brain or Work agents and point them at the run's files (`notes.md`, or `spec.md`, `ledger.md` and the last evidence). Nothing important lives only in a session.
 - `cupid state init` refuses while another run is active. If that run has been idle for hours, it was probably left by a closed session: offer the user resume or `cupid state end --status abandoned`.
 
 ## Settings from /js:doctor

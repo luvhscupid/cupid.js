@@ -369,12 +369,12 @@ def health(root: Path) -> list[dict]:
     except OSError as e:
         rows.append(_line("home", "broken", f"{h}: {e}", "pick a writable home: cupid state settings set home <folder>"))
     for t in ("codanna", "context-mode"):
-        found = shutil.which(TOOLS[t]["bin"])
-        rows.append(_line(t, "ok" if found else "missing", found or "not on PATH",
+        found = C.find_tool(TOOLS[t]["bin"])
+        rows.append(_line(t, "ok" if found else "missing", found or "not on PATH or installed as a plugin",
                           "" if found else f"see recommended tools: cupid state doctor install {t}"))
     rows.append(_line("trusted folder", "ok" if is_trusted(root) else "missing", str(root),
                       "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
-                                                  '"<their words>"'))
+                                                  '"<their words>". ' + C.trust_hint(root)))
     return rows
 
 
@@ -425,8 +425,9 @@ def tool_rows() -> list[dict]:
             rows.append({"name": name, "what": t["what"], "status": "installed" if found else "missing",
                          "version": "", "install": None, "guide": t["guide"]})
             continue
-        found = shutil.which(t["bin"])
-        ver = _version([t["bin"], *t["version"]]) if found else ""
+        found = C.find_tool(t["bin"])
+        on_path = shutil.which(t["bin"])
+        ver = _version([t["bin"], *t["version"]]) if on_path else (found.split(" (")[0] if found else "")
         rows.append({"name": name, "what": t["what"], "status": "installed" if found else "missing",
                      "version": ver or ("version not checked" if found else ""),
                      "install": None if found else install_command(name), "guide": t["guide"]})

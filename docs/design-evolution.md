@@ -358,3 +358,18 @@ Built from SPEC 9.5 as `cupid state cache`, `cupid state compress` and `cupid st
 - **Found while testing:** the count reader matched a number on one line with "FAILED" on the next ("expected 5" + "FAILED test_b" read as "5 failed"); counts are now read within a line only.
 - **Loosenings:** none. A view is never proof; the evidence files are untouched by compression.
 - **Not proven here:** that it saves tokens per passed task against the Stage 0 baseline, and the thresholds. Both need a real install.
+
+---
+
+## Cycle 11 (Dec 21, 2026): fixes from the first live run
+
+The first real run (`claude -p` on a Windows PC, v0.4.0) stopped at Brain before it wrote anything. What each failure taught, and the fix:
+
+- **Brain was refused by a safety filter for "reasoning extraction".** Brain's file was called `think.md`, and Brain was told to log each round's "paths, rejected options and why". That reads as a request for its working. Fix: the file is `notes.md` and holds conclusions only (ideas, dropped options, decisions, each with a one-line why). Lead's skill has a rule to ask roles only for decisions and results, and a self-test scans every role file for requests for thinking or reasoning. The trigger itself isn't confirmed; the empty brief below may have contributed.
+- **The brief was empty.** Lead opened the run and never wrote the user's words in, so Brain got a blank page. Fix, mechanical: the existing main-session PreToolUse hook now also matches the Agent tool (and its old name, Task) and refuses to start Brain while any brief section is empty, and `cupid state next` says to fill it first. Still five hooks; one matcher got wider. A section can say `not given`, so a run in `claude -p` isn't stuck.
+- **No tokens.json.** The docs say SessionEnd hooks share a 1.5-second budget; a Python helper reading a transcript on Windows can pass that, and the hook was cancelled. Fix: SubagentStop (which has no such budget) also records Lead's tokens from the session transcript under the same key, so SessionEnd only has to top it up.
+- **Doctor called context-mode missing.** It's installed as a Claude Code plugin, not a command on PATH. Fix: doctor and preflight also read Claude Code's `installed_plugins.json` (format checked on a scratch install).
+- **Doctor cost $0.29.** It loaded Lead's skill and read files to show a status. Fix: the doctor skill runs on Haiku at low effort (skill frontmatter, from the skills docs), doesn't load other skills, and only shows what `cupid state doctor` prints.
+- **The trust question can't be answered in `claude -p`.** Fix: the refusal also prints the full helper path and the command the user runs in a terminal.
+- **Learned on the way:** the subagents docs now say the Agent tool takes an `effort` per call, so doctor's "effort stored, not applied yet" can probably become real. Not changed here; it needs a check on a real install.
+- **Loosenings:** none.

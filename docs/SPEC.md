@@ -78,7 +78,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 ### Brain
 - The strongest thinker. Brainstorms with the user, enhances the request imaginatively while keeping its intent, and says what could and couldn't work.
 - **One Brain per think session, kept across rounds:** Lead continues the same Brain with SendMessage instead of starting a new one each round (verified: subagents can be resumed with full history). A planner started fresh every round loses the thread.
-- Outputs: `think.md` log, `spec.md`, `tasks.md`, acceptance criteria (plain words), required skills, and a **touch list** of files or folders Work may change.
+- Outputs: `notes.md` (ideas, dropped options and decisions, each with a one-line why; conclusions only, never a model's working), `spec.md`, `tasks.md`, acceptance criteria (plain words), required skills, and a **touch list** of files or folders Work may change.
 - Every spec opens with `Requires /js:exec` (4.1).
 
 ### Work
@@ -134,7 +134,7 @@ The name is any word ending in -ficent: efficient, sufficient, proficient, magni
 
 ### 4.1 /js:think: plan
 - Lead talks with the user, Brain explores in the background: paths, other angles, what could break. Lead keeps it moving.
-- Brain logs everything in `think.md` inside the run folder.
+- Brain records ideas and decisions in `notes.md` inside the run folder. It starts only from a filled `brief.md` (the user's words verbatim, why, limits): a hook refuses to start Brain while any section is empty.
 - **Specs exist only for /js:exec:** Brain may brainstorm freely in /js:think. A *spec* is only ever made as input for /js:exec, and it says so on its first line. If the user later asks Lead to do it some other way, Lead stops and asks first. If the user is only thinking out loud, no spec is made, only the log.
 - **Idea tags:** every item under the spec's `## What` is tagged `core` (the user asked for it), `added` (Brain's idea, at most 3, never a change to a protection, none in a pure build or fix) or `optional` (built only if the user approves), and `guarded`, `build` or `creative`. `cupid lock spec` refuses a spec that breaks those rules or still holds an unapproved optional item.
 - Ends with one question: **Save for later, or execute now?** Both freeze the spec with a hash. "Execute now" is the user's yes to run it. Above the question Lead shows, in a few lines, the criteria (marking any only a person can check), the touch list and any new dependencies, so the yes is informed.
@@ -199,12 +199,12 @@ One place to see whether Cupid.js can run here and to set it up for the user. Ev
 **Settings, per project with global defaults:** `.cupid/settings.json` in the project overrides the global `settings.json` in Cupid's home, which overrides the shipped defaults. `cupid state settings` shows the merged view and where each value came from.
 
 The sections, in order:
-0. **Health check:** Python version, git, Git Bash on Windows, whether the hooks have fired since install (each hook leaves a timestamp in the home folder), the home folder and whether it's writable, Codanna and context-mode on PATH, and whether this folder is trusted. Each line is OK, missing or broken, with one fix.
+0. **Health check:** Python version, git, Git Bash on Windows, whether the hooks have fired since install (each hook leaves a timestamp in the home folder), the home folder and whether it's writable, Codanna on PATH, context-mode on PATH or installed as a Claude Code plugin, and whether this folder is trusted. Each line is OK, missing or broken, with one fix.
 1. **Model picker:** `model:effort` per role (Brain, Work, Test, digger), or `auto`. Auto is a fixed table Cupid.js ships, not a model's judgment: Brain opus:high, Work sonnet:medium, Test sonnet:medium, digger haiku:low, with the task tiers of 9.1 still applying. Lead is the main session, so its model is whatever the user picks with `/model`. Lead reads `cupid state models` before it starts a subagent and passes that model (choosing a model per subagent call was confirmed on a real install). Effort is a verified agent-file field but can't be passed when a subagent is started (inference), so a chosen effort is stored and shown as not applied until Claude Code allows it.
 2. **Installed skills:** one line each: name, what it's for (from its own description), which roles load it, and "changed since approved" or "gone" when its fingerprint from `cupid lock skill` no longer matches.
 3. **Recommended tools:** Codanna, context-mode, Ponytail, and any tool a skill's adapter declares with `requires:`. Each shows installed or missing and its version where the tool reports one; "outdated" is shown only when a version can be compared, otherwise "version not checked". Installing one shows the exact command and runs it only with `--approved "<the user's words>"`, one item at a time.
 4. **Auto-Adapt:** learns how this user and project like things done, so Cupid.js grows with them. It is not self-improvement of Cupid.js (that is the private build's job). Off by default. When on, Lead may record a preference with `cupid state adapt add`, which writes one line with its source and date to one plain file (global, or the project's with `--project`); each new preference is announced to the user once; doctor lists them and any can be deleted. The helper refuses a preference that names a protection (a check, verdict, lock, skip, the touch list, approvals, an invariant), so a preference can shape how Lead talks and Brain plans but never loosens a rule. **When Lead offers it, by a fixed rule the helper applies at `cupid state end`:** after the 3rd finished run, then at most once every 10 finished runs, never twice within 12 hours (the helper can't see session ids, so 12 hours stands in for a session), and never again after two declines.
-5. **Trusted folders:** Cupid.js starts runs only inside folders the user approved. `cupid state init` in an untrusted folder stops with the exact command, and Lead asks the user once. Doctor lists, adds (`--approved`) and removes them; removing a folder never deletes its `.cupid/` data. This is separate from Claude Code's own folder trust.
+5. **Trusted folders:** Cupid.js starts runs only inside folders the user approved. `cupid state init` in an untrusted folder stops with the exact command, and Lead asks the user once. Where nobody can answer (`claude -p`), it also prints the full helper path so the user can trust the folder from a terminal. Doctor lists, adds (`--approved`) and removes them; removing a folder never deletes its `.cupid/` data. This is separate from Claude Code's own folder trust.
 6. **Default home and default workspace:** the home holds global settings, preferences, logs, skills and caches (`~/.claude/plugins/data/js/` unless moved; moving it copies the contents and leaves the old copy in place). The workspace is where Lead starts a new project when the user doesn't name a folder.
 
 **Recap:** ending a run writes `recap.md` from the run's files, in Cupid.js's voice ("We built X. Test caught 1 failing try on T1 and Work fixed it. The run verdict says verified, and it's merged."). It is shown once: `cupid state next` puts an unseen recap first, and `cupid state recap --seen` marks it read. Claude Code has an idle notification (`idle_prompt`, about 60 seconds after Claude stops) but a Notification hook's text is discarded (only a terminal bell or desktop notification gets through), and it would be a sixth hook. So the recap appears at the user's next message, not on its own after a few idle minutes.
@@ -214,7 +214,7 @@ The sections, in order:
 | From → to | File | Must contain | Gate |
 |---|---|---|---|
 | user → Lead | `brief.md` | The user's words verbatim, the why, limits they set | none |
-| Lead ↔ Brain | `think.md` | Ideas, paths, rejected options and why | none |
+| Lead ↔ Brain | `notes.md` | Ideas, dropped options and decisions, each with a one-line why | none |
 | Brain → Test | `spec.md`, `tasks.md`, `touch.txt`, `skills.txt`, `deps.txt` | `Requires /js:exec`, criteria (new vs keep, manual), a `Criteria:` line per task, touch list, required skills, declared dependencies, risk per task | Spec check |
 | Test → Work | `accept/` (checks.json: setup, change/keep/manual checks) + `accept.lock` | Executable checks, proven red-first on the base tree, and their hashes | Locked before Work starts |
 | Lead → Work | task packet (message) | Task, try, run folder, worktree, criteria, FAIL evidence paths | Re-read spec and ledger first |
@@ -290,12 +290,12 @@ Rules that exist only as prose get skipped, so the hard rules are hooks or scrip
 
 | Hook | Blocks or does | Rule |
 |---|---|---|
-| PreToolUse, main session, while a run is active | Edit or Write outside `.cupid/`; any hand edit to `evidence/`. A run idle longer than `stale_hours` (default 12) no longer blocks | I5, I3 |
+| PreToolUse, main session, while a run is active | Edit or Write outside `.cupid/`; any hand edit to `evidence/`. A run idle longer than `stale_hours` (default 12) no longer blocks. Also starting Brain (the Agent tool, formerly Task) while any section of `brief.md` is empty | I5, I3, brief |
 | PreToolUse, Work | Edits to locked checks, evidence, or outside the touch list | I4, scope |
 | PreToolUse, Test | Rewriting a verdict that is a locked FAIL | I3 |
 | PreToolUse, any role | Logs or reports written outside Cupid's folders | I7 |
-| SubagentStop | Records the subagent's tokens from its transcript; for Test, an invalid verdict sends Test back once to fix it (exit 2), then alerts Lead | I3, 9.2 |
-| SessionEnd | Records Lead's tokens; in the private build also writes the evo run record (the public build keeps the token part) | 9.2, evo |
+| SubagentStop | Records the subagent's tokens from its transcript, and Lead's own tokens so far from the session transcript; for Test, an invalid verdict sends Test back once to fix it (exit 2), then alerts Lead | I3, 9.2 |
+| SessionEnd | Records Lead's final tokens (best effort: SessionEnd hooks share a 1.5-second budget and were cancelled on a real `claude -p` run, so SubagentStop also records them); in the private build also writes the evo run record (the public build keeps the token part) | 9.2, evo |
 
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed on a real install. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
 
@@ -400,7 +400,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 | Tool | What it does (from its own README) | Who uses it in Cupid | How it's wired in |
 |---|---|---|---|
 | **Codanna** | Local code index with symbol lookup, callers and callees, impact analysis and semantic search; the embedding model runs locally; watch mode keeps the index current | Brain, Work, Test, diggers: the default way to read code | Declared as an MCP server in the plugin (`codanna serve --watch`), so every role gets its tools without setup |
-| **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH (D12) |
+| **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH, or that it's installed as a Claude Code plugin (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Preloaded as a skill on Work: may simplify *how*, never *what* was asked for |
 
 **Cupid's own cache and compressor (built, 9.5):** Cupid.js has its own read cache and an opt-in compressor, built into the existing `cupid state` helper rather than relying on an outside tool. context-mode still keeps other tools' big output out of context. Facts the design respects: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).

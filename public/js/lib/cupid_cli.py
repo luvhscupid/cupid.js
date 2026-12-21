@@ -52,7 +52,7 @@ TRIVIAL_CHECK = re.compile(
 
 # File names that only Cupid's roles write; outside Cupid's folders they are strays.
 CUPID_FILE_NAMES = {
-    "lessons.md", "brief.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
+    "lessons.md", "brief.md", "notes.md", "think.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt",
     "ledger.md", "summary.md", "incident.md", "report.md", "accept.lock", "spec.lock",
 }
 LOG_PATTERNS = ["*.log", "verdict*.json", "cupid-*"]
@@ -239,6 +239,38 @@ def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> di
             "output": out_file.name, "output_sha256": sha256_bytes(raw), "tail": tail}
 
 
+def claude_plugins_dir() -> Path:
+    """Claude Code's plugins folder (holds installed_plugins.json)."""
+    if os.environ.get("CLAUDE_PLUGIN_DATA"):
+        return Path(os.environ["CLAUDE_PLUGIN_DATA"]).expanduser().resolve().parent.parent
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        return Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "plugins"
+    return Path.home() / ".claude" / "plugins"
+
+
+def installed_plugin(name: str) -> str | None:
+    """The install path of a Claude Code plugin named `name` (any marketplace), or None."""
+    data = read_json(claude_plugins_dir() / "installed_plugins.json", {}) or {}
+    for key, entries in (data.get("plugins") or {}).items():
+        if key.split("@")[0] == name:
+            for e in entries if isinstance(entries, list) else [entries]:
+                if isinstance(e, dict):
+                    return e.get("installPath") or key
+    return None
+
+
+def find_tool(name: str) -> str | None:
+    """A required tool: a command on PATH, or (context-mode) a Claude Code plugin install."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "context-mode":
+        plug = installed_plugin(name)
+        if plug:
+            return f"Claude Code plugin ({plug})"
+    return None
+
+
 def stale_hours() -> float:
     return float(config().get("stale_hours", DEFAULT_STALE_HOURS))
 
@@ -292,6 +324,26 @@ def _brief_words(rd: Path) -> str:
     return words or "(brief.md has no words yet)"
 
 
+BRIEF_SECTIONS = ("Your words (verbatim)", "Why", "Limits")
+
+
+def brief_problems(rd: Path) -> list[str]:
+    """Empty brief sections. Brain is never started on an empty brief: it would plan from nothing."""
+    text = (rd / "brief.md").read_text(encoding="utf-8", errors="replace") if (rd / "brief.md").exists() else ""
+    empty = []
+    for name in BRIEF_SECTIONS:
+        m = re.search(r"^## " + re.escape(name) + r"[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+        if not m or not m.group(1).strip():
+            empty.append(name)
+    return empty
+
+
+def brief_fix(rd: Path, empty: list[str]) -> str:
+    return (f"fill runs/{rd.name}/brief.md first: the section(s) {', '.join(empty)} are empty. Under 'Your words "
+            "(verbatim)' paste the user's request exactly as they wrote it; under Why and Limits write what they said, "
+            "or 'not given'. Brain starts only after that")
+
+
 def _verdict_label(task: str) -> str:
     return "run verdict" if task == RUN_TASK else task
 
@@ -309,11 +361,14 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     meta = run_meta(rd)
     r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
     alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+    empty = brief_problems(rd)
+    if empty and not (rd / "spec.md").exists():
+        return brief_fix(rd, empty) + alerts, r("brief.md")
     if meta.get("mode") == "think":
         if not (rd / "spec.md").exists():
             return ("keep thinking with the user; pass each point to the same Brain (SendMessage); Brain appends to "
-                    "think.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
-                    + alerts, r("brief.md", "think.md"))
+                    "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
+                    + alerts, r("brief.md", "notes.md"))
         if not (rd / "spec.lock").exists():
             return ("show the user the criteria, touch list and new dependencies, then ask: save for later, or execute "
                     "now? Either way: cupid lock spec" + alerts, r("spec.md", "tasks.md", "touch.txt", "deps.txt"))
@@ -704,11 +759,18 @@ def cmd_state(a) -> int:
     return 0
 
 
+def trust_hint(root: Path) -> str:
+    """For sessions nobody can answer (claude -p): the exact command the user runs themselves."""
+    helper = (Path(__file__).resolve().parent.parent / "bin" / "cupid").as_posix()
+    return (f'If nobody can answer here (claude -p), stop and tell the user to run this once in a terminal '
+            f'(Git Bash on Windows): "{helper}" state trust add "{root.as_posix()}" --approved "I trust this folder"')
+
+
 def state_init(root: Path, a) -> int:
     import cupid_doctor
     if not cupid_doctor.is_trusted(root):
         die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. Ask the user once; on their "
-            f'yes: cupid state trust add "{root}" --approved "<their words>"', 3)
+            f'yes: cupid state trust add "{root}" --approved "<their words>". ' + trust_hint(root), 3)
     cd = ensure_cupid_dir(root)
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
@@ -775,11 +837,11 @@ def state_preflight(root: Path, rd: Path) -> int:
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
                       ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
                                        "then re-run preflight")):
-        found = shutil.which(tool)
+        found = find_tool(tool)
         if not found and tool in skipped:
             add(tool, True, f"skipped by the user: {skipped[tool].get('reason', '')}", "")
             continue
-        add(tool, bool(found), found or "not on PATH",
+        add(tool, bool(found), found or "not on PATH or installed as a Claude Code plugin",
             "" if found else fix + f"; or, on the user's word, cupid state skip {tool} --reason \"...\"")
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
@@ -1838,9 +1900,23 @@ def block(msg: str) -> int:
     return 2
 
 
+SPAWN_TOOLS = {"Agent", "Task"}  # Task was renamed Agent in Claude Code 2.1.63; both names still match
+
+
 def hook_main_edit(event: dict, root: Path) -> int:
-    """I5: while a run is active, the main session (Lead) edits only inside .cupid/, never a run's worktree."""
-    if event.get("agent_id") or event.get("tool_name") not in EDIT_TOOLS:
+    """I5: while a run is active, the main session (Lead) edits only inside .cupid/, never a run's worktree.
+    Also: Lead never starts Brain on an empty brief."""
+    if event.get("agent_id"):
+        return 0
+    if event.get("tool_name") in SPAWN_TOOLS:
+        kind = str((event.get("tool_input") or {}).get("subagent_type") or "").lower()
+        rd = active_run(root)
+        if rd and kind.split(":")[-1] == "brain":
+            empty = brief_problems(rd)
+            if empty and not (rd / "spec.md").exists():
+                return block(brief_fix(rd, empty) + ".")
+        return 0
+    if event.get("tool_name") not in EDIT_TOOLS:
         return 0
     rd = active_run(root)
     if not rd:
@@ -1960,6 +2036,10 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     role = role_of(event) or (event.get("agent_type") or "subagent")
     record_tokens(rd, f"{role}:{event.get('agent_id', '?')}", role,
                   transcript_usage(event.get("agent_transcript_path")))
+    # Lead's own tokens too: SessionEnd hooks share a 1.5-second budget and can be cancelled on exit, so the
+    # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
+    if event.get("session_id") and event.get("transcript_path"):
+        record_tokens(rd, f"lead:{event['session_id']}", "lead", transcript_usage(event.get("transcript_path")))
     if role_of(event) != "test":
         return 0
     marker = rd / ".verdicts-checked"

@@ -3,13 +3,17 @@ name: doctor
 description: Check that Cupid.js can run here and set it up for the user. Health check, model per role, installed skills, recommended tools, Auto-Adapt, trusted folders, home and workspace. Use when the user types /js:doctor.
 argument-hint: "[section or change]"
 disable-model-invocation: true
+model: haiku
+effort: low
 ---
 
 # /js:doctor
 
-Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
+Input: $ARGUMENTS
 
-1. Run `cupid state doctor`. Show the user its seven sections as they are, one line per item. Keep its OK, MISSING and BROKEN words.
+Doctor is cheap on purpose: the helper does the checking, you only show what it prints. Don't read files, don't load other skills, don't explore.
+
+1. Run `cupid state doctor`. Show the user its output as it is. Keep its OK, MISSING and BROKEN words.
 2. For every MISSING or BROKEN line, give the fix the line names. Change nothing yet.
 3. Make a change only when the user asks for it, with the command below. Run one command per change. Then run `cupid state doctor` again and show the changed section.
 
