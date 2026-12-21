@@ -378,7 +378,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 | **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Preloaded as a skill on Work: may simplify *how*, never *what* was asked for |
 
-**Cupid's own cache and compressor (planned, not built yet):** Cupid.js will get its own token-saving cache and compressor, built into Cupid.js rather than relying on an outside tool. Its design is still open. Until it exists, context-mode keeps big tool output out of context, and Cupid's own part is the glue below plus the token measurement. Facts the design has to respect: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
+**Cupid's own cache and compressor (planned, not built yet):** Cupid.js will get its own token-saving cache and compressor, built into Cupid.js rather than relying on an outside tool. The planned design is in 9.5. Until it exists, context-mode keeps big tool output out of context, and Cupid's own part is the glue below plus the token measurement. Facts the design has to respect: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
 
 **Cupid's own part (thin glue, not a new tool)**
 - **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged so evo can see where Codanna wasn't enough.
@@ -394,6 +394,43 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 **One code reader:** Codanna is the only code index, so nothing is indexed twice and no two indexes can disagree.
 
 Whether each tool pays for itself is measured, not assumed. If one doesn't improve tokens per passed task for a role, evo proposes taking it off that role.
+
+### 9.5 Planned: Cupid's own cache and compressor (design only, not built)
+
+Nothing in this section exists yet. It records the design so it can be reviewed before anything is built, and it follows the design principle: the model brings judgment, code checks it, and nothing important can be lost silently.
+
+**Scope: only output Cupid.js produces itself** (check runs, `cupid local` answers, helper reports). Other tool output stays with context-mode, so the two never work on the same output (settled, Q6).
+
+**One folder per run: `.cupid/runs/<run>/cache/`.** It holds the read cache's hashes, every saved full output and an `index.json` that lists each entry: what it is, which step made it, its hash and its path. Every role finds an entry through the index, directly, without browsing unrelated files. `cupid tidy` never removes it while the run is active.
+
+**Piece 1, built first: the read cache.** The helper keeps a hash of every file and tool output a role has already read in the run. When a role asks for the same thing again and the hash hasn't changed, it gets one line instead of the content: `unchanged since step N`, plus the path of the copy it already saw. A changed hash means a normal read. Files are keyed by content hash; Codanna answers by the commit they were asked against (9.4). The cache never answers for evidence: Test always reads the `.out` file.
+
+**Piece 2: the per-receiver compressor.** The same output means different things to different roles, so it is compressed for whoever reads it, not summarised once for everyone. One failing test run, for example:
+
+| Receiver | Keeps | Example |
+|---|---|---|
+| Work | Failing test names, the stack frame, every `file:line` and error line | What it needs to fix the failure |
+| Test | The command, the exit code, pass and fail counts | What it needs to judge (and only as a view: the evidence file stays the proof) |
+| Lead | One status line | "3 of 66 failed, Work is on it" |
+
+**How a compression runs, step by step**
+1. **Save first:** the full, uncompressed output is written to the run's `cache/` folder and listed in its index before anything is cut.
+2. **Rules first:** the safe cuts happen in plain code before any model sees the output: repeated lines, progress bars, colour codes, passing-test lines.
+3. **Must-keep lists, enforced by code:** each receiver has a list of line kinds that code keeps no matter what (for Work: error lines, file paths and `file:line`, failing test names; for Test: the command, the exit code, the counts). The model can't drop them.
+4. **The model picks, it never writes:** a small model (the local model through `cupid local`, or Haiku) chooses which of the remaining lines to keep, by line number. Picking lines is far easier than summarising, so the cheapest tier is enough.
+5. **Checked mechanically:** the helper confirms every kept line exists word for word in the original and every must-keep line is present. If not, the model's pick is thrown away and the rules-only output is used.
+6. **Pointer back:** what the receiver gets ends with how many lines were cut and the path of the full output.
+
+**Retrieval:** every full output stays in the run's `cache/` folder for the whole run, however long it takes (settled, Q8). A receiver that thinks a cut looks wrong looks it up in `index.json` and opens the full file.
+
+**Opt-in, never automatic:** compression is off by default. Lead suggests turning it on, once, when the run's token use says it would help, whichever of these comes first: the tokens burned in the first 30 minutes pass a set rate, or the context used passes a set share of the window. Both are read from the token counts Cupid.js already records per role (9.2), so the check is mechanical; the exact thresholds are tuned on a real install (stage 7). The suggestion is a choice that saves tokens and context, useful on smaller plans; it is not a fix for anything, and a user with plenty of room can leave it off. The user's yes is recorded like any other decision. Turning it on only shrinks output before it enters the context: what is already in the context stays as it is, so the saving applies to new output from then on.
+
+**Rules it never bends**
+- Evidence is never compressed; a compressed view is never proof (6, 9.4).
+- No compressor runs on an output another tool already compresses: two replacers on one output double the work and can fight over its shape (9.4).
+- It is judged by tokens per passed task against the context-mode baseline from Stage 0; a saving that lowers the pass rate is rejected (9.2).
+
+Q6 to Q8 in section 11 are settled; what's left open is the nudge thresholds, tuned in stage 7.
 
 ---
 
@@ -427,6 +464,9 @@ Numbered so the code and the ledger can point to them.
 | Q3 | Evidence in a fresh checkout | A: run checks in the worktree, reusing build caches (now) · B: a clean detached checkout per evidence run, setup every time | **A by default, B as an opt-in `fresh: true` in checks.json later.** The self-tests caught a stale `.pyc` hiding a fix; Python bytecode is now off for checks, but other build caches could do the same. B is rigorous and slow |
 | Q4 | Binding a run to the session that started it | A: idle timeout only (now: a run idle 12h stops blocking edits) · B: also bind to Lead's session id, so other sessions are never blocked | **B if Stage 0 shows the helper can see the session id;** hooks get it, Bash may not |
 | Q5 | A run-level token budget | A: none (now; 3 tries per task is the only limit) · B: a budget in `brief.md`, Lead stops and asks when it's reached | **B once the token counts are confirmed on a real install,** so the budget rests on real numbers |
+| Q6 | Where the compressor (9.5) hooks in | | **Settled: B.** Only output Cupid.js produces itself, inside existing helpers; no sixth hook, no clash with context-mode |
+| Q7 | Where the cache (9.5) lives | | **Settled:** `.cupid/runs/<run>/cache/`, with an `index.json` so any role finds an entry directly |
+| Q8 | How long full outputs are kept | | **Settled:** for the whole run |
 
 ---
 
@@ -440,6 +480,8 @@ Numbered so the code and the ledger can point to them.
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |
 | 4 | /js:install | Installing two clashing skills triggers exactly one question; the originals are unchanged |
 | 5 | /js:evo (private build) | A failed run produces a proposal with evidence; nothing changes until GO |
+| 6 | Planned: read cache (9.5) | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
+| 7 | Planned: per-receiver compressor (9.5), opt-in | Lead's suggestion fires once, from the recorded token counts, at thresholds tuned on a real install; Same failing output compressed for Work, Test and Lead keeps every must-keep line; a model pick that invents or drops a must-keep line is thrown away; the full output reopens by path; it never turns on by itself; tokens per passed task beat the Stage 0 baseline without lowering the pass rate |
 
 **Stage 0 results so far:** checks 1 (command names), 2 (nested subagents), 4 (`agent_id` on subagent calls only), 5 (model per subagent call) and 9 (`claude plugin validate`) passed. `autoCompactWindow` works as a session setting (250K tested); the agent-file field isn't confirmed. The local-model comparison is blocked. Codanna (7) and later checks haven't run.
 
