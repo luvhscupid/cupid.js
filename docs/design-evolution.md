@@ -340,3 +340,7 @@ Recorded as SPEC 4.6 and built on its own branch, not merged until it has run on
 - **Install from doctor:** shows the exact command and runs it only with a recorded yes, one item at a time. Codanna's command comes from its own README (script or Homebrew); on Windows doctor points to its installation guide instead of guessing.
 - **Loosenings:** none. Two honest limits: "never twice in a session" is a 12-hour window, since the helper can't see session ids; "outdated" is shown only where a version can be compared.
 - **Tests:** 7 new self-tests (73 in all).
+### The marketplace serves the public build (same day)
+- Found on a real install: the marketplace pointed at `src/`, so installing from it delivered the private build, `/js:evo` included.
+- Fix: `tools/release.py` now writes `public/js/`, which is committed, and the marketplace serves that. A self-test fails whenever `public/js/` differs from a fresh build, and it checks that only the user's modes are commands. The private build is `claude --plugin-dir ./src`.
+- lead, dig and ficent stay in the install, since the roles load them, but they are marked `user-invocable: false`, so they never show as commands.

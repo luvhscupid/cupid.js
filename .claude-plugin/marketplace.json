@@ -9,7 +9,7 @@
       "name": "js",
       "description": "Cupid.js: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence.",
       "version": "0.3.0",
-      "source": "./src",
+      "source": "./public/js",
       "category": "development"
     }
   ]

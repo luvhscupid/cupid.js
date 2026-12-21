@@ -157,10 +157,29 @@ class Project:
 
 
 class LayoutTests(unittest.TestCase):
-    def test_marketplace_points_at_src(self):
+    def test_marketplace_serves_the_public_build(self):
+        import filecmp
+        import release
         m = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
         self.assertEqual([p["name"] for p in m["plugins"]], ["js"])
-        self.assertEqual(m["plugins"][0]["source"], "./src")
+        self.assertEqual(m["plugins"][0]["source"], "./public/js")  # never the private src/ tree
+        pub = ROOT / "public" / "js"
+        self.assertFalse((pub / "skills" / "evo").exists())
+        fresh = release.build(Path(tempfile.mkdtemp(prefix="cupid-pub-")) / "js")
+        try:
+            stale = []
+
+            def walk(c, rel=""):
+                stale.extend(f"{rel}{n}" for n in c.left_only + c.right_only + c.diff_files + c.funny_files)
+                for name, sub in c.subdirs.items():
+                    walk(sub, f"{rel}{name}/")
+            walk(filecmp.dircmp(fresh, pub, ignore=["__pycache__"]))
+            self.assertEqual(stale, [], "public/js is stale: run python3 tools/release.py public/js")
+        finally:
+            shutil.rmtree(fresh.parent, ignore_errors=True)
+        modes = sorted(d.name for d in (pub / "skills").iterdir()
+                       if frontmatter(d / "SKILL.md").get("user-invocable") != "false")
+        self.assertEqual(modes, ["doctor", "exec", "install", "read", "think"])  # only the user's modes are commands
 
     def test_plugin_is_named_js(self):
         p = json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())
