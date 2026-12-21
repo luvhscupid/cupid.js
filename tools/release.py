@@ -50,6 +50,7 @@ def build(out: Path) -> Path:
     plugin = json.loads(plugin_file.read_text(encoding="utf-8"))
     plugin["description"] = plugin["description"].replace(", /js:evo", "")
     plugin_file.write_text(json.dumps(plugin, indent=2) + "\n", encoding="utf-8")
+    shutil.copyfile(ROOT / "LICENSE", out / "LICENSE")
     (out / "README.md").write_text(
         "# Cupid.js\n\nA Claude Code plugin (\"js\" means just) built so cheap models do the work properly. You talk "
         "to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence tied to the exact "
@@ -63,11 +64,11 @@ def build(out: Path) -> Path:
         "Cost: one tiny task, run once per setup on a real install: $0.11 with every role on Haiku, $0.28 with "
         "Brain on Sonnet, $0.71 on 0.4.4 with Lead and Brain on Sonnet. Recommended: start Claude Code with "
         "`claude --model haiku` and leave the roles on auto.\n\n"
-        "ficent code: the helper checks that Work's code is lean and tested: a test with every code change when the "
-        "project has tests, nothing unused, no undeclared dependency, a short report, and a diff budget per task "
-        "size that's flagged to you.\n\n"
+        "ficent code: the helper checks that Work's code is lean and tested: a test that fails before the change "
+        "when the project has tests, no name nothing references, no undeclared dependency, a short report, and a "
+        "diff budget per task size that's flagged to you.\n\n"
         "The local-model option is a stub for now: its jobs fall back to Haiku.\n\n"
-        "Details: https://github.com/luvhscupid/cupid.js\n",
+        "Details: https://github.com/luvhscupid/cupid.js\n\nLicense: MIT (see LICENSE).\n",
         encoding="utf-8")
     leftovers = [str(p) for p in out.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
                  and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]

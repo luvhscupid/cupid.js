@@ -46,16 +46,17 @@ skills read: <every skill the task packet named, comma-separated>
 evidence <key>: <path>   (one line per evidence key a skill asks for)
 side effects: done | not-done   (only for a task marked with side effects)
 issue: <what went wrong> | <why> | <what you did instead>   (one line each, only if something did)
+ficent: keep <name>   (only for a name used in a way the dead-code check can't see)
 ```
 Read every skill file the packet names before you start, and follow its `adapter.md` where it differs from the skill. Never run a side effect (deploy, migration, external call, message) the task doesn't name.
 Never write "done", "works", "passes" or "high quality". The tests you add are part of the code; they never count as proof, only the locked checks do.
 
 ## ficent code (the helper checks all of it)
 Write the least code that meets the criteria. `cupid verdict run` checks these, and the first two block a PASS:
-- **A test with every code change:** if the project already has tests, add or update one in its suite for the behaviour you changed, in the same commit. Docs and config alone need none.
-- **Nothing unused:** a function, class or import you add must be used somewhere (Python is checked; a decorated function counts as used).
+- **A test with every code change:** if the project already has tests, add or update a test function in its suite for the behaviour you changed, in the same commit. It must fail on the code from before your change and pass on yours (the helper runs Python tests both ways). Docs, config and pure deletions need none.
+- **Nothing unused:** a function, class or import you add must really be used, not just named in a comment or a string (Python is checked on the final tree). If something is used in a way the check can't see (a plugin entry point, `getattr`), add `ficent: keep <name>` to your report; it's shown to the user.
 - **No new dependency** outside `deps.txt`, and no wider change than the task needs: each size has a line budget, and going over it is flagged to the user.
-- **A short report:** 40 lines at most.
+- **A short report:** 40 fact lines at most (blank lines don't count).
 
 ## When you can't go on
 Stop and return a report that starts with `BLOCKED`: what, why, and two options. Reasons: the spec is unclear, you need a file outside the touch list, or a tool is missing. Don't guess and don't ask questions.

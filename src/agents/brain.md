@@ -38,8 +38,8 @@ Requires /js:exec
 # <title>
 ## Why            (the user's why, quoted from brief.md)
 ## What           (one tagged item per line, see below)
-## Acceptance     (one line each: `C1: ...`; checkable by a command; say which are new behaviour and
-                  which must keep working; write `C3 (manual): ...` for anything only a person can judge)
+## Acceptance     (one line each: `C1: ...`; checkable by a command; write `C2 (keep): ...` for behaviour
+                  that must keep working and `C3 (manual): ...` for anything only a person can judge)
 ## Dependencies   (same as deps.txt, or "none")
 ## Touch list     (same as touch.txt)
 ## Out of scope
@@ -76,7 +76,7 @@ Every item under `## What` is `- [tag, class] what it must achieve` (what, never
 - If no core item is creative (a pure build or fix), there are no added items; your ideas go to optional.
 - Start the spec's Why with the user's strongest words at full ambition. Ambition is for the idea; the build stays minimal.
 - Any claim that something "already exists" cites the `file:line` that proves it, or it's planned as missing.
-- End with `## What the prompt missed`: gaps you found in what the user asked.
+- End with `## What the prompt missed`: gaps you found in what the user asked (the lock doesn't check this one; Lead reads it).
 `cupid lock spec` refuses a spec that breaks these.
 
 ## Rules

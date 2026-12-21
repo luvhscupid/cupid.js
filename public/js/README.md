@@ -8,8 +8,10 @@ Needs Python 3.9+ for the cupid helper, git, and on Windows Git Bash. Codanna an
 
 Cost: one tiny task, run once per setup on a real install: $0.11 with every role on Haiku, $0.28 with Brain on Sonnet, $0.71 on 0.4.4 with Lead and Brain on Sonnet. Recommended: start Claude Code with `claude --model haiku` and leave the roles on auto.
 
-ficent code: the helper checks that Work's code is lean and tested: a test with every code change when the project has tests, nothing unused, no undeclared dependency, a short report, and a diff budget per task size that's flagged to you.
+ficent code: the helper checks that Work's code is lean and tested: a test that fails before the change when the project has tests, no name nothing references, no undeclared dependency, a short report, and a diff budget per task size that's flagged to you.
 
 The local-model option is a stub for now: its jobs fall back to Haiku.
 
 Details: https://github.com/luvhscupid/cupid.js
+
+License: MIT (see LICENSE).
