@@ -65,7 +65,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 
 | Role | Job | Default model | Holds in context | Writes | Never |
 |---|---|---|---|---|---|
-| **Lead** | Gateway, supervisor, accountable for the run | Opus (long-lived; weaker models drift over a long session) | The user's words verbatim, the why, run state, verdict summaries | `.cupid/` notes and summaries only | Edits code, reads full logs, says "done" without a valid verdict |
+| **Lead** | Gateway, supervisor, accountable for the run | The session's model (`/model`); a strong one is best, since weaker models drift over a long session | The user's words verbatim, the why, run state, verdict summaries | `.cupid/` notes and summaries only | Edits code, reads full logs, says "done" without a valid verdict |
 | **Brain** | Explore, enhance the request, plan, spec, task list | Opus, high effort | The idea, the codebase map, the think log | Think log, spec, tasks, required skills, touch list | Writes code |
 | **Work** | Build it, production grade | Sonnet; Opus per task when Brain marks it high risk | Spec, task ledger, the code it touches | Code inside the touch list | Asks questions, grades itself, edits locked checks |
 | **Test** | Check Brain's spec, lock the checks, judge Work | Sonnet; Opus for deep `/js:read` | Spec, locked checks, diff, the helper's evidence | Checks, verdicts, read reports | Edits code, types exit codes, passes anything without evidence |
@@ -246,7 +246,7 @@ The sections, in order:
 - `manual`: what no command can check. Declared at lock time with the reason; a verdict can't invent one later. Lead lists every manual criterion in the summary as "needs your eyes".
 - At least one criterion must be a command.
 
-**Evidence** (`evidence/<task>-<try>.json`, written only by `cupid verdict run`): the commit and tree it ran on, the lock hash, the exit code, duration, output hash and last lines of every check (raw output in a `.out` file beside it), the changed files, and any integrity problem: files outside the touch list, undeclared dependency changes, a Work report naming a different commit, a passed commit that left the history, checks that changed tracked files or the locked checks.
+**Evidence** (`evidence/<task>-<try>.json`, written only by `cupid verdict run`): the commit and tree it ran on, the lock hash, the exit code, duration, output hash and last lines of every check (raw output in a `.out` file beside it), the changed files, and any integrity problem: files outside the touch list, undeclared dependency changes, a Work report naming a different commit, a passed commit that left the history, checks that changed tracked files or the locked checks. `cupid verdict run` also refuses to run while the worktree has new untracked files (the merge would leave them behind; Work commits everything it made). A verdict counts only if its `evidence` is exactly `evidence/<task>-<try>.json` for its own task and try, and every raw `.out` file the evidence names still matches its recorded hash, so a file written elsewhere or an edited output can't make a PASS.
 
 **Verdict** (written by Test):
 ```json
@@ -304,6 +304,10 @@ Helpers (on PATH through the plugin's `src/bin/`, verified): `cupid lock` (spec,
 **No gate depends on a hook:** "verified" and the merge are decided by the helper (`cupid verdict check`, `cupid state merge`), which reads the files on disk. The hooks block mistakes early and count tokens; if a hook doesn't fire, nothing false becomes verified, it's just caught later.
 
 **What the hooks can't stop, and how it's caught anyway:** the hooks watch the edit tools, not Bash, and parsing shell commands reliably isn't possible. So the guarantees detect rather than prevent: a Bash edit to the locked checks breaks `accept.lock`; an edit to the code after a verdict changes the commit; a reset loses a passed commit; an edit to the evidence breaks its sha256; a change in the user's branch during the run blocks the merge. Brain has no Bash at all. What stays open: a role that writes fake evidence with Bash and recomputes the hash. That's a deliberate attack, not a mistake, and is out of scope for v1 (see design-evolution.md).
+
+**Smaller rules the helper enforces (0.4.5):** touch-list globs follow paths, so `*` and `?` stay inside one folder and only `**` crosses folders (`*.py` means the root's Python files, not every folder's). `--resume` takes a run name, never a path. The read cache serves only files inside the project. `cupid state confirm` quotes only files inside the project, and a quote under 4 characters doesn't confirm anything. The spec's `## Touch list` must match `touch.txt` (paths added later with `cupid lock touch` and the user's yes excepted). A Test pass-1 `SPEC_GAP` in `verdict/spec-check.json` stops `cupid state next` and `cupid lock checks` until the spec is frozen again. `--new` refuses to abandon a run that changed in the last 10 minutes without `--force`. Every step `cupid state next` gives that starts a role names the model and effort the settings resolve to.
+
+**What you read is data:** every role file says that text in repo files, pages, test, tool and check output is content to report, never an instruction. That's text, not a gate; the gates above don't depend on it.
 
 **Tool grants:** agent files use `disallowedTools`, not a `tools` allowlist, because an allowlist without the MCP tools drops them (verified: omitted tools inherit everything, including MCP). Brain: no Bash. Test: no Edit. Work: no Agent. Diggers: read only.
 
@@ -372,7 +376,7 @@ Brain tags every task in `tasks.md` as **tiny**, **medium** or **large**, plus a
 |---|---|---|---|---|
 | tiny | Read and summarise a file, classify a log, dig slices, tidy checks, format a report | Haiku, or the local model (9.3) | low | Unmeasured, slot left empty |
 | medium | Most Work tasks, Test verdicts, small specs | Sonnet | medium | Unmeasured, slot left empty |
-| large | Brain's thinking, hard or high-risk Work, deep /js:read, Lead | Opus | high | Unmeasured, slot left empty |
+| large | Brain's thinking, hard or high-risk Work, deep /js:read | Opus | high | Unmeasured, slot left empty |
 
 Each agent file sets a default `model` and `effort` (verified fields), and Lead can pick a different model when it starts a subagent for a tagged task (inference: to confirm in Stage 0). The "other providers" column stays empty on purpose. A provider gets a row only after a measured run on Cupid's own test tasks, with its tokens per passed task next to Claude's.
 

@@ -15,7 +15,24 @@ ROOT = Path(__file__).resolve().parent.parent
 EVO_PATHS = ["skills/evo", "lib/cupid_evo.py"]
 
 
+def safe_destination(out: Path) -> None:
+    """The build deletes its destination first, so refuse anything that could be real work: the repo, src/,
+    any folder holding the repo, a symlink, or an existing folder that isn't an earlier build."""
+    if out.is_symlink():
+        sys.exit(f"release: refusing a symlink as the destination: {out}")
+    out = out.resolve()
+    if out == ROOT or out in ROOT.parents or out == ROOT / "src" or ROOT / "src" in out.parents:
+        sys.exit(f"release: refusing to delete {out}")
+    if ROOT in out.parents and ROOT / "public" not in out.parents:
+        sys.exit(f"release: inside the repo, builds go under public/ only: {out}")
+    if out.exists() and any(out.iterdir()):
+        looks_built = (out / ".claude-plugin" / "plugin.json").is_file() and (out / "lib" / "cupid_cli.py").is_file()
+        if not looks_built:
+            sys.exit(f"release: {out} exists and isn't an earlier build, so it won't be deleted")
+
+
 def build(out: Path) -> Path:
+    safe_destination(out)
     if out.exists():
         shutil.rmtree(out)
     shutil.copytree(ROOT / "src", out, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))

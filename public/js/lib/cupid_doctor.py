@@ -333,7 +333,7 @@ def _line(name, status, detail="", fix=""):
 
 def _version(cmd: list[str]) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         return (r.stdout or r.stderr).strip().splitlines()[0][:80] if (r.stdout or r.stderr).strip() else ""
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -398,7 +398,8 @@ def commit_permission_row(root: Path) -> dict:
     for f in files:
         allow |= set(((C.read_json(f, {}) or {}).get("permissions") or {}).get("allow") or [])
     norm = {r.replace(":*", " *") for r in allow}
-    missing = [r for r in COMMIT_RULES if r not in norm] if not (norm & BROAD_RULES) else []
+    needed = COMMIT_RULES if C.identity_args(root, C.WORK_IDENTITY) else COMMIT_RULES[:2]  # -c rule only without an identity
+    missing = [r for r in needed if r not in norm] if not (norm & BROAD_RULES) else []
     fix = ""
     if missing:
         fix = ("Work can't commit without these allow rules (auto mode and claude -p deny it otherwise). Add them "
@@ -477,7 +478,7 @@ def install(name: str, approved: str | None) -> dict:
     if not approved:
         return {"item": name, "command": cmd, "ran": False,
                 "note": 'shows the command only; run it with --approved "<the user\'s words>"'}
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=900)
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     C.update_json(global_file(), lambda d: d.setdefault("install_log", []).append(
         {"at": C.now(), "item": name, "command": cmd, "approved": approved, "exit": r.returncode}))
     tail = (r.stdout + r.stderr).strip().splitlines()[-8:]

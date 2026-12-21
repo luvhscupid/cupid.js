@@ -65,6 +65,8 @@ def read(root: Path, rd: Path, path: str, role: str | None) -> dict:
         C.die("give the reader: --role lead|brain|work|test|digger")
     p = Path(path)
     p = (p if p.is_absolute() else Path.cwd() / p).resolve()
+    if not C.is_inside(p, root):  # resolved, so a symlink that points outside counts as outside
+        C.die(f"the read cache only serves files inside this project ({root}); read other files directly")
     if C.is_inside(p, rd / "evidence"):
         C.die("evidence is never served from the cache: read the raw .out file the evidence names (9.4)")
     if not p.is_file():
