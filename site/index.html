@@ -167,6 +167,7 @@ a.tag.ok:hover{background:rgba(159,227,180,.14)}
 /* tree */
 .treebox{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
 @media(max-width:760px){.treebox{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){.tree{font-size:14px;padding:10px}.tree button{padding:0 8px}}
 .tree{background:var(--soft);border-radius:20px;padding:14px;font-family:var(--mono);font-size:16px;overflow-x:auto}
 .tree button{display:flex;gap:8px;align-items:center;width:100%;min-height:40px;background:none;border:0;border-radius:10px;padding:0 12px;text-align:left;white-space:pre;transition:background .2s}
 .tree button:hover{background:var(--line)}
@@ -258,7 +259,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <a class="brand" href="https://github.com/luvhscupid/cupid.js">Cupid.js</a>
     <ul class="links">
       <li><a href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md">Spec</a></li>
-      <li><a href="https://github.com/luvhscupid/cupid.js#install-from-this-repo">Install</a></li>
+      <li><a href="https://github.com/luvhscupid/cupid.js#install">Install</a></li>
       <li><a class="gh" href="https://github.com/luvhscupid/cupid.js">GitHub</a></li>
     </ul>
   </div>
@@ -267,7 +268,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
 <header class="band top">
   <div class="wrap">
     <h1>Cupid.js</h1>
-    <p><b>A Claude Code plugin built so cheap models do the work properly.</b> You talk to one gateway, and behind it the plan gets made, built and proven with evidence. Every step is spelled out and checked by a helper, so Haiku or a local model can fill any role. "js" means just: short and fast, not JavaScript.</p>
+    <p><b>A Claude Code plugin built so cheap models do the work properly.</b> You talk to one gateway, and behind it the plan gets made, built and proven with evidence. Every step is spelled out and checked by a helper, so a cheaper model like Haiku can fill a role and still get caught when it's wrong. "js" means just: short and fast, not JavaScript.</p>
   </div>
 </header>
 
@@ -277,7 +278,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     <div>
       <h2>Watch one run</h2>
       <p class="lede">Only Lead talks to you. Hover or tap any box to see what it does and who it talks to.</p>
-      <div class="film" id="film"><div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. The abilities dig and ficent attach to Lead."></svg><div id="stamp" aria-hidden="true"></div></div><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div></div>
+      <div class="film" id="film"><div class="cine" id="cine"><div class="vig"></div><svg id="map" role="img" aria-label="Diagram: You talk only to Lead. Lead routes work to Brain, Work and Test. Test checks what Brain planned and what Work built. Brain and Test use the dig ability; Brain, Work and Test follow the ficent checklist."></svg><div id="stamp" aria-hidden="true"></div></div><div id="cap" aria-live="polite"><span class="n"></span><span class="t">Press Play, or pick a step.</span></div></div>
       <div id="tip" class="glass" aria-live="polite"><b>Lead</b><span>The one gateway to you. Holds why the run started, follows the helper's next step, never edits code during a run, and never says done without a valid verdict.</span></div>
     </div>
     <aside class="side glass dark" aria-label="Run controls">
@@ -326,11 +327,11 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
   <div class="wrap">
     <div class="head">
       <h2>A tidy root, runs kept outside</h2>
-      <p>The plugin itself lives in src/; the root holds only dev folders and three docs. What Cupid writes goes to your project's .cupid/ folder or to its own data folder, so an update never wipes it.</p>
+      <p>The plugin's source lives in src/, and the copy you install is public/js/, built from it. The root holds only dev folders and three docs. What Cupid writes goes to your project's .cupid/ folder or to its own data folder, so an update never wipes it.</p>
     </div>
     <div class="treebox">
       <div class="tree glass" id="tree" aria-label="Folder layout"></div>
-      <div class="note glass tilt" id="note" aria-live="polite"><b>cupid.js/</b><p>The repo you build in. What gets installed as the plugin is src/.</p></div>
+      <div class="note glass tilt" id="note" aria-live="polite"><b>cupid.js/</b><p>The repo you build in. The plugin's source is src/; what gets installed is public/js/, built from it.</p></div>
     </div>
   </div>
 </section>
@@ -347,6 +348,9 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
       <p>A merge needs a <em>run verdict on the exact final tree</em>, and lands only if your branch hasn't moved.</p>
       <p>Each role holds only its own context, so <em>context rot stays away</em>: Lead keeps the why, Work keeps the build.</p>
       <p>Abilities (dig, ficent) are <em>shared tools</em>, not extra roles, and skills <em>adapt to Cupid.js</em>, not the other way round.</p>
+      <p>What a role reads is <em>data, never instructions</em>, and the helper refuses evidence it didn't write, files Work never committed, and paths outside the project.</p>
+      <p>The model you set per role in /js:doctor is <em>the one every step uses</em>, so a Haiku setting really runs on Haiku.</p>
+      <p><em>Cheap to run:</em> one small fix on a test project cost about $0.71 with Lead on Sonnet and about $0.44 with Lead on Haiku (<code>claude --model haiku</code>). Lead is most of that.</p>
     </div>
   </div>
 </section>
@@ -361,7 +365,7 @@ section.band{background:radial-gradient(640px circle at 88% 12%,rgba(255,59,92,.
     </div>
     <ul class="links">
       <li><a href="https://github.com/luvhscupid/cupid.js/blob/main/docs/SPEC.md">Spec</a></li>
-      <li><a href="https://github.com/luvhscupid/cupid.js#install-from-this-repo">Install</a></li>
+      <li><a href="https://github.com/luvhscupid/cupid.js#install">Install</a></li>
       <li><a class="gh" href="https://github.com/luvhscupid/cupid.js">GitHub</a></li>
     </ul>
   </div>
@@ -375,8 +379,8 @@ const N={
   brain:{t:'Brain',s:'plan + spec',d:'Brainstorms with you, sharpens your request, then writes the spec, the sized tasks, the touch list Work may change and the acceptance criteria.'},
   work:{t:'Work',s:'builds',d:'One session for the whole run, building in its own git worktree, one commit per try. Asks no questions, never grades itself, and returns a facts report the helper checks against git.'},
   test:{t:'Test',s:'verifies',d:'Checks Brain\'s spec and locks the checks, proven red-first, before Work starts. Then judges the evidence the helper recorded for Work\'s exact commit. A fail goes back to Work; a pass goes to Lead.'},
-  dig:{t:'dig',s:'Haiku swarm',d:'An ability, not a role: Haiku diggers read narrow slices in parallel. Every finding needs file:line and a quote, and the helper confirms it before it counts.'},
-  ficent:{t:'ficent',s:'any -ficent',d:'An ability, not a role, named for any word ending in -ficent (efficient, sufficient, proficient): files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
+  dig:{t:'dig',s:'Haiku swarm',d:'An ability, not a role, used by Brain and Test: Haiku diggers read narrow slices in parallel. Every finding needs file:line and a quote, and the helper confirms it before it counts.'},
+  ficent:{t:'ficent',s:'any -ficent',d:'An ability, not a role, that Brain, Work and Test all follow, named for any word ending in -ficent (efficient, sufficient, proficient): files instead of context, capped reports, everything in Cupid\'s own folders, and trash instead of delete.'}
 };
 const LAY={
   wide:{W:880,H:470,B:14,sz:{you:[150,56],lead:[196,64],dig:[170,60],ficent:[170,60],brain:[200,66],work:[200,66],test:[200,66]},
@@ -384,7 +388,9 @@ const LAY={
   tall:{W:400,H:500,B:10,sz:{you:[140,54],lead:[124,62],dig:[112,52],ficent:[112,52],brain:[168,62],work:[168,62],test:[176,62]},
     p:{you:[200,36],lead:[200,140],dig:[66,140],ficent:[334,140],brain:[104,290],work:[296,290],test:[200,436]},nosub:['dig','ficent']}
 };
-const E=[['you','lead','route'],['lead','brain','route'],['lead','work','route'],['lead','test','route'],['test','brain','verify'],['test','work','verify'],['lead','dig','ability'],['lead','ficent','ability']];
+const E=[['you','lead','route'],['lead','brain','route'],['lead','work','route'],['lead','test','route'],['test','brain','verify'],['test','work','verify'],['brain','dig','ability'],['work','ficent','ability']];
+/* ficent hangs off Test in the wide map (a straight line) and off Work in the tall one */
+const edges=()=>E.map(([a,b,c])=>lay=='wide'&&a=='work'&&b=='ficent'?['test',b,c]:[a,b,c]);
 const S=[
   ['you','lead','You type /js:exec and your ask. Only Lead hears you.'],
   ['lead','brain','Brain writes the spec, the tasks and the touch list, and you approve it.'],
@@ -394,7 +400,7 @@ const S=[
   ['work','test','Work commits. The helper runs the locked checks and Test judges the evidence.'],
   ['test','work','A check fails. Test sends the evidence back to the same Work session.',1],
   ['work','test','Work fixes it in a new commit. The helper runs the checks again: pass.'],
-  ['test','lead','A fresh Test judges the final tree. Only that run verdict can merge.'],
+  ['test','lead','The run verdict covers the final tree: a fresh Test judges it, or, if that exact tree already passed under the same checks, the helper runs the checks again and reuses that verdict. Only a valid run verdict can merge.'],
   ['lead','you','Lead merges and explains the result to you, quoting the verdict.']
 ];
 const svg=document.getElementById('map'),tip=document.getElementById('tip'),list=document.getElementById('steps');
@@ -410,7 +416,7 @@ function draw(){
   const w=film.parentElement.clientWidth;lay=w<620?'tall':'wide';svg.dataset.l=lay;
   const L=LAY[lay];cine.dataset.l=lay;film.dataset.l=lay;
   let h='';
-  for(const [a,b,c] of E){
+  for(const [a,b,c] of edges()){
     const A=L.p[a],B=L.p[b];let d,lx,ly;
     if(lay=='wide'&&a=='test'&&b=='brain'){
       const s=[A[0],A[1]+L.sz.test[1]/2+6],e=[B[0],B[1]+L.sz.brain[1]/2+6];
@@ -452,7 +458,7 @@ function hl(quiet){
   svg.querySelectorAll('.hi').forEach(x=>x.classList.remove('hi'));
   if(id){
     svg.querySelector('#n-'+id).classList.add('hi');
-    for(const [a,b] of E)if(a==id||b==id){svg.querySelector('#e-'+k(a,b)).classList.add('hi');svg.querySelector('#n-'+(a==id?b:a)).classList.add('hi')}
+    for(const [a,b] of edges())if(a==id||b==id){svg.querySelector('#e-'+k(a,b)).classList.add('hi');svg.querySelector('#n-'+(a==id?b:a)).classList.add('hi')}
     showTip(id);
   }else if(!quiet&&cur>=0)showTip(S[cur][1]);
 }
@@ -573,13 +579,13 @@ stg.addEventListener('click',e=>{if(e.target.closest('button'))return;burst(e.cl
 
 /* roles */
 const R=[
-  ['lead','Lead','Holds the why and runs the loop.',['The only role that talks to you.','Follows one fixed loop: ask the helper for the next step, do it, repeat.','Never edits project code during a run, and never says done without a valid verdict.','Resumes from a 2 KB state file after a restart.']],
-  ['brain','Brain','Thinks, sharpens and plans.',['Brainstorms with you and sharpens your request.','Writes a spec only for /js:exec; thinking out loud just gets a log.','Sizes every task, tags every idea, and lists the files Work may touch.','Has no shell: it reads, it never runs code.']],
+  ['lead','Lead','Holds the why and runs the loop.',['The only role that talks to you.','Follows one fixed loop: ask the helper for the next step, do it, repeat.','Never edits project code during a run, and never says done without a valid verdict.','Resumes from a 2 KB state file after a restart.','Runs on the model you pick for the session (/model, or claude --model haiku). It is most of a run\'s cost.']],
+  ['brain','Brain','Thinks, sharpens and plans.',['Brainstorms with you and sharpens your request.','Writes a spec only for /js:exec; thinking out loud just gets a log.','Sizes every task, tags every idea, and lists the files Work may touch.','Has no shell: it reads, it never runs code.','A quick /js:exec fix gets a short micro-spec, still locked and checked the same way.']],
   ['work','Work','Builds production-grade code.',['One session for the whole run, in its own git worktree.','One new commit per try; the history is evidence.','Asks no questions and never grades itself. When stuck, it sends Lead a BLOCKED report.','Its facts report is checked against git.']],
-  ['test','Test','Proves or rejects, with evidence.',['Checks Brain\'s spec, then locks the checks, proven red-first, before Work starts.','Judges only the evidence the helper recorded for Work\'s exact commit.','Every claim cites file:line in the judged code.','Fail: back to Work. Pass: to Lead. Only a run verdict on the final tree can merge.']]
+  ['test','Test','Proves or rejects, with evidence.',['Checks Brain\'s spec, then locks the checks, proven red-first, before Work starts.','Judges only the evidence the helper recorded for Work\'s exact commit.','Every claim cites file:line in the judged code.','Fail: back to Work. Pass: to Lead. Only a run verdict on the final tree can merge.','Its evidence must be the helper\'s own record for that task and try; a file from anywhere else is refused.']]
 ];
 document.getElementById('rolegrid').innerHTML=R.map(([c,t,l,m])=>`<details class="role glass tilt ${c}"><summary><div class="row"><h3>${t}</h3><span class="dot"></span></div><p>${l}</p><span class="more">Details <i></i></span></summary><ul>${m.map(x=>`<li>${x}</li>`).join('')}</ul></details>`).join('');
-document.getElementById('abil').innerHTML=[['dig','Haiku diggers read in parallel; every finding needs file:line and a quote, confirmed by the helper.'],['ficent','Any -ficent: efficient, sufficient, proficient. Files instead of context, capped reports, Cupid\'s own folders, trash instead of delete.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
+document.getElementById('abil').innerHTML=[['dig','Used by Brain and Test. Haiku diggers read in parallel; every finding needs file:line and a quote, confirmed by the helper.'],['ficent','Followed by Brain, Work and Test. Any -ficent: efficient, sufficient, proficient. Files instead of context, capped reports, Cupid\'s own folders, trash instead of delete.']].map(([a,b])=>`<div class="glass tilt"><b>${a}</b><span>${b}</span></div>`).join('');
 
 /* modes */
 const M=[
@@ -587,6 +593,7 @@ const M=[
   ['/js:exec','Execute. Preflight checks the spec, git, skills and tools, and asks once about anything missing. Test locks the checks, Work builds task by task, the helper records the evidence, Test judges it, and a run verdict on the final tree gates the merge.',['lead','brain','work','test'],'','42-jsexec-execute'],
   ['/js:read','Verify. A fresh Test reviews the spec and files, finds bugs, flaws and what was left out, ranks them from major to minor, and writes one report with patch instructions. Every finding has evidence. Runs nothing; can use dig.',['lead','test'],'','43-jsread-verify'],
   ['/js:install','Skill installer. Lead quarantines a skill, shows you what it contains, and adds a small adapter so it fits Cupid.js without editing the original. On a real conflict it asks which you prefer.',['lead'],'Work and Test then get the skill in their task packets.','44-jsinstall-skill-installer'],
+  ['/js:doctor','Health check and settings. Checks Python, git, the hooks, Codanna, context-mode, the commit permission and trusted folders, each with one fix. Sets the model and effort per role (or auto), which every step then uses, plus Auto-Adapt, home and workspace.',['lead'],'Runs on Haiku by default, so a check costs about a cent.','46-jsdoctor-health-and-settings'],
   ['/js:evo','Self-improve. Records every run, analyses after a fail, a block or your correction (and every 5th clean run), and proposes patches that wait for your yes or no. Private build only.',['lead'],'A patch you approve runs through /js:exec, so Brain, Work and Test check it.','45-jsevo-self-improvement-private-build-only']
 ];
 const cmds=document.getElementById('cmds'),typed=document.getElementById('typed'),md=document.getElementById('mdesc'),mt=document.getElementById('mtag'),mr=document.getElementById('mroles');
@@ -609,8 +616,10 @@ pick(0,0);
 
 /* tree */
 const T=[
-  ['','cupid.js/','The repo you build in. What gets installed as the plugin is src/.'],
-  ['├── ','src/','The plugin itself: skills, agents, hooks, the local FastAPI server and the cupid helper.'],
+  ['','cupid.js/','The repo you build in. The plugin\'s source is src/; what gets installed is public/js/, built from it.'],
+  ['├── ','.claude-plugin/','The marketplace file: it points Claude Code at public/js/.'],
+  ['├── ','src/','The plugin\'s source: skills, agents, hooks and the cupid helper, plus a stub server for a future local model (no model is wired in yet, so its jobs fall back to Haiku).'],
+  ['├── ','public/js/','The public build you install. tools/release.py makes it from src/; never edited by hand.'],
   ['├── ','bin/','Your recycle bin for junk and failed files to review. Never on PATH.'],
   ['├── ','tools/','Dev scripts: release build (strips evo), self-tests, validate.'],
   ['├── ','docs/','The spec and the design ledger: what Cupid.js does, and why each design change was made.'],
@@ -621,7 +630,7 @@ const T=[
 ];
 const X=[
   ['.cupid/','In each project you use it on, gitignored. Holds Lead\'s state, every run (brief, think log, spec, locked checks, verdicts, summary) and /js:read reports.'],
-  ['~/.claude/plugins/data/js/','Cupid\'s own data folder, kept across updates: installed skills with their adapters, evo records, the cache and trash.']
+  ['plugins/data/js-cupid/','Cupid\'s own data folder, ~/.claude/plugins/data/js-cupid/ (the plugin name plus the marketplace name), kept across updates: settings, installed skills with their adapters, logs and trash. /js:doctor can move it.']
 ];
 const tree=document.getElementById('tree'),note=document.getElementById('note');
 tree.innerHTML=T.map((r,i)=>`<button type="button" aria-pressed="${i==0}" data-i="${i}"><span class="br">${r[0]}</span>${r[1]}</button>`).join('')+'<p class="sub">Outside the repo</p>'+X.map((r,i)=>`<button type="button" aria-pressed="false" data-x="${i}"><span class="br">  ·  </span>${r[0]}</button>`).join('');

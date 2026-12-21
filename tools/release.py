@@ -51,11 +51,20 @@ def build(out: Path) -> Path:
     plugin["description"] = plugin["description"].replace(", /js:evo", "")
     plugin_file.write_text(json.dumps(plugin, indent=2) + "\n", encoding="utf-8")
     (out / "README.md").write_text(
-        "# Cupid.js\n\nA Claude Code plugin (\"js\" means just). You talk to one Lead; behind it a Brain plans, "
-        "Work builds and Test proves the result with evidence tied to the exact code state.\n\n"
+        "# Cupid.js\n\nA Claude Code plugin (\"js\" means just) built so cheap models do the work properly. You talk "
+        "to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence tied to the exact "
+        "code state. Every step is checked by a helper, so a cheaper model can fill a role and still get caught when "
+        "it's wrong.\n\n"
         "Modes: /js:think (plan), /js:exec (build and verify), /js:read (review with evidence), "
-        "/js:install (add a skill through quarantine and an adapter), /js:doctor (health check and settings).\n\n"
-        "Needs Python 3.9+ for the cupid helper. Codanna and context-mode are checked before every run.\n",
+        "/js:install (add a skill through quarantine and an adapter), /js:doctor (health check and settings). "
+        "Run /js:doctor once in a project first.\n\n"
+        "Needs Python 3.9+ for the cupid helper, git, and on Windows Git Bash. Codanna and context-mode are checked "
+        "before every run.\n\n"
+        "Cost: one small fix on a test project cost about $0.71 with Lead on Sonnet and about $0.44 with Lead on Haiku. "
+        "Lead is the session's own model (`claude --model haiku` or `/model`) and most of the cost; set the other "
+        "roles' models in /js:doctor.\n\n"
+        "The local-model option is a stub for now: its jobs fall back to Haiku.\n\n"
+        "Details: https://github.com/luvhscupid/cupid.js\n",
         encoding="utf-8")
     leftovers = [str(p) for p in out.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
                  and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
