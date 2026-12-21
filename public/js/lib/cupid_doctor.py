@@ -20,7 +20,7 @@ ROLES = ("brain", "work", "test", "digger")
 AUTO_MODELS = {"brain": "opus:high", "work": "sonnet:medium", "test": "sonnet:medium", "digger": "haiku:low"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
-DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "workspace": None}
+DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -107,13 +107,17 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         if value not in ("on", "off", "true", "false"):
             C.die("auto_adapt is on or off")
         C.update_json(path, lambda d: d.__setitem__("auto_adapt", value in ("on", "true")))
+    elif key == "compress":  # opt-in (spec 9.5): Work gets a cut view of failing output, full copy kept
+        if value not in ("on", "off", "true", "false"):
+            C.die("compress is on or off")
+        C.update_json(path, lambda d: d.__setitem__("compress", value in ("on", "true")))
     elif key == "workspace":
         ws = Path(value).expanduser().resolve()
         C.update_json(path, lambda d: d.__setitem__("workspace", str(ws)))
     elif key == "home":
         return move_home(value)
     else:
-        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, workspace or home")
+        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace or home")
     return merged(root)[0]
 
 

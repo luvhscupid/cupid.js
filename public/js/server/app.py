@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-TINY_JOBS = {"summarise", "classify", "sort", "check-folder"}
+TINY_JOBS = {"summarise", "classify", "sort", "check-folder", "pick"}
 
 app = FastAPI(title="Cupid.js local", version="0.1.0")
 

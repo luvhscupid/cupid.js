@@ -343,6 +343,7 @@ project/.cupid/               ignores itself with its own .gitignore (Codanna's 
 ├── state.md                  Lead's ledger: the why, current run, current step, verdicts, tokens
 ├── runs/007-login-fix/       brief, think, spec, tasks, touch.txt, skills.txt, deps.txt, accept/, evidence/,
 │                             work/, verdict/, tokens.json, run.json, summary, wt/ (the worktree, D4)
+│                             cache/ (index.json, files/, outputs/, views/: the read cache and compressor, 9.5)
 └── reads/003/report.md
 ```
 
@@ -402,7 +403,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 | **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Preloaded as a skill on Work: may simplify *how*, never *what* was asked for |
 
-**Cupid's own cache and compressor (planned, not built yet):** Cupid.js will get its own token-saving cache and compressor, built into Cupid.js rather than relying on an outside tool. The planned design is in 9.5. Until it exists, context-mode keeps big tool output out of context, and Cupid's own part is the glue below plus the token measurement. Facts the design has to respect: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
+**Cupid's own cache and compressor (built, 9.5):** Cupid.js has its own read cache and an opt-in compressor, built into the existing `cupid state` helper rather than relying on an outside tool. context-mode still keeps other tools' big output out of context. Facts the design respects: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
 
 **Cupid's own part (thin glue, not a new tool)**
 - **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged so evo can see where Codanna wasn't enough.
@@ -413,21 +414,21 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 - **Codanna and the worktree:** Codanna indexes the project's main tree, and Work edits a worktree (D4), so Codanna can't see Work's changes. Rule: Codanna for finding the way around unchanged code; the worktree copy, read directly, for every file in the touch list.
 - **Codanna's index folder:** `.codanna/` in the project, gitignored next to `.cupid/`.
 - **When a tool is missing or broken:** preflight checks Codanna and context-mode before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12).
-- **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode and without it, and compares tokens per passed task. That baseline is what the planned cache and compressor must beat, and it shows where they save the most (for example repeated JSON or log lines under context-mode's 4 KB trigger).
+- **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode and without it, and compares tokens per passed task. That baseline is what the cache and compressor (9.5) must beat, and it shows where they save the most (for example repeated JSON or log lines under context-mode's 4 KB trigger).
 
 **One code reader:** Codanna is the only code index, so nothing is indexed twice and no two indexes can disagree.
 
 Whether each tool pays for itself is measured, not assumed. If one doesn't improve tokens per passed task for a role, evo proposes taking it off that role.
 
-### 9.5 Planned: Cupid's own cache and compressor (design only, not built)
+### 9.5 Cupid's own cache and compressor (built in stages 6 and 7)
 
-Nothing in this section exists yet. It records the design so it can be reviewed before anything is built, and it follows the design principle: the model brings judgment, code checks it, and nothing important can be lost silently.
+Built as `cupid state cache`, `cupid state compress` and `cupid state nudge` (no new hook or helper). It follows the design principle: the model brings judgment, code checks it, and nothing important can be lost silently.
 
 **Scope: only output Cupid.js produces itself** (check runs, `cupid local` answers, helper reports). Other tool output stays with context-mode, so the two never work on the same output (settled, Q6).
 
 **One folder per run: `.cupid/runs/<run>/cache/`.** It holds the read cache's hashes, every saved full output and an `index.json` that lists each entry: what it is, which step made it, its hash and its path. Every role finds an entry through the index, directly, without browsing unrelated files. `cupid tidy` never removes it while the run is active.
 
-**Piece 1, built first: the read cache.** The helper keeps a hash of every file and tool output a role has already read in the run. When a role asks for the same thing again and the hash hasn't changed, it gets one line instead of the content: `unchanged since step N`, plus the path of the copy it already saw. A changed hash means a normal read. Files are keyed by content hash; Codanna answers by the commit they were asked against (9.4). The cache never answers for evidence: Test always reads the `.out` file.
+**Piece 1: the read cache.** Before reading a file again, a role runs `cupid state cache read <path> --role <role>`. The helper keeps a hash of every file each role has read in the run. When a role asks for the same thing again and the hash hasn't changed, it gets one line instead of the content: `unchanged since step N`, plus the path of the copy it already saw. A changed hash means a normal read. Files are keyed by content hash; Codanna answers by the commit they were asked against (9.4). The cache refuses any path under `evidence/`: Test always reads the `.out` file. Asking the cache is a rule in the role files, not a hook, so a role that skips it just reads the file normally (nothing is lost, only tokens). Tool output other than files isn't cached: that stays with context-mode.
 
 **Piece 2: the per-receiver compressor.** The same output means different things to different roles, so it is compressed for whoever reads it, not summarised once for everyone. One failing test run, for example:
 
@@ -445,16 +446,18 @@ Nothing in this section exists yet. It records the design so it can be reviewed 
 5. **Checked mechanically:** the helper confirms every kept line exists word for word in the original and every must-keep line is present. If not, the model's pick is thrown away and the rules-only output is used.
 6. **Pointer back:** what the receiver gets ends with how many lines were cut and the path of the full output.
 
+**How it's called:** `cupid state compress <output file or evidence/T1-1.json> --for work|test|lead`. For an evidence file it reads the failing checks' raw `.out` files and leaves the evidence untouched. A view is capped at 60 lines; under the cap no model is called at all. The model's job is `pick` in `cupid local` (local model if switched on, else Haiku).
+
 **Retrieval:** every full output stays in the run's `cache/` folder for the whole run, however long it takes (settled, Q8). A receiver that thinks a cut looks wrong looks it up in `index.json` and opens the full file.
 
-**Opt-in, never automatic:** compression is off by default. Lead suggests turning it on, once, when the run's token use says it would help, whichever of these comes first: the tokens burned in the first 30 minutes pass a set rate, or the context used passes a set share of the window. Both are read from the token counts Cupid.js already records per role (9.2), so the check is mechanical; the exact thresholds are tuned on a real install (stage 7). The suggestion is a choice that saves tokens and context, useful on smaller plans; it is not a fix for anything, and a user with plenty of room can leave it off. The user's yes is recorded like any other decision. Turning it on only shrinks output before it enters the context: what is already in the context stays as it is, so the saving applies to new output from then on.
+**Opt-in, never automatic:** compression is off by default. Lead suggests turning it on, once, when the run's token use says it would help, whichever of these comes first: the tokens burned in the first 30 minutes pass a set rate, or the context used passes a set share of the window. Both are read from the token counts Cupid.js already records per role (9.2), so the check is mechanical; the thresholds ship as placeholders (400,000 tokens in the first 30 minutes, or one prompt filling half of a 200,000-token window), clearly marked in `cupid_cache.py` and shown by `cupid state nudge`, and are tuned on a real install. When compression is off and a threshold is crossed, `cupid state next` adds the one-line offer to Work's next task packet; Lead runs `cupid state nudge done` either way, so it never comes twice in a run. On yes: `cupid state settings set compress on` (per project with `--project`). With compression on, Work's packet carries a cut view of the failing output next to the evidence path. The suggestion is a choice that saves tokens and context, useful on smaller plans; it is not a fix for anything, and a user with plenty of room can leave it off. The user's yes is recorded like any other decision. Turning it on only shrinks output before it enters the context: what is already in the context stays as it is, so the saving applies to new output from then on.
 
 **Rules it never bends**
 - Evidence is never compressed; a compressed view is never proof (6, 9.4).
 - No compressor runs on an output another tool already compresses: two replacers on one output double the work and can fight over its shape (9.4).
 - It is judged by tokens per passed task against the context-mode baseline from Stage 0; a saving that lowers the pass rate is rejected (9.2).
 
-Q6 to Q8 in section 11 are settled; what's left open is the nudge thresholds, tuned in stage 7.
+Q6 to Q8 in section 11 are settled; what's left open is tuning the placeholder nudge thresholds on a real install.
 
 ---
 
@@ -474,7 +477,7 @@ Numbered so the code and the ledger can point to them.
 | D8 | `/js:exec` without a spec: Brain writes a 3-line micro-spec, one yes from the user | Small fixes stay quick but still get locked checks |
 | D9 | /js:read's root is Sonnet by default, Opus on `/js:read deep` | Depth costs only when asked for |
 | D10 | The local model is built but switched off until it matches Haiku on test jobs | A local option without trusting it blind |
-| D11 | Retired: Cupid depends on no outside compressor; its own cache and compressor are planned (9.4). The rule that nothing Test judges is compressed carries on in 9.4 | |
+| D11 | Retired: Cupid depends on no outside compressor; its own cache and compressor are built (9.5). The rule that nothing Test judges is compressed carries on in 9.4 | |
 | D12 | Codanna or context-mode missing or broken at preflight: pause, offer the fix or the install, carry on once it's fixed | Running without them silently changes what a run costs and reads |
 
 ---
@@ -498,14 +501,14 @@ Numbered so the code and the ledger can point to them.
 
 | Stage | Build | Done when |
 |---|---|---|
-| 0 | Empty plugin + a probe skill | On a real install: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on the main session's; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; context-mode's hooks run beside Cupid's without clashing, and Test can read raw evidence by line range under it; `claude plugin validate` passes. Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; tokens per passed task on one task with context-mode and without it (the baseline for the planned cache and compressor); a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
+| 0 | Empty plugin + a probe skill | On a real install: `/js:think` appears with that name; a subagent can launch a subagent; `autoCompactWindow` is honored; a hook sees `agent_id` on subagent calls and none on the main session's; Lead can set a model per subagent call; the local FastAPI service answers 10 tiny jobs and is compared with Haiku; Codanna's MCP server starts from the plugin and answers a symbol lookup; context-mode's hooks run beside Cupid's without clashing, and Test can read raw evidence by line range under it; `claude plugin validate` passes. Also: a role with `disallowedTools` still sees Codanna's tools; SubagentStop gets `agent_transcript_path` and `stop_hook_active`, and exit 2 sends Test back; `tokens.json` matches the usage Claude Code reports; tokens per passed task on one task with context-mode and without it (the baseline for the cache and compressor); a `claude -p` tiny job's token cost vs a Haiku digger; the bash launcher and hooks run on Windows |
 | 1 | Lead + Brain + /js:think | A think session keeps the same Brain across 3 rounds and ends with save-or-execute and a hashed spec |
 | 2 | /js:exec with lock, verdict and hooks | A planted fake test, a reverted fix, an empty evidence list and a made-up exit code all end as FAIL; a two-task run merges only through a run verdict (all covered by the self-tests; a live run on a real install still to do) |
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |
 | 4 | /js:install | Installing two clashing skills triggers exactly one question; the originals are unchanged |
 | 5 | /js:evo (private build) | A failed run produces a proposal with evidence; nothing changes until GO |
-| 6 | Planned: read cache (9.5) | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
-| 7 | Planned: per-receiver compressor (9.5), opt-in | Lead's suggestion fires once, from the recorded token counts, at thresholds tuned on a real install; Same failing output compressed for Work, Test and Lead keeps every must-keep line; a model pick that invents or drops a must-keep line is thrown away; the full output reopens by path; it never turns on by itself; tokens per passed task beat the Stage 0 baseline without lowering the pass rate |
+| 6 | Read cache (9.5), built: self-tests cover it | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
+| 7 | Per-receiver compressor (9.5), opt-in, built with placeholder thresholds | Lead's suggestion fires once, from the recorded token counts (self-tested), at thresholds tuned on a real install (still to do); Same failing output compressed for Work, Test and Lead keeps every must-keep line; a model pick that invents or drops a must-keep line is thrown away; the full output reopens by path; it never turns on by itself (all self-tested); tokens per passed task beat the Stage 0 baseline without lowering the pass rate (needs a real install) |
 | 8 | /js:doctor (4.6) | Health lines match the machine; models, trust, Auto-Adapt and home settings round-trip per project over global; init refuses an untrusted folder; a guarded preference is refused; the offer fires on the 3rd run and not again inside 10; an unseen recap comes first in `cupid state next` |
 
 **Stage 0 results so far:** checks 1 (command names), 2 (nested subagents), 4 (`agent_id` on subagent calls only), 5 (model per subagent call) and 9 (`claude plugin validate`) passed. `autoCompactWindow` works as a session setting (250K tested); the agent-file field isn't confirmed. The local-model comparison is blocked. Codanna (7) and later checks haven't run.

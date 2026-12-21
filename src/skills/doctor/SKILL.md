@@ -22,6 +22,7 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 | Stop trusting a folder | `cupid state trust remove "<folder>"` (its .cupid/ data stays) |
 | Move the home | `cupid state settings set home "<folder>"` (copies; the old copy stays) |
 | Set the workspace | `cupid state settings set workspace "<folder>"` |
+| Turn the compressor on or off (off by default) | `cupid state settings set compress on` (add `--project` for this project only) |
 | Install a tool | `cupid state doctor install <name>` shows the command. Ask the user about that one item. On their yes: `cupid state doctor install <name> --approved "<their words>"` |
 
 Rules:

@@ -1041,6 +1041,156 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
 
 
+class CacheTests(unittest.TestCase):
+    """Read cache and per-receiver compressor (spec 9.5, build stages 6 and 7)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def j(self, *args, ok=True):
+        r = self.p.cupid("state", *args)
+        self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+        return json.loads(r.stdout) if ok else r
+
+    def fake_claude(self, answer):
+        fake = self.p.tmp / "fake-claude"
+        fake.write_text(f"#!/bin/sh\ncat >/dev/null\necho '{answer}'\n")
+        fake.chmod(0o755)
+        self.p.env["CUPID_CLAUDE_BIN"] = str(fake)
+
+    def test_unchanged_second_read_is_one_line_and_lives_in_the_run_cache(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        f = self.p.root / "src" / "add.py"
+        first = self.j("cache", "read", str(f), "--role", "work")
+        self.assertFalse(first["unchanged"])
+        again = self.j("cache", "read", str(f), "--role", "work")
+        self.assertTrue(again["unchanged"])
+        self.assertEqual(again["since_step"], first["step"])
+        self.assertEqual((self.p.run / again["copy"]).read_text(), f.read_text())
+        self.assertFalse(self.j("cache", "read", str(f), "--role", "test")["unchanged"])  # per reader
+        f.write_text("def add(a, b):\n    return a + b\n")
+        changed = self.j("cache", "read", str(f), "--role", "work")
+        self.assertFalse(changed["unchanged"])
+        self.assertTrue(changed["changed_since_last_read"])
+        index = json.loads((self.p.run / "cache" / "index.json").read_text())
+        self.assertEqual(len(index["entries"]), 3)  # one index, one folder: nothing to browse
+        self.assertEqual(self.j("cache", "get", str(first["step"]))["kind"], "read")
+
+    def test_evidence_is_never_served_from_the_cache_and_a_reader_is_named(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.p.evidence()
+        self.assertIn("never served", self.j("cache", "read", str(rd / "evidence" / "T1-1.json"), "--role", "test",
+                                             ok=False).stderr)
+        self.assertIn("--role", self.j("cache", "read", str(self.p.root / "README.md"), ok=False).stderr)
+
+    def noisy(self):
+        f = self.p.tmp / "out.txt"
+        f.write_text("\x1b[32mok test_a\x1b[0m\n 45%\n[=====>      ]\nPASSED test_c\nsetting up\nsetting up\n"
+                     "src/add.py:2: AssertionError: expected 5\nFAILED test_b\n3 passed, 1 failed\n")
+        return f
+
+    def test_compressor_keeps_what_each_reader_needs_and_points_back(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        src = self.noisy()
+        res = self.j("compress", str(src), "--for", "work")
+        view = (self.p.run / res["view"]).read_text().splitlines()
+        self.assertIn("src/add.py:2: AssertionError: expected 5", view)
+        self.assertIn("FAILED test_b", view)
+        self.assertEqual(view.count("setting up"), 1)
+        self.assertFalse([ln for ln in view if "ok test_a" in ln or "%" in ln or "PASSED" in ln or "=====" in ln])
+        self.assertIn(f"full output: {res['full']}", view[-1])
+        self.assertEqual((self.p.run / res["full"]).read_text(), src.read_text())  # saved first, untouched
+        self.assertTrue(all(ln in src.read_text().splitlines() for ln in view[:-1]))  # verbatim lines only
+        lead = (self.p.run / self.j("compress", str(src), "--for", "lead")["view"]).read_text().splitlines()
+        self.assertEqual(len(lead), 2)
+        self.assertIn("3 passed, 1 failed", lead[0])
+        test = (self.p.run / self.j("compress", str(src), "--for", "test")["view"]).read_text()
+        self.assertIn("3 passed, 1 failed", test)
+
+    def long_output(self):
+        f = self.p.tmp / "long.txt"
+        f.write_text("".join(f"step {i} did a thing\n" for i in range(100)) + "Traceback: boom at src/add.py:2\n")
+        return f
+
+    def test_model_picks_line_numbers_and_a_bad_pick_falls_back_to_rules(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        src = self.long_output()
+        self.fake_claude("[2, 3, 4]")
+        res = self.j("compress", str(src), "--for", "work")
+        self.assertEqual(res["how"], "rules + model pick")
+        view = (self.p.run / res["view"]).read_text().splitlines()
+        self.assertEqual(view[:-1], ["step 2 did a thing", "step 3 did a thing", "step 4 did a thing",
+                                     "Traceback: boom at src/add.py:2"])
+        for bad in ("[9999]", "the important lines are 2 and 3", "[2, \"x\"]"):
+            shutil.rmtree(self.p.data / "cache" / "local")  # tiny answers are cached by content: start clean
+            self.fake_claude(bad)
+            res = self.j("compress", str(src), "--for", "work")
+            self.assertIn("rules (model pick", res["how"], bad)
+            view = (self.p.run / res["view"]).read_text().splitlines()
+            self.assertIn("Traceback: boom at src/add.py:2", view)  # must-keep survives any answer
+            self.assertLessEqual(len(view) - 1, 60)
+
+    def test_compressing_evidence_reads_failing_output_and_leaves_evidence_raw(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.p.evidence()
+        ev = rd / "evidence" / "T1-1.json"
+        before = ev.read_bytes()
+        res = self.j("compress", "evidence/T1-1.json", "--for", "work")
+        view = (self.p.run / res["view"]).read_text()
+        self.assertIn("AssertionError", view)
+        self.assertIn("exit 1", view)
+        self.assertEqual(ev.read_bytes(), before)
+        self.assertIn("never proof", res["proof"])
+
+    def failed_try(self):
+        rd, wt = self.p.exec_run(fix=False)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
+        self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
+        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["x"])
+        return rd
+
+    def nxt(self):
+        return self.j("next")["next"]
+
+    def test_compression_is_opt_in(self):
+        self.failed_try()
+        self.assertNotIn("cupid state compress", self.nxt())
+        self.j("settings", "set", "compress", "on")
+        nxt = self.nxt()
+        self.assertIn("cupid state compress evidence/T1-1.json --for work", nxt)
+        self.assertIn("FAIL evidence: evidence/T1-1.json", nxt)  # the evidence itself still goes to Work
+
+    def test_nudge_comes_once_when_burn_crosses_the_placeholder_threshold(self):
+        rd = self.failed_try()
+        self.assertNotIn("Offer the compressor", self.nxt())
+        started = json.loads((rd / "run.json").read_text())["started"]
+        (rd / "tokens.json").write_text(json.dumps({"work:w1": {"role": "work", "total": 500000, "at": started}}))
+        self.assertIn("Offer the compressor", self.nxt())
+        self.assertTrue(self.j("nudge")["thresholds"]["placeholder"])
+        self.j("nudge", "done")
+        self.assertNotIn("Offer the compressor", self.nxt())  # once per run
+
+    def test_nudge_reads_context_share_and_stays_quiet_when_on(self):
+        rd = self.failed_try()
+        (rd / "tokens.json").write_text(json.dumps({"lead:s1": {"role": "lead", "total": 10, "context": 150000,
+                                                                "at": "2000-01-01T00:00:00Z"}}))
+        self.assertIn("context window", self.j("nudge")["due"])
+        self.j("settings", "set", "compress", "on")
+        self.assertIsNone(self.j("nudge")["due"])
+
+    def test_transcript_records_the_fullest_prompt_outside_the_total(self):
+        import cupid_cli
+        tr = self.p.tmp / "t.jsonl"
+        u = {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000}
+        tr.write_text("\n".join(json.dumps({"message": {"id": f"m{i}", "usage": u}}) for i in range(2)))
+        got = cupid_cli.transcript_usage(str(tr))
+        self.assertEqual(got["context"], 1110)
+        self.assertEqual(got["total"], 2 * 1115)
+
+
 class DoctorTests(unittest.TestCase):
     """/js:doctor (spec 4.6): health, settings per project over global, trusted folders, Auto-Adapt, recap."""
 

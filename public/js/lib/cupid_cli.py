@@ -370,8 +370,17 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"{task} failed 3 tries (D5): stop and give the user options (more tries, change the spec, "
                     "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
         evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
-        return (f"send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
-                f"FAIL evidence: {evidence}" + alerts, r("spec.md", "ledger.md", "tasks.md"))
+        import cupid_cache
+        cut = ""
+        if fails and cupid_cache.compress_on(root):  # opt-in (9.5): Work reads the cut view; evidence stays raw
+            cut = (f"first run cupid state compress {evidence} --for work, then put the view it prints in the "
+                   "packet as \"cut view\" (the full output path is on its last line); ")
+        nudge = cupid_cache.nudge_due(root, rd)
+        offer = (f" Then, once this run: {nudge}. Offer the compressor in one line (Work gets a cut view of "
+                 "failing output, the full copy stays in cache/). On yes: cupid state settings set compress on. "
+                 "Either way: cupid state nudge done") if nudge else ""
+        return (f"{cut}send Work the task packet: Task {task} try {fails + 1}; re-read spec.md and ledger.md; "
+                f"FAIL evidence: {evidence}" + offer + alerts, r("spec.md", "ledger.md", "tasks.md"))
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
         if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
             return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
@@ -613,6 +622,7 @@ def is_ancestor(a: str, b: str, cwd: Path) -> bool:
 
 
 DOCTOR_SUBS = ("doctor", "settings", "models", "trust", "adapt", "recap")
+CACHE_SUBS = ("cache", "compress", "nudge")  # read cache and compressor (spec 9.5)
 
 
 def cmd_state(a) -> int:
@@ -621,6 +631,9 @@ def cmd_state(a) -> int:
     if sub in DOCTOR_SUBS:  # /js:doctor (spec 4.6): settings and health, with or without a run
         import cupid_doctor
         return cupid_doctor.cmd(root, a)
+    if sub in CACHE_SUBS:
+        import cupid_cache
+        return cupid_cache.cmd(root, a)
     if sub == "paths":
         out({"project": str(root), "cupid": str(cupid_dir(root)), "data": str(data_dir())})
         return 0
@@ -1727,6 +1740,8 @@ TINY_JOBS = {
     "classify": "Classify the log text below as one of: error, warning, info. Answer with the one word, then one line why.",
     "sort": "Sort the findings below from major to minor. Keep each line exactly as written.",
     "check-folder": "The text below is a file listing and a set of folder rules. List every file that breaks a rule, one per line, or 'none'.",
+    "pick": "Below are numbered lines of command output and how many to keep. Pick the lines that best explain what "
+            "went wrong. Answer with only a JSON array of the line numbers, like [3, 17, 18]. Never write any other text.",
 }
 
 
@@ -1745,47 +1760,55 @@ def log_line(name: str, text: str) -> None:
         f.write(f"{now()} {text}\n")
 
 
-def cmd_local(a) -> int:
-    if a.job not in TINY_JOBS:
-        die(f"tiny jobs only: {', '.join(TINY_JOBS)}", 2)
-    text = Path(a.input).read_text(encoding="utf-8") if a.input != "-" else sys.stdin.read()
+def tiny_answer(job: str, text: str) -> str:
+    """One tiny job: the local model if it's on, else Haiku. Cached by job, prompt and content hash."""
     # The key includes the prompt, so changing a job's wording never serves an answer to the old wording.
-    key = sha256_bytes(f"v2\n{a.job}\n{TINY_JOBS[a.job]}\n{text}".encode())
+    key = sha256_bytes(f"v2\n{job}\n{TINY_JOBS[job]}\n{text}".encode())
     cache = data_dir() / "cache" / "local" / f"{key}.txt"
-    dest = Path(a.output) if a.output else cache
     if cache.exists():  # same job, same content hash: reuse, never stale
-        if dest != cache:
-            dest.write_text(cache.read_text(encoding="utf-8"), encoding="utf-8")
-        print(dest)
-        return 0
+        return cache.read_text(encoding="utf-8").rstrip("\n")
     cfg, answer, source = local_config(), None, None
     if cfg["enabled"]:
         try:
             req = urllib.request.Request(cfg["url"].rstrip("/") + "/tiny",
-                                         data=json.dumps({"job": a.job, "text": text}).encode(),
+                                         data=json.dumps({"job": job, "text": text}).encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=cfg["timeout"]) as r:
                 answer, source = json.loads(r.read().decode()).get("answer"), "local"
             if not answer:
                 raise ValueError("empty answer")
         except (urllib.error.URLError, OSError, ValueError) as e:
+            answer = None
             log_line("local.log", f"fallback to haiku: local service failed ({e.__class__.__name__}: {e})")
     else:
         log_line("local.log", "fallback to haiku: local model switched off")
     if answer is None:
         # Plain `claude -p`, not --bare: --bare doesn't use the OAuth sign-in (Stage 0 finding).
         claude = os.environ.get("CUPID_CLAUDE_BIN", "claude")
-        r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[a.job]], input=text, capture_output=True,
-                           text=True, timeout=180, env={**os.environ, "CUPID_NESTED": "1"})
+        try:
+            r = subprocess.run([claude, "-p", "--model", "haiku", TINY_JOBS[job]], input=text, capture_output=True,
+                               text=True, timeout=180, env={**os.environ, "CUPID_NESTED": "1"})
+        except (OSError, subprocess.TimeoutExpired) as e:
+            die(f"haiku fallback failed: {e}")
         if r.returncode != 0:
             die(f"haiku fallback failed: {r.stderr.strip()[:300]}")
         answer, source = r.stdout.strip(), "haiku"
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(answer + "\n", encoding="utf-8")
-    if dest != cache:
+    log_line("local.log", f"{job} answered by {source}")
+    return answer
+
+
+def cmd_local(a) -> int:
+    if a.job not in TINY_JOBS:
+        die(f"tiny jobs only: {', '.join(TINY_JOBS)}", 2)
+    text = Path(a.input).read_text(encoding="utf-8") if a.input != "-" else sys.stdin.read()
+    answer = tiny_answer(a.job, text)
+    key = sha256_bytes(f"v2\n{a.job}\n{TINY_JOBS[a.job]}\n{text}".encode())
+    dest = Path(a.output) if a.output else data_dir() / "cache" / "local" / f"{key}.txt"
+    if dest != data_dir() / "cache" / "local" / f"{key}.txt":
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(answer + "\n", encoding="utf-8")
-    log_line("local.log", f"{a.job} answered by {source}")
     print(dest)
     return 0
 
@@ -1888,7 +1911,7 @@ def transcript_usage(path: str | None) -> dict | None:
     """Sum token usage from a Claude Code transcript (JSONL), counting each API message once."""
     if not path or not Path(path).is_file():
         return None
-    seen, tot, models = set(), {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}, set()
+    seen, tot, models, context = set(), {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}, set(), 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -1907,10 +1930,14 @@ def transcript_usage(path: str | None) -> dict | None:
             tot["output"] += int(u.get("output_tokens") or 0)
             tot["cache_write"] += int(u.get("cache_creation_input_tokens") or 0)
             tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
+            # The biggest prompt one call sent: what the context window held at its fullest.
+            context = max(context, int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0)
+                          + int(u.get("cache_read_input_tokens") or 0))
             if msg.get("model"):
                 models.add(msg["model"])
     tot["total"] = sum(tot.values())
     tot["models"] = sorted(models)
+    tot["context"] = context  # not part of total: a peak, not a sum
     return tot
 
 
@@ -2022,7 +2049,8 @@ def main(argv=None) -> int:
     s = sp.add_parser("state", help="run state: show, init, step, end, preflight, worktree, merge, paths, read")
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
-                                              "doctor", "settings", "models", "trust", "adapt", "recap"])
+                                              "doctor", "settings", "models", "trust", "adapt", "recap",
+                                              "cache", "compress", "nudge"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -2038,6 +2066,8 @@ def main(argv=None) -> int:
     s.add_argument("--project", action="store_true")
     s.add_argument("--json", action="store_true")
     s.add_argument("--seen", action="store_true")
+    s.add_argument("--role")
+    s.add_argument("--for", dest="receiver", choices=["work", "test", "lead"])
     s.set_defaults(fn=cmd_state)
 
     lk = sp.add_parser("lock", help="freeze the spec or lock the acceptance checks")
