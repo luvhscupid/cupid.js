@@ -25,6 +25,8 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 | A check that edits the code it tests | Detected | the tree is compared before and after the checks | `test_a_check_that_changes_tracked_files_is_caught` |
 | Asking Test again until a FAIL becomes PASS | Detected | a FAIL locks its try, in run.json and the seal | `test_a_fail_cant_be_rewritten_as_pass_for_the_same_try` |
 | Re-locking, re-freezing or skipping without the user | Prevented | each needs `--approved "<their words>"` | `test_skipping_or_relocking_without_the_users_words_is_refused` |
+| A role approving with its own words | Prevented | the words must be in a message the user sent in the last 24 hours (the `user-prompt` hook keeps them) | `ApprovalTests.test_an_approval_must_quote_the_user` |
+| Deleting the record of the user's messages to skip the check | Detected | a run that has seen the record refuses when it's gone | `ApprovalTests.test_a_deleted_record_is_refused_once_the_run_has_one` |
 | A vacuous check (passes before the change) | Prevented | red-first at lock time | `test_a_check_that_ignores_the_code_cant_be_the_only_proof` |
 | Work's own test that would pass without the change | Detected | red-first on the old code; a broken old-code checkout is BLOCKED, never "red" | `Review3Tests.test_a_failed_old_code_checkout_never_counts_as_red` |
 | A function named only in a comment, string or README counts as used | Detected | the dead-code check reads code with `ast`; docs never count | `Review3Tests.test_a_readme_mention_isnt_a_use` |
@@ -33,6 +35,6 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 ## Still open
 
 - **Bash is a full shell.** The guard matches what a command says, so an obfuscated command (a variable that holds the path, a script file) gets past it. A role that rewrites both a file and its seal that way isn't detected. A separate trusted process would close this. The user chose not to add one for now (setup ease).
-- **Approvals are recorded, not authenticated.** `--approved` stores the words; a role with Bash could type its own. Next release: the words must match a message the user really sent (a hook records them).
+- **Approvals prove the words, not the meaning.** A role could quote something the user really said about another thing. With no record at all (a Claude Code without the hook) approvals are allowed and logged as unchecked.
 - **No sandbox for checks.** Checks run as the user, with a short environment. Claude Code's sandbox is planned as an opt-in setting once a live test on Windows proves it.
 - **Test's judgment.** The helper proves what ran and what it printed; it can't prove Test reviewed honestly. Executable checks and red-first keep that judgment small.

@@ -3,7 +3,7 @@
 
 Usage: python3 tools/selftest.py [-v]
 
-Covers the plugin layout, every `cupid` helper, the five hooks, the local-model fallback,
+Covers the plugin layout, every `cupid` helper, the six hooks, the local-model fallback,
 the release build, and the failure cases from spec Stage 2: a planted fake test,
 a reverted fix, empty evidence and a made-up exit code must never come out as a valid PASS.
 """
@@ -271,11 +271,11 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("Bash", frontmatter(SRC / "agents" / "brain.md")["disallowedTools"])  # I6: Brain never runs code
         self.assertIn("Agent", frontmatter(SRC / "agents" / "work.md")["disallowedTools"])
 
-    def test_five_hooks_wired_to_real_handlers(self):
+    def test_six_hooks_wired_to_real_handlers(self):
         import cupid_cli
         hooks = json.loads((SRC / "hooks" / "hooks.json").read_text())["hooks"]
         names = [h["command"].split(" hook ")[1] for groups in hooks.values() for g in groups for h in g["hooks"]]
-        self.assertEqual(len(set(names)), 5)  # five hook commands; one may serve two matchers (role-scope sees Bash)
+        self.assertEqual(len(set(names)), 6)  # six hook commands (0.4.12 added user-prompt); role-scope also sees Bash
         self.assertEqual(names.count("role-scope"), 2)
         for n in names:
             self.assertIn(n, cupid_cli.HOOKS)
@@ -2891,6 +2891,66 @@ class AdversarialTests(unittest.TestCase):
         self.assertEqual(self.p.cupid("lock", "spec").returncode, 2)
         self.assertNotEqual(self.p.cupid("state", "skip", "codanna").returncode, 0)
         self.assertNotEqual(self.p.cupid("state", "skip", "accept.lock", "--reason", "x").returncode, 0)
+
+
+class ApprovalTests(unittest.TestCase):
+    """0.4.12: --approved words must be in a message the user really sent (the user-prompt hook keeps them)."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def test_an_approval_must_quote_the_user(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        self.assertEqual(self.say("Looks good. Yes, freeze it!").returncode, 0)
+        r = self.p.cupid("lock", "spec", "--approved", "the user said ok")  # a role's own words
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("isn't in any message the user sent", r.stderr)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "Yes, freeze it").returncode, 0)  # case, punctuation
+
+    def test_a_deleted_record_is_refused_once_the_run_has_one(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd)
+        self.say("yes freeze it")
+        shutil.rmtree(self.p.data / "prompts")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("missing", r.stderr)
+
+    def test_no_record_at_all_still_works_and_is_logged(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes").returncode, 0)  # older Claude Code: no hook
+        self.assertIn("approval not checked", (self.p.data / "logs" / "hooks.log").read_text())
+
+    def test_old_messages_and_other_projects_dont_count(self):
+        import cupid_cli
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        self.say("unrelated")
+        f = next((self.p.data / "prompts").glob("*.jsonl"))
+        f.write_text(f.read_text() + json.dumps({"at": "2020-01-01T00:00:00Z", "text": "yes freeze it"}) + "\n")
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 2)
+
+    def test_nobody_edits_the_record_of_messages(self):
+        self.say("hello")  # no .cupid/ yet: nothing is kept
+        self.assertFalse((self.p.data / "prompts").exists())
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.say("hello")
+        rec = next((self.p.data / "prompts").glob("*.jsonl"))
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(rec)}}
+        self.assertEqual(self.p.hook("main-edit", ev).returncode, 2)
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_id": "a", "agent_type": "js:test",
+              "tool_input": {"command": f"echo yes >> {rec}"}}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
 
 
 if __name__ == "__main__":

@@ -1188,6 +1188,8 @@ def state_init(root: Path, a) -> int:
                 "schema_version": SCHEMA_VERSION}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
+    if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
+        seal(rd, lambda s: s.__setitem__("prompts_seen", True))
     if cupid_doctor.unseen_recap(root):  # the user has moved on to a new run: an old recap would only be noise
         cupid_doctor.recap(root, seen=True)
     render_state_md(root)
@@ -3133,8 +3135,8 @@ def hook_main_edit(event: dict, root: Path) -> int:
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
     target = hook_target(event)
-    if target and is_inside(target, data_dir() / "seals"):  # never by hand, run or no run
-        return block("the seal of a run's locks and evidence is written only by the helper (I3).")
+    if target and (is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts")):
+        return block("the seal and the record of the user's messages are written only by the helper (I3).")
     rd = active_run(root)
     if not rd:
         return 0
@@ -3178,11 +3180,13 @@ def bash_guard(event: dict, root: Path) -> int:
     if re.match(r"^\s*(\S*/)?cupid(\.cmd)?\s", cmd) and not re.search(r"[;&|`$]|>", cmd):
         return 0  # one plain helper call
     data = str(data_dir())
-    names_data = data in cmd or data.replace("\\", "/") in cmd or "/seals/" in cmd or "\\seals\\" in cmd
+    names_data = (data in cmd or data.replace("\\", "/") in cmd or "/seals/" in cmd or "\\seals\\" in cmd
+                  or "/prompts/" in cmd or "\\prompts\\" in cmd)
     names_run = (".cupid" in cmd or str(rd) in cmd) and any(p in cmd for p in GUARDED_RUN_PARTS)
     # a redirect counts when it points at a guarded place (2>/dev/null while reading evidence is fine)
     targets = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
     redirect = any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or "seals" in tgt or data in tgt
+                   or "prompts" in tgt
                    or ((names_run or names_data or ".cupid" in cmd) and
                        (Path(tgt).name in HELPER_FILES or re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))
                    for tgt in targets)
@@ -3212,7 +3216,7 @@ def hook_role_scope(event: dict, root: Path) -> int:
             return block(f"a Cupid.js run is active, so other agents ({event.get('agent_type') or 'unknown'}) don't write "
                          "in this project. Allow one with: cupid state settings set allow_agents <type> --project")
         return 0
-    if is_inside(target, data_dir() / "seals"):  # even if the data folder was moved inside the project
+    if is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts"):  # even if moved inside
         return block("the seal of the run's locks and evidence is written only by the helper (I3).")
     if rd and is_inside(target, rd / "evidence"):
         return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
@@ -3395,12 +3399,81 @@ def hook_session_end(event: dict, root: Path) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- approvals the user really gave
+# --approved "<their words>" used to be taken on trust. The user-prompt hook keeps the user's recent messages in
+# the data folder (never the project), and the words must appear in one of them. Trust add is the exception: it is
+# often run in a terminal before the project has a .cupid/ folder.
+PROMPT_KEEP, PROMPT_HOURS = 100, 24
+
+
+def prompts_path(root: Path) -> Path:
+    return data_dir() / "prompts" / (sha256_bytes(str(root.resolve()).encode())[:16] + ".jsonl")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[\"'`“”‘’]", "", s)).strip().strip(".,!;:").lower()
+
+
+def hook_user_prompt(event: dict, root: Path) -> int:
+    """UserPromptSubmit: keep the user's message, so an --approved quote can be checked against what they said."""
+    text = str(event.get("prompt") or "")
+    if not text.strip() or not cupid_dir(root).is_dir():
+        return 0
+    p = prompts_path(root)
+    try:
+        with locked(p):
+            lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+            lines.append(json.dumps({"at": now(), "text": _norm(text)[:4000]}))
+            write_text_atomic(p, "\n".join(lines[-PROMPT_KEEP:]) + "\n")
+        rd = active_run(root)
+        if rd:
+            seal(rd, lambda s: s.__setitem__("prompts_seen", True))
+    except (OSError, LockTimeout) as e:
+        log_line("hooks.log", f"user prompt not recorded: {e}")
+    return 0
+
+
+def approval_problem(root: Path, words: str) -> str | None:
+    """None when the words are in a message the user sent in the last day; else why not. With no record at all
+    (the hook never ran here: an older Claude Code, a terminal) it can't check, so it allows and logs that, unless
+    this run was already seeing the user's messages: then a missing record is refused."""
+    want = _norm(words)
+    p = prompts_path(root)
+    entries = []
+    for ln in (p.read_text(encoding="utf-8").splitlines() if p.exists() else []):
+        try:
+            entries.append(json.loads(ln))
+        except ValueError:
+            continue
+    rd = active_run(root)
+    sealed = bool(rd and (read_json(seal_path(rd), {}) or {}).get("prompts_seen"))
+    if not entries:
+        if sealed:
+            return ("the record of the user's messages for this run is missing, so this approval can't be checked; "
+                    "ask the user again")
+        log_line("hooks.log", f"approval not checked (no record of the user's messages yet): {words[:80]}")
+        return None
+    if len(want) < 2:
+        return "--approved needs the user's own words, quoted exactly"
+    cutoff = time.time() - PROMPT_HOURS * 3600
+    for e in reversed(entries):
+        try:
+            at = _dt.datetime.fromisoformat(str(e.get("at")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if at >= cutoff and want in str(e.get("text", "")):
+            return None
+    return (f"--approved \"{words[:80]}\" isn't in any message the user sent in the last {PROMPT_HOURS} hours. "
+            "Quote their words exactly as they wrote them (or ask them first).")
+
+
 HOOKS = {
     "main-edit": hook_main_edit,
     "role-scope": hook_role_scope,
     "folders": hook_folders,
     "subagent-stop": hook_subagent_stop,
     "session-end": hook_session_end,
+    "user-prompt": hook_user_prompt,
 }
 
 
@@ -3510,6 +3583,10 @@ def main(argv=None) -> int:
     _ARGS = a
     if a.cmd == "state" and a.sub == "step":
         a.text = [x for x in [a.slug, *a.text] if x]
+    if (getattr(a, "approved", None) or "").strip() and not (a.cmd == "state" and a.sub == "trust"):
+        why = approval_problem(project_root(), a.approved)
+        if why:
+            die(why, 2)
     code = a.fn(a)
     if code == 0 and _leads_next(a):
         _print_next()

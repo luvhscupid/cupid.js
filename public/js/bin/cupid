@@ -38,6 +38,10 @@ if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; t
   fi
   exec_stdin="$event"
 fi
+# The user's messages are kept only in a project Cupid already works in (it has .cupid/); elsewhere, no Python.
+if [[ "${1:-} ${2:-}" == "hook user-prompt" && -n "${CLAUDE_PROJECT_DIR:-}" && ! -d "$CLAUDE_PROJECT_DIR/.cupid" ]]; then
+  exit 0
+fi
 # python3 first; on Windows that name can be a Store alias that fails the check, so python and the py launcher follow.
 for py in python3 python; do
   if command -v "$py" >/dev/null 2>&1 && new_enough "$py"; then
