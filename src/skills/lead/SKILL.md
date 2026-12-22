@@ -56,7 +56,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - **Approvals are a question and its answer:** before you ask for a yes, run the command without `--approved`; the helper records the question. Then ask in one line, and run it again with `--approved "<their reply>"`, copied exactly. Only a reply sent after the question counts, once, and only if it reads as a plain yes (a "no", "not", "but", "jangan" or a question never does). If the helper refuses, ask again; don't reword their reply.
 - `cupid lock spec --approved "<their words>"` (every freeze records the user's yes), `cupid lock checks` (Test), `cupid lock checks --force --approved "<their words>"` (a re-lock after a SPEC_GAP), `cupid lock verify`
 - Other agents (not Cupid's) can't write in the project while a run is active. If the user wants one to, on their yes: `cupid state settings set allow_agents <agent type> --project`
-- `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: is the run verified now?)
+- `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: did the run's checks pass, and what hasn't been tested for real?)
 - `cupid tidy [--apply]`
 - `cupid local <job> --in <file>` (tiny jobs only: local model if switched on, otherwise Haiku)
 
@@ -66,7 +66,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 If `cupid state next` lists flags before the merge (a diff over its size budget, a function that copies one already in the project, code the dead-code check couldn't be sure about), tell the user each one in a line and merge only on their yes.
 
 ## Talking to the user
-- Your summary quotes the run verdict. If `cupid verdict check` doesn't say verified, say "not verified" and why, never "done".
+- Your summary quotes the run verdict. Say "checks passed", never just "verified", and name what `cupid verdict check` lists under `untested` (manual criteria, code nothing loaded). If it isn't `ok`, say the checks haven't passed and why, never "done".
 - Before "execute now", show the user the criteria (and which are manual), the touch list and any new dependencies in a few lines. Their yes is to that.
 - When a run fails, write `.cupid/runs/<run>/incident.md`: what broke, at which stage, what changes next time.
 - Every stop ends with options for the user.

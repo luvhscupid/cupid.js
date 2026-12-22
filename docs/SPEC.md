@@ -72,7 +72,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 
 ### Lead
 - **Lead is the main conversation, not a subagent** (verified: plugin agents are subagents, the conversation the user types in is the main session). That gives "only one talks to the user" for free.
-- **Accountable, made concrete:** Lead's summary quotes the verdict. If the verdict is missing or older than the code, Lead says "not verified", never "done". When a run fails, Lead writes a short incident note: what broke, at which stage, what changes next time. Those notes feed /js:evo.
+- **Accountable, made concrete:** Lead's summary quotes the verdict. If the verdict is missing or older than the code, Lead says the checks haven't passed, never "done". When it passes, Lead says "checks passed", never just "verified", and names what wasn't tested for real (0.6.1): the manual criteria and changed code that no check ran and Cupid doesn't parse. When a run fails, Lead writes a short incident note: what broke, at which stage, what changes next time. Those notes feed /js:evo.
 - **Small context by design:** Lead keeps the brief (the user's words verbatim plus why), the current step and the one-line verdict per task. Everything else is in files Lead can point to. A fresh Lead resumes from `.cupid/runs/<run>/state.md`.
 
 ### Brain
@@ -139,17 +139,18 @@ The name is any word ending in -ficent: efficient, sufficient, proficient, magni
 - **Idea tags:** every item under the spec's `## What` is tagged `core` (the user asked for it), `added` (Brain's idea, at most 3, never a change to a protection, none in a pure build or fix) or `optional` (built only if the user approves), and `guarded`, `build` or `creative`. `cupid lock spec` refuses a spec that breaks those rules or still holds an unapproved optional item.
 - Ends with one question: **Save for later, or execute now?** Both freeze the spec with a hash. "Execute now" is the user's yes to run it. Above the question Lead shows, in a few lines, the criteria (marking any only a person can check), the touch list and any new dependencies, so the yes is informed.
 - A saved spec can be reopened in /js:think later.
+- **Who starts a mode (0.6.1):** the user types `/js:think` or `/js:exec`, or Claude starts it right after the user says yes to planning or to running it. Claude never starts one on its own, and the spec lock is still the gate. On "execute now", Lead starts /js:exec itself. Lead suggests a new chat per run, and /js:exec straight away for a fix that's one small task.
 
 ### 4.2 /js:exec: execute
 Steps, in order:
-1. **Preflight:** spec hash matches, git is clean, required skills are installed, needed tools exist. One combined check. Missing skills: Lead asks the user once, here, before any work, then runs the /js:install flow. **No downloads mid-run:** installing unseen code mid-run is a security hole.
+1. **Preflight:** spec hash matches, git is clean, required skills are installed, needed tools exist, and Codanna has an index in the project itself (0.6.1: Codanna looks for `.codanna` up through parent folders, so a parent's index reads other, maybe deleted, files; the fix is `codanna init`, then `codanna index .` in the project, and the user can skip Codanna instead). One combined check. Missing skills: Lead asks the user once, here, before any work, then runs the /js:install flow, which the helper does inside the open run. **Nothing unseen is installed:** no skill reaches the store before the user has seen what it holds and said yes.
 2. **Staleness check:** if the code changed since the spec was written, Brain re-checks the spec first.
 3. **Worktree, spec check and red-first lock** (Test). The worktree comes first, so checks are proven on the base tree.
 4. **Work loop:** tasks one by one in the same Work session, each try its own commit, inside a git worktree (D4). Lead sends a fixed task packet (task, try, run folder, worktree, criteria, FAIL evidence paths).
 5. **Verdict** per task (fresh Test, helper evidence). FAIL goes back to Work with evidence. Retry budget 3 per task (D5), enforced by the helper: a 4th try needs the user's yes, recorded with `--extra-try --approved`. Never a silent stop.
 6. **Run verdict:** every criterion against the final tree. Task verdicts that later commits build on are "superseded", not stale; the run verdict is the proof. When the final tree is byte for byte the tree a valid PASS task verdict judged, under the same lock of the checks, and that verdict covers every criterion, `cupid verdict reuse` makes the run verdict without a fresh Test: the helper still runs every locked check on the final tree, copies the verdict (marked `reused_from`), and it has to pass `cupid verdict check` like any other. Any difference in the tree, the checks or the criteria means a fresh Test.
 7. **Merge:** only if the user's branch is still at the run's base commit, on the same branch, with no uncommitted changes. Otherwise Lead offers `cupid state rebase` (then a new run verdict) or waiting. After the merge the helper confirms the landed tree is the verified tree.
-8. **Summary** (Lead): what was built, the run verdict quoted, every manual criterion listed as "needs your eyes", Lead's decisions, what wasn't done, tokens per role.
+8. **Summary** (Lead): what was built, the run verdict quoted as "checks passed", every manual criterion listed as "needs your eyes", changed code that nothing ran or parsed, Lead's decisions, what wasn't done, tokens per role.
 8b. **Lessons:** ending the run writes `lessons.md` (what went wrong and why, read from the run's files) and adds it once to `.cupid/lessons.md`. Lead offers them as a short "fix it?" list; a yes becomes a new run.
 8c. **Finalize, report only:** after the merge, Codanna's index is refreshed and Brain writes a read-only architecture review (with `codebase-design` and `improve-codebase-architecture` if installed; their questions written down, not asked). `cupid state finalize` keeps it, appends proposals to `.cupid/backlog.md`, and refuses if any code changed since the merge. A proposal the user wants becomes a new run. `--skip` for quick runs.
 9. **Evo record** (private build).
@@ -176,12 +177,12 @@ Lead's only job here is holding why the run exists. That separation is what stop
 
 ### 4.4 /js:install: skill installer
 A skill is adapted to Cupid, not the other way around, through an **adapter layer**, so the original is never edited and can still be updated:
-1. **Quarantine:** fetch into the skill store's `_incoming/`.
+1. **Quarantine:** `cupid lock skill <folder or git URL> --fetch` copies it into the skill store's `_incoming/` (a git source is cloned and copied without its `.git`; nothing in it runs) and lists its scripts and risky lines (network calls, deletes, `eval`). It works during a run, since the guard still refuses any direct write to the store (0.6.1).
 2. **Inspect:** show the user what it contains, especially any scripts, shell commands or network calls. A skill is code that runs with the user's permissions.
 3. **Classify:** its domain (web design, backend, testing, docs...) and which roles may use it.
 4. **Conflict check:** different domains never conflict; they're picked by task (a web-design skill and a coding skill sit side by side). Only real clashes, two skills with opposite rules for the same domain, get a question: which one wins, or split them by scope ("A for React, B for Python").
 5. **Adapter:** a small `adapter.md` beside it that binds it to roles and tasks and overrides anything that fights Cupid's rules. Examples: strip "ask the user" (Work never asks), strip "declare done" (Test grades), redirect its output paths into Cupid's folders.
-6. **Register** in `registry.json` with a hash (`cupid lock skill`), so an update shows what changed. The hash covers every file of the skill; preflight refuses a run when a registered skill changed or vanished, so changes come back through review.
+6. **Adopt and register:** Lead writes the adapter in `.cupid/adapter-<name>.md`, shows the user what the skill holds and asks. On their yes, `cupid lock skill <name> --adopt <adapter> --domain <d> --roles <r> --approved "<their reply>"` moves the skill out of quarantine unedited (an older copy goes to the trash), puts the adapter beside it and registers it in `registry.json` with a hash. A skill with links in it, or one that ships its own adapter.md, is refused, so an update shows what changed. The hash covers every file of the skill; preflight refuses a run when a registered skill changed or vanished, so changes come back through review.
 7. **Deliver and confirm:** Lead puts each required skill's files in the task packet (`cupid state skills`), Work's report confirms with `skills read: ...`, and a skill whose method leaves an artifact declares `evidence: <key>` in its adapter, so Work's report must point to that file. The evidence run flags anything missing, so a chosen skill can't be silently ignored. Confirming a skill was read isn't proof it was applied; only evidence keys check that.
 
 ### 4.5 /js:evo: self-improvement, private build only
@@ -213,11 +214,11 @@ The sections, in order:
 
 **Sandbox (opt-in, 0.4.13):** `cupid state settings set sandbox on --project` says this project's runs should run inside Claude Code's Bash sandbox. Doctor never turns it on; it checks it. From Claude Code's docs: the sandbox runs on macOS, Linux and WSL2, not native Windows; it covers every shell command of the session, subagents included, so it can't wrap Test alone; and hooks run outside it. So the doctor row says broken on native Windows, missing when the sandbox isn't enabled in Claude Code's settings or when Cupid's data folder (where the seal lives) isn't in `sandbox.filesystem.allowWrite`, and gives the exact JSON to add. With the setting on and the row not OK, preflight fails, since a run without it would be weaker than the user asked for. Off by default until a run on a real install shows it works.
 
-**Tokens per stage (0.4.13):** every time a Cupid role finishes, SubagentStop records Lead's tokens so far in `lead-timeline.json` with the role and the step. `cupid state tokens [run]` reports tokens per role and Lead's tokens per stage. It's the measurement the user asked for before deciding on a fresh Lead per step.
+**Tokens per stage (0.4.13):** every time a Cupid role finishes, SubagentStop records Lead's tokens so far in `lead-timeline.json` with the role and the step. `cupid state tokens [run]` reports tokens per role and Lead's tokens per stage. Lead's transcript is the whole chat, so only messages sent while the run was open count (0.6.1): `run.json` keeps the run's open windows (start to end, and each resume to its end), and messages before, between and after them are left out. It's the measurement the user asked for before deciding on a fresh Lead per step.
 
 **Handoff format (0.4.13):** `cupid state settings set handoff_format auto|english|yaml|json` picks how Work writes its facts report. Lead always talks to the user in English; this is only the role-to-role report. Auto keeps the format the role file shows (`key: value` lines), so nothing changes until a measured comparison says otherwise. With English, YAML or JSON, the format is fixed in `run.json` when the run starts and Work's packet names it with a one-line example. The helper reads every format the same way: it turns the report into canonical `key: value` lines (snake_case or dashed keys, YAML block and flow lists, JSON objects, a code fence around either) before any check, and leaves a line it can't place, like `BLOCKED: ...`, as written. A format slip is never a failed try. No invented language: weak models slip on formats they haven't seen. `cupid state tokens` shows the run's format next to its tokens, so an A/B on a real install compares like with like.
 
-**Recap:** ending a run writes `recap.md` from the run's files, in Cupid.js's voice ("We built X. Test caught 1 failing try on T1 and Work fixed it. The run verdict says verified, and it's merged."). It is shown once: `cupid state next` puts an unseen recap first, and `cupid state recap --seen` marks it read. Claude Code has an idle notification (`idle_prompt`, about 60 seconds after Claude stops) but a Notification hook's text is discarded (only a terminal bell or desktop notification gets through), and it would be a sixth hook. So the recap appears at the user's next message, not on its own after a few idle minutes.
+**Recap:** ending a run writes `recap.md` from the run's files, in Cupid.js's voice ("We built X. Test caught 1 failing try on T1 and Work fixed it. The locked checks passed, and it's merged."). It is shown once: `cupid state next` puts an unseen recap first, and `cupid state recap --seen` marks it read. Claude Code has an idle notification (`idle_prompt`, about 60 seconds after Claude stops) but a Notification hook's text is discarded (only a terminal bell or desktop notification gets through), and it would be a sixth hook. So the recap appears at the user's next message, not on its own after a few idle minutes.
 
 ## 5. Handoffs
 
@@ -231,7 +232,7 @@ The sections, in order:
 | Work → Test | `work/<task>-<try>.md` | Commit, files changed, commands + exit codes, what it didn't do | Facts only, no claims |
 | helper → Test | `evidence/<task>-<try>.json` + raw `.out` files | Exit code per locked check, output hashes, changed files, integrity problems | Written only by `cupid verdict run` |
 | Test → Work | `verdict/<task>-<try>.json` | FAIL judgment citing the evidence | Same Work session |
-| Test → Lead | `verdict/RUN-<try>.json` | Run verdict: every criterion, evidence bound to the final commit | `cupid verdict check` says verified |
+| Test → Lead | `verdict/RUN-<try>.json` | Run verdict: every criterion, evidence bound to the final commit | `cupid verdict check` says ok ("checks passed", with what's untested) |
 | Lead → user | `summary.md` | Quoted run verdict, manual criteria, decisions, what's left, tokens | Verdict valid and current |
 
 ---
@@ -279,7 +280,7 @@ The sections, in order:
 - `met` needs exit 0 in the evidence, and when that check printed anything, a `proof` field: one line (4 characters or more) copied from the check's raw `.out` file, which the helper finds there. A model can't call a check met without having read what it printed. `manual` only for criteria locked as manual. A `keep` check that broke fails any PASS.
 - **A FAIL locks its try:** once a valid FAIL verdict for a task and try has been seen, a PASS for that same try is invalid. Asking Test again until it says PASS isn't a new try; new evidence from a new Work commit is.
 
-**Checked mechanically, so a weak model can't slip:** the spec's shape (sections, criteria ids, every task sized and mapped, touch paths inside the repo); exactly one check per criterion, and manual only where the spec says `(manual)`; Work's report must name its commit and exactly the files git shows changed; every `file:line` a PASS review cites must exist in the judged commit; digger quotes are confirmed with `cupid state confirm`; the touch list, tasks and dependencies can't change after freezing without a recorded yes.
+**Checked mechanically, so a weak model can't slip:** the spec's shape (sections, criteria ids, every task sized and mapped, touch paths inside the repo); exactly one check per criterion, and manual only where the spec says `(manual)`; no task whose criteria are all manual, since such a task could never pass (0.6.1); Work's report must name its commit and exactly the files git shows changed; every `file:line` a PASS review cites must exist in the judged commit; digger quotes are confirmed with `cupid state confirm`; the touch list, tasks and dependencies can't change after freezing without a recorded yes.
 
 **Counts as proof**
 - Evidence the helper recorded by running a locked check against the exact commit, with its exit code.
@@ -292,7 +293,7 @@ The sections, in order:
 - A check that already passes before the change (red-first catches `python -c pass`, `echo ok`, empty tests and tests of something unrelated), and a lock made only of `keep` checks when the spec didn't mark every criterion `(keep)`. Since 0.4.19 also a `keep` check the spec didn't mark, a `keep` check that passes in an empty folder, and a `change` check that passes after only a harmless edit.
 - A check run against a different commit, or a verdict older than the last code change.
 
-**Staleness:** `cupid verdict check` compares the evidence's commit with the worktree. A task verdict whose commit later commits build on is **superseded** (fine: it was the path). A run verdict must be **current**: any other change makes it stale and Lead says "not verified".
+**Staleness:** `cupid verdict check` compares the evidence's commit with the worktree. A task verdict whose commit later commits build on is **superseded** (fine: it was the path). A run verdict must be **current**: any other change makes it stale and Lead says the checks haven't passed.
 
 ## 7. Enforcement: what's code, not just text
 
@@ -457,7 +458,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 - **Cupid's local cache:** in Cupid's data folder. Single-file answers (tiny-tier summaries) are keyed by the file's content hash plus the job's prompt. **Codanna answers can't use a file hash:** callers and impact depend on other files, so they're keyed by the commit they were asked against, or not cached at all; Codanna's own index is already a cache.
 - **Codanna and the worktree:** Codanna indexes the project's main tree, and Work edits a worktree (D4), so Codanna can't see Work's changes. Rule: Codanna for finding the way around unchanged code; the worktree copy, read directly, for every file in the touch list.
 - **Codanna's index folder:** `.codanna/` in the project, gitignored next to `.cupid/`.
-- **When a tool is missing or broken:** preflight checks Codanna and context-mode before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12).
+- **When a tool is missing or broken:** preflight checks Codanna (and that its index is the project's own) and context-mode before any run. If either is missing or broken, the run pauses, offers the fix or the install, and carries on once it's fixed (D12).
 - **Measured, then built:** `tokens.json` counts every role's tokens per run. Stage 0 runs the same task with context-mode and without it, and compares tokens per passed task. That baseline is what the cache and compressor (9.5) must beat, and it shows where they save the most (for example repeated JSON or log lines under context-mode's 4 KB trigger).
 
 **One code reader:** Codanna is the only code index, so nothing is indexed twice and no two indexes can disagree.

