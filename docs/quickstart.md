@@ -1,0 +1,73 @@
+# Quickstart
+
+From install to a merged change in a few minutes. Everything here runs inside Claude Code.
+
+## 1. Install
+
+```
+/plugin marketplace add luvhscupid/cupid.js
+/plugin install js@cupid
+```
+
+You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and context-mode. On Windows, Git Bash too.
+
+## 2. Check the project
+
+Open Claude Code in a git project and run:
+
+```
+/js:doctor
+```
+
+Each line says OK, missing or broken, with one fix. The last line says what to do next. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
+
+## 3. Pick the cheap setup
+
+Lead is the main session, so it runs on whatever model you start Claude Code with. All Haiku was the cheapest setup that passed every check in the measured runs:
+
+```
+claude --model haiku
+```
+
+Leave the other roles on `auto` in `/js:doctor`. A task Brain sizes as large moves Work and Test up to Sonnet by itself.
+
+## 4. Make a small fix
+
+```
+/js:exec make add() in src/add.py return the sum
+```
+
+What happens, in order:
+
+1. Lead writes your words into the brief, and Brain turns them into a short spec with checkable criteria.
+2. You say yes to freeze the spec. Lead copies your exact words into the lock, so keep them as you'd say them.
+3. Test writes the acceptance checks and proves they fail on the code as it is now (red first).
+4. Work makes the change in a separate worktree and commits it, with a test of its own.
+5. The helper runs the checks and records the evidence. Test judges it.
+6. A run verdict on the final tree. If it's valid, the helper merges.
+
+At the end Lead quotes the verdict, lists anything that needs your eyes, and shows tokens per role.
+
+## 5. Bigger work
+
+For anything you want to think through first:
+
+```
+/js:think how should we add CSV export?
+```
+
+Lead talks it through with you while Brain explores. It ends with one question: save the plan for later, or execute now.
+
+## 6. See what it cost, undo if needed
+
+```
+cupid state tokens          # tokens per role, and Lead's tokens per stage
+cupid state rollback <run> --approved "<your words>"   # undo a merged run with git revert
+```
+
+## Where things live
+
+- Each project gets a gitignored `.cupid/` folder for its runs.
+- Settings, skills and logs live in `~/.claude/plugins/data/js-cupid/` and survive updates.
+
+Next: [how it fits together](architecture.md), the full [spec](SPEC.md), and [what the guards stop](threat-model.md).

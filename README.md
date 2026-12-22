@@ -2,7 +2,10 @@
 
 A from-scratch Claude Code plugin built so cheap models do the work properly. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. Every step is spelled out and checked by a helper, so a cheaper model can fill a role and still get caught when it's wrong. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
 
+- **Quickstart:** [docs/quickstart.md](docs/quickstart.md): install to a merged change in a few minutes
+- **Architecture:** [docs/architecture.md](docs/architecture.md): the parts on one page, and who decides what
 - **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.4)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Design ledger:** [docs/design-evolution.md](docs/design-evolution.md): what each improvement cycle found, changed, tested and left open
 - **Explainer page:** [cupidjs.pages.dev](https://cupidjs.pages.dev), source in [site/index.html](site/index.html)
 
@@ -97,7 +100,8 @@ src/                              the plugin's source, named "js"
   .mcp.json Codanna
 tools/                            selftest.py, release.py (builds public/js), validate.sh
 bin/                              recycle bin, never on PATH
-docs/SPEC.md, docs/design-evolution.md, site/
+docs/          quickstart, architecture, SPEC, design-evolution (the ledger), threat-model
+CHANGELOG.md, site/
 ```
 
 ## Develop
