@@ -685,7 +685,7 @@ def doctor(root: Path) -> dict:
                            "preferences": len(read_prefs(prefs_file(root, False))) +
                            len(read_prefs(prefs_file(root, True)))},
             "trusted": trusted(), "home": str(home()), "workspace": eff.get("workspace"), "project": str(root),
-            "settings": settings_rows(eff, src)}
+            "settings": settings_rows(eff, src) + [auto_update_row(root)]}
 
 
 # The settings the doctor pane changes in place: name, the `cupid state settings set` key, its choices, one line on
@@ -721,6 +721,48 @@ def priority(r: dict) -> int:
     if r["name"] == "trusted folder":
         return 1
     return 3 if st == "not seen yet" else 2
+
+
+UPDATE_OFF_ENV = ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+
+
+def auto_update_row(root: Path) -> dict:
+    """Whether Claude Code updates Cupid.js by itself, read from Claude Code's own records the way its docs say it
+    decides: the marketplace's extraKnownMarketplaces entry in a settings file first, then its known_marketplaces.json
+    entry, else off (the default for a marketplace like ours). Doctor only reads them; the user turns it on."""
+    row = {"name": "auto-update", "key": None, "choices": None, "source": "claude code",
+           "what": "new versions arrive by themselves", "fix": ""}
+    lay = C._installed_layout()
+    if not lay:
+        return {**row, "value": "n/a", "source": "",
+                "what": "a local copy (--plugin-dir) loads your folder as it is"}
+    name, market = lay[1].split("@", 1)
+    plugin_id = f"{name}@{market}"
+    manual = (f"Update by hand any time: claude plugin update {plugin_id}, then /reload-plugins in Claude Code (or "
+              "start it again).")
+    off_env = [k for k in UPDATE_OFF_ENV if os.environ.get(k)]
+    if off_env and not os.environ.get("FORCE_AUTOUPDATE_PLUGINS"):
+        return {**row, "value": "off", "source": "env",
+                "fix": f"{off_env[0]} is set, and it turns off every plugin update. Unset it, or set FORCE_AUTOUPDATE_PLUGINS=1 to "
+                       "update plugins anyway. " + manual}
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    on, where = None, "default"
+    for label, f in (("local", root / ".claude" / "settings.local.json"),  # settings.local.json beats settings.json
+                     ("project", root / ".claude" / "settings.json"), ("user", cfg / "settings.json")):
+        e = ((C.read_json(f, {}) or {}).get("extraKnownMarketplaces") or {}).get(market)
+        if isinstance(e, dict) and "autoUpdate" in e:
+            on, where = bool(e["autoUpdate"]), label
+            break
+    if on is None:
+        e = (C.read_json(C.claude_plugins_dir() / "known_marketplaces.json", {}) or {}).get(market)
+        if isinstance(e, dict) and "autoUpdate" in e:
+            on, where = bool(e["autoUpdate"]), "/plugin"
+    if on:
+        return {**row, "value": "on", "source": where}
+    return {**row, "value": "off", "source": where,
+            "fix": f"Turn it on once: in Claude Code run /plugin, open Marketplaces, pick {market} and turn on "
+                   "auto-update. New versions then arrive a few minutes after you start a session and load at the "
+                   "next start or /reload-plugins. " + manual}
 
 
 def next_fix(rows: list[dict]) -> str:
@@ -788,7 +830,9 @@ def doctor_text(d: dict) -> str:
         body.append(f"  {'trusted':<9} {_short(t, 70)}")
     body += ["", "Settings"]
     for s in d.get("settings", []):
-        body.append(f"  {s['name']:<15} {_short(s['value'], 12):<12} {s['source']:<8} {s['what']}")
+        line = f"  {s['name']:<15} {_short(s['value'], 12):<12} {_short(s['source'], 8):<8} "
+        r = ref(s["name"], s.get("fix", ""))
+        body.append(f"{line}{_short(s['what'], 88 - len(line) - (1 if r else 0), middle=False)}" + (f" {r}" if r else ""))
     a = d["auto_adapt"]
     body.append(f"  {'preferences':<15} {a['preferences']:<12} {'':<8} learned by auto-adapt (cupid state adapt list)")
     if first:

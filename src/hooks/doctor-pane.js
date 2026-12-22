@@ -135,8 +135,9 @@ function rows(d, tab) {
   const out = (d.settings || []).map((s) => ({
     name: s.name, value: s.value, source: s.source, key: s.key,
     choices: CHANGEABLE.has(s.key) ? s.choices : null, current: s.value,
-    detail: `${s.what}. Saved: ${s.source}.` + (CHANGEABLE.has(s.key) ? ' Enter changes it.'
-      : ' Shown here; ask me in the chat to change it.'),
+    detail: !s.key ? [`${s.what}.`, s.fix].filter(Boolean).join('\n') // read from Claude Code, never written
+      : `${s.what}. Saved: ${s.source}.` + (CHANGEABLE.has(s.key) ? ' Enter changes it.'
+        : ' Shown here; ask me in the chat to change it.'),
   }))
   return { top: 'Enter changes a setting. It saves where the current value comes from.', rows: out }
 }
