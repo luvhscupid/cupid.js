@@ -35,12 +35,14 @@ Models do the thinking and the writing, and a small standard-library helper deci
                                   │
                  six hooks: block wrong edits early, count tokens,
                  keep the user's messages for approval checks
+                 one mod: draws /js:doctor as a pane (shows, never approves)
 ```
 
 - **Roles** are Claude Code subagents (`src/agents/`): Brain plans, Test locks the checks and judges, Work builds, digger looks things up. Lead is the main session, guided by the `lead` skill.
 - **Modes** are skills the user types (`src/skills/`): `/js:think`, `/js:exec`, `/js:read`, `/js:install`, `/js:doctor`.
 - **The helper** is `src/bin/cupid`, a bash launcher for `src/lib/cupid_cli.py`, the entry point (paths, run state, `cupid state`, the seal, approvals). Beside it: `cupid_verdict.py` (`cupid lock`, the ficent code checks, `cupid verdict`), `cupid_hooks.py` (the hook handlers), `cupid_doctor.py` (settings and health) and `cupid_cache.py` (the read cache and compressor). Standard library only, five commands: `lock`, `verdict`, `state`, `tidy`, `local`.
 - **Hooks** (`src/hooks/hooks.json`): `main-edit`, `role-scope` and `folders` on PreToolUse (role-scope also sees Bash), `subagent-stop`, `session-end` and `user-prompt`.
+- **The doctor pane** (`src/hooks/doctor-pane.js`): a Claude Code mod that draws `/js:doctor` as five tabs, driven by keys in the terminal and by buttons and lists in the desktop app. It reads the doctor's JSON and changes only plain settings (models, auto-adapt, compress, handoff format); anything that needs your yes it only explains.
 
 ## Who decides what
 
@@ -59,16 +61,16 @@ The hooks stop mistakes early, but no gate depends on them: if a hook doesn't fi
 1. **Brief:** Lead writes your words in. Brain can't start on an empty brief.
 2. **Spec:** Brain writes the spec and tasks. `cupid lock spec --approved "<your words>"` freezes it; the words must be your reply to the question the helper recorded, and read as a plain yes.
 3. **Worktree:** the helper makes `wt/`, a git worktree, so your working copy is never touched.
-4. **Red-first lock:** Test writes the checks; `cupid lock checks` runs them on the old code and refuses a lock that already passes.
+4. **Red-first lock:** Test writes the checks; `cupid lock checks` runs them on the old code and refuses a lock that already passes, a keep check the spec didn't ask for, and a change check that only notices "something changed".
 5. **Work:** one commit per try, with a facts report the helper compares with git.
-6. **Evidence:** `cupid verdict run` runs the locked checks and Work's tests (both ways), and writes `evidence/<task>-<try>.json` with hashes.
+6. **Evidence:** `cupid verdict run` runs the locked checks and Work's Python or JavaScript tests (both ways: they must fail on the old code), and writes `evidence/<task>-<try>.json` with hashes.
 7. **Verdict:** Test writes a JSON verdict citing that evidence; `cupid verdict check` validates it. Three failed tries stop the task.
 8. **Run verdict and merge:** a verdict on the final tree, then `cupid state merge`.
 
 ## Where state lives
 
 - **In the project:** `.cupid/` (gitignored). `state.md` is Lead's ledger; each run has its own folder.
-- **Outside the project:** Claude Code's data folder for the plugin. It holds the seal (hashes of the locks and evidence, so editing the run folder by hand is caught), settings, the user's recent messages, logs and installed skills. No role can edit the seal or the message record, and during a run Lead can't edit any of it.
+- **Outside the project:** Claude Code's data folder for the plugin. It holds the seal (hashes of the locks and evidence, so editing the run folder by hand is caught), the record of the user's messages and the questions the helper asked, settings, logs and installed skills. The seal, the record, the settings, the config and the skills registry are the helper's at all times: no role, not Lead and no other agent edits them, by an edit tool or by Bash. It survives plugin updates, so a run in progress carries on after one.
 
 ## Builds
 

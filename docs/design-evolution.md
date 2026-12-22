@@ -653,3 +653,13 @@ The user's first real look at the 0.5.0 pane: "i cannot control it via here but 
 - **The guard against a repeat:** the test fails when, outside the terminal, a tab or a row isn't a Button or a changeable value isn't a Button or a Select, so no action can exist only as a key again.
 - **Not verified:** how the desktop app lays out a Button with Text children beside a Select in a row, and whether a plain Button draws as a tab the way the terminal's inverse text did; the user's next look in the app is the check.
 - **Loosenings:** none.
+
+## Cycle 34 (Dec 22, 2026): docs and website brought to the current state (0.5.3)
+
+The user: "okay update .md and website to current state". Every claim in the repo's Markdown was checked against the code on main, not only version numbers.
+
+- **Wrong and fixed:** the spec's approvals paragraph still led with the 0.4.12 rule (words found in any recent message) before the 0.4.17 one; it now states the current rule once, with the full list of commands that need a yes (spec freeze, forced re-lock, touch widening, extra try, resume, skip, rollback, install, home move) and trust add as the unchecked exception. The README, the spec's Bash guard paragraph and the architecture page said Bash writes were refused only during a run; since 0.4.16 and 0.4.19 the seal, the record of messages and the global settings are guarded at all times. The README's ficent list said only Python tests run red-first (JavaScript since 0.4.20). Spec stage 2 said live runs passed on 0.4.3 to 0.4.5 (0.4.7's run 012 passed too). The spec's folder tree missed `doctor/`, the mod and the data folder's seals, prompts, settings and data-id. The doctor skill said the pane opens only in a terminal.
+- **Added:** the doctor pane and the mod in the architecture page, a spec stage row for the pane with what's been seen live, the status line naming what's CI-only.
+- **Shipped with it:** the held fix from cycle 33's review: a saved model outside the pane's list shows as itself in the desktop app.
+- **Website:** updated outside the repo (by the user's choice) to the same state and deployed directly to the Pages project.
+- **Loosenings:** none.

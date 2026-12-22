@@ -13,7 +13,7 @@ Input: $ARGUMENTS
 
 Doctor is cheap on purpose: the helper does the checking, you only show what it prints. Don't read files, don't load other skills, don't explore.
 
-In a terminal, typing /js:doctor opens the doctor pane instead (Claude Code draws it; you don't run then). You run when the pane can't: `claude -p`, the phone or web, another plugin, or words after /js:doctor.
+When the user types /js:doctor in Claude Code's terminal or desktop app, the doctor pane opens instead (Claude Code draws it; you don't run then). You run when the pane can't: `claude -p`, Remote Control from the phone or web, another plugin, or words after /js:doctor.
 
 1. Run `cupid state doctor`. Show the user its output as it is, inside one code block so the columns stay aligned. Keep its OK, MISSING, BROKEN and NOT SEEN words (NOT SEEN only means a hook hasn't fired yet; user-prompt fires only in a project Cupid.js works in).
 2. Below the block, say in one line what to do first (its Next line). The numbered Fixes at the end hold the long fixes. Change nothing yet.

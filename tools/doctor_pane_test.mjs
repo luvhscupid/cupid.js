@@ -222,6 +222,22 @@ await settle()
 ;(await byKey('set-handoff_format')).onSelect('json')
 await waitFor(() => ran.some((a) => a.join(' ') === 'state settings set handoff_format json'))
 await settle()
+// A saved model outside the list shows as itself, not as "auto".
+{
+  const r = spawnSync(...(process.platform === 'win32' ? ['python'] : ['python3']), [join(pluginRoot, 'lib', 'cupid_cli.py'),
+    'state', 'settings', 'set', 'models.test', 'opus:low'], { cwd: project, env: { ...process.env, CUPID_DATA_DIR: data,
+    CLAUDE_PROJECT_DIR: project }, encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+}
+await (await byKey('tab-Models')).onPress({ surface: 'desktop' })
+const reads = ran.filter((a) => a.join(' ') === 'state doctor --json').length
+await hooks['command.run']($, { command: 'js:doctor', args: '', origin: { kind: 'composer' } }, next) // reopen: reads again
+await waitFor(() => ran.filter((a) => a.join(' ') === 'state doctor --json').length > reads)
+await settle()
+await (await byKey('tab-Models')).onPress({ surface: 'desktop' })
+const testSel = await byKey('set-models.test')
+assert.equal(testSel.value, 'opus:low')
+assert.ok(testSel.options.some((o) => o.value === 'opus:low'))
 const allowed = /^state (doctor --json|settings set (models\.(brain|work|test|digger)|auto_adapt|compress|handoff_format) \S+( --project)?)$/
 for (const a of ran) assert.match(a.join(' '), allowed, 'the pane runs only these helper commands')
 const appText = text(await tree())

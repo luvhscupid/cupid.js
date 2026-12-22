@@ -282,8 +282,10 @@ function drawApp(el, $) {
       value = Button({ key: `set-${r.key}`, label: String(r.current), dimColor: !!view.busy,
         onPress: () => { if (!view.busy) save($, r.key, r.current === r.choices[0] ? r.choices[1] : r.choices[0], r.source) } })
     } else if (r.choices) {
-      value = Select({ key: `set-${r.key}`, value: r.choices.includes(r.current) ? r.current : r.choices[0],
-        options: r.choices.map((c) => ({ value: c, label: c })),
+      // a saved value outside the list (opus:low, a full model id) shows as itself, never as the first choice
+      const opts = r.choices.includes(r.current) ? r.choices : [String(r.current), ...r.choices]
+      value = Select({ key: `set-${r.key}`, value: String(r.current),
+        options: opts.map((c) => ({ value: c, label: c })),
         onSelect: (v) => { if (!view.busy && v !== r.current) save($, r.key, v, r.source) } })
     }
     return Box({ flexDirection: 'row', justifyContent: 'space-between', children: [pick, value] })
