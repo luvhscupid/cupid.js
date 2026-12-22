@@ -2,7 +2,12 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.5.1 (Dec 22, 2026), cycle 32
+## 0.5.2 (Dec 22, 2026), cycle 33
+- The /js:doctor pane works in the Claude desktop app (and VS Code and the phone), not only the terminal. There, no key reaches a pane, so tabs and rows are buttons, an on/off setting is a button, and a model or the handoff format is a list. The terminal looks and works as before.
+- The hint line names keys only in the terminal.
+- The new controls reach the same few settings as the keys; none trusts, installs, moves the home or skips.
+
+## 0.5.1 (Dec 22, 2026), cycle 32, merge commit 92cbf1f
 - Updates without installing again: README and the quickstart show the one-time switch (`/plugin` > Marketplaces > cupid > auto-update) and the manual `claude plugin update js@cupid`. Claude Code leaves auto-update off for a marketplace like ours until you turn it on.
 - `/js:doctor` shows whether auto-update is on, under Settings, read from Claude Code's own records, with the steps when it's off. It never changes Claude Code's settings.
 - A run that's in progress when an update lands carries on with the new version: its files, seal and data folder don't depend on the version. The run records the version it started on, and Lead tells you once when a newer one carries it on. A session still on the old version, seeing a run from a newer one, says to run `/reload-plugins`.

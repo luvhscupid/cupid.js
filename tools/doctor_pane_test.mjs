@@ -55,7 +55,8 @@ const $ = {
     open: async (o) => { opened = o; return { isPlaced: true } },
     close: async () => {},
     invalidate: () => { invalidated += 1 },
-    resolve: () => ({ Box: (p) => ({ type: 'Box', ...p }), Text: (p) => ({ type: 'Text', ...p }) }),
+    resolve: () => ({ Box: (p) => ({ type: 'Box', ...p }), Text: (p) => ({ type: 'Text', ...p }),
+      Button: (p) => ({ type: 'Button', ...p }), Select: (p) => ({ type: 'Select', ...p }) }),
   },
 }
 const next = (e) => ({ ranSkill: e.command })
@@ -85,6 +86,8 @@ function text(node) {
   if (node.type === 'Box' && node.flexDirection === 'column') return kids.join('\n')
   if (node.type === 'Box' && node.justifyContent === 'space-between') return kids.join('  ')
   if (node.type === 'Box') return kids.join(node.columnGap ? ' '.repeat(node.columnGap) : '')
+  if (node.type === 'Button') return kids.length ? kids.join('') : `[${node.label}]`
+  if (node.type === 'Select') return `[${node.value} v]`
   return kids.join('')
 }
 const render = async (columns = 90) => text(await hooks['ui.render']($, { component: 'Pane', requestId: 'cupid-doctor',
@@ -163,7 +166,70 @@ for (const line of narrow.split('\n\u2500')[0].split('\n')) assert.ok(line.lengt
 // A failure in the hook falls back to the text skill.
 assert.deepEqual(await hooks['command.run:catch']($, { command: 'js:doctor', args: '' }, next), { ranSkill: 'js:doctor' })
 
+// ---------------------------------------------------------------- outside the terminal (0.5.2)
+// No key reaches a pane in the desktop app, VS Code or the phone, so every action there must be a control.
+const tree = async (surface = 'desktop') => hooks['ui.render']($, { component: 'Pane', requestId: 'cupid-doctor',
+  surface, props: { bodyColumns: 90 } }, next)
+function controls(node, out = []) {
+  if (node && typeof node === 'object') {
+    if (node.type === 'Button' || node.type === 'Select') out.push(node)
+    for (const c of node.children || []) controls(c, out)
+  }
+  return out
+}
+const byKey = async (k) => controls(await tree()).find((c) => c.key === k)
+const tabs = ['Health', 'Models', 'Tools', 'Folders', 'Settings']
+assert.equal(controls(await tree('terminal')).length, 0, 'the terminal keeps its key-driven look')
+const before3 = ran.length
+for (let t = 0; t < tabs.length; t++) {
+  await (await byKey('tab-' + tabs[t])).onPress({ surface: 'desktop' })
+  const t2 = await tree()
+  const cs = controls(t2)
+  const keys = cs.map((c) => c.key)
+  assert.equal(new Set(keys).size, keys.length, `${tabs[t]}: every control has its own key`)
+  for (const name of tabs) assert.ok(keys.includes('tab-' + name), `${tabs[t]}: tab ${name} is a Button`)
+  const rowButtons = keys.filter((k) => k.startsWith(`row-${t}-`))
+  assert.ok(rowButtons.length > 0, `${tabs[t]}: rows are Buttons`)
+  // a value that keys change in the terminal is a control here too: nothing exists only as ui.key
+  const n = rowButtons.length
+  for (let i = 0; i < n; i++) {
+    await (await byKey(`row-${t}-${i}`)).onPress({ surface: 'desktop' })
+    assert.match(text(await tree()), /\u276f/)
+  }
+  const changeable = cs.filter((c) => c.key.startsWith('set-'))
+  if (t === 1) assert.deepEqual(changeable.map((c) => c.key), ['set-models.brain', 'set-models.work', 'set-models.test', 'set-models.digger'])
+  if (t === 4) assert.deepEqual(changeable.map((c) => c.key).sort(), ['set-auto_adapt', 'set-compress', 'set-handoff_format'])
+  if (t === 0 || t === 2 || t === 3) assert.equal(changeable.length, 0, `${tabs[t]} changes nothing`)
+}
+// Pressing every Button on Health, Tools and Folders runs no helper command.
+for (const t of [0, 2, 3]) {
+  await (await byKey('tab-' + tabs[t])).onPress({ surface: 'desktop' })
+  for (const c of controls(await tree()).filter((c) => c.type === 'Button')) await c.onPress({ surface: 'desktop' })
+}
+await settle()
+assert.equal(ran.length, before3, 'tabs and rows only show; Health, Tools and Folders change nothing')
+// Models: the Select saves the picked model; Settings: the Button flips compress, the Select sets the format.
+await (await byKey('tab-Models')).onPress({ surface: 'desktop' })
+;(await byKey('set-models.work')).onSelect('sonnet:medium')
+await waitFor(() => ran.some((a) => a.join(' ') === 'state settings set models.work sonnet:medium'))
+await settle()
+assert.equal((await byKey('set-models.work')).value, 'sonnet:medium')
+await (await byKey('tab-Settings')).onPress({ surface: 'desktop' })
+const flipFrom = (await byKey('set-compress')).label
+await (await byKey('set-compress')).onPress({ surface: 'desktop' })
+await waitFor(() => ran.some((a) => a.join(' ') === `state settings set compress ${flipFrom === 'on' ? 'off' : 'on'}`))
+await settle()
+;(await byKey('set-handoff_format')).onSelect('json')
+await waitFor(() => ran.some((a) => a.join(' ') === 'state settings set handoff_format json'))
+await settle()
+const allowed = /^state (doctor --json|settings set (models\.(brain|work|test|digger)|auto_adapt|compress|handoff_format) \S+( --project)?)$/
+for (const a of ran) assert.match(a.join(' '), allowed, 'the pane runs only these helper commands')
+const appText = text(await tree())
+assert.doesNotMatch(appText, /[\u2191\u2193\u2190\u2192]|esc close/, 'no key hints where keys do nothing')
+assert.match(appText, /Press a tab or a row/)
+
 if (process.env.SHOW_PANE) {
   for (let t = 0; t < 5; t++) { await key(String(t + 1)); console.log((await render(Number(process.env.SHOW_PANE))) + '\n') }
+  for (const t of tabs) { await (await byKey('tab-' + t)).onPress({}); console.log(text(await tree()) + '\n') }
 }
 console.log('doctor pane: ok')

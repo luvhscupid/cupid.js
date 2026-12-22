@@ -1,7 +1,8 @@
 // Cupid.js /js:doctor as a pane, like Claude Code's /config: five tabs, one row per item, the selected row's long
 // text in one place at the bottom. A Claude Code mod (plugin hooks module), standard JavaScript, no imports, no
 // network. It reads `cupid state doctor --json` and changes only the settings below, through the same
-// `cupid state settings set` command the skill uses.
+// `cupid state settings set` command the skill uses. In the terminal it is driven by keys (ui.key); in the desktop
+// app, VS Code and the phone, by Buttons and Selects (0.5.2), since no key reaches a pane there.
 //
 // What the pane can never do: approve. Trusting a folder, moving the home, installing a tool and skipping a step
 // need the user's own typed yes in the chat (the helper checks it against the record of their messages). The pane
@@ -250,6 +251,63 @@ function draw(el, columns) {
   })
 }
 
+// Outside the terminal (the desktop app, VS Code, the phone) no key reaches the pane (`ui.key` is terminal-only), so
+// every action there is a control: a Button per tab and per row (pressing a row shows its details), a Button for an
+// on/off setting and a Select for a model or the handoff format. They reach the same save() as the terminal's keys,
+// for the same settings, and nothing else.
+function drawApp(el, $) {
+  const { Box, Text, Button, Select } = el
+  const redraw = () => $.ui.invalidate('ui.render')
+  const { top, rows: list } = rows(view.data, view.tab)
+  if (view.sel >= list.length) view.sel = Math.max(0, list.length - 1)
+  const tabs = Box({
+    flexDirection: 'row', columnGap: 2,
+    children: TABS.map((t, i) => Button({ key: 'tab-' + t, label: t, plain: true, dimColor: i !== view.tab,
+      onPress: () => { view.tab = i; view.sel = 0; view.pick = null; redraw() } })),
+  })
+  const line = (r, i) => {
+    const on = i === view.sel
+    const [word, color] = MARK[r.status] || ['', undefined]
+    const pick = Button({
+      key: `row-${view.tab}-${i}`, label: `${word ? word + ' ' : ''}${r.name}`, plain: true,
+      children: [
+        Text({ color: on ? 'suggestion' : undefined, children: [on ? '\u276f ' : '  '] }),
+        ...(word ? [Text({ color, bold: true, children: [word.padEnd(9)] })] : []),
+        Text({ bold: on, color: on ? 'suggestion' : undefined, children: [r.name] }),
+      ],
+      onPress: () => { view.sel = i; redraw() },
+    })
+    let value = Text({ bold: on, dimColor: !on, children: [String(r.value ?? '')] })
+    if (r.choices && r.choices.length === 2) {
+      value = Button({ key: `set-${r.key}`, label: String(r.current), dimColor: !!view.busy,
+        onPress: () => { if (!view.busy) save($, r.key, r.current === r.choices[0] ? r.choices[1] : r.choices[0], r.source) } })
+    } else if (r.choices) {
+      value = Select({ key: `set-${r.key}`, value: r.choices.includes(r.current) ? r.current : r.choices[0],
+        options: r.choices.map((c) => ({ value: c, label: c })),
+        onSelect: (v) => { if (!view.busy && v !== r.current) save($, r.key, v, r.source) } })
+    }
+    return Box({ flexDirection: 'row', justifyContent: 'space-between', children: [pick, value] })
+  }
+  const sel = list[view.sel]
+  const changes = list.some((r) => r.choices)
+  const hint = 'Press a tab or a row to see its details' + (changes ? '; change a value with its button or list.' : '.')
+  return Box({
+    flexDirection: 'column',
+    children: [
+      tabs,
+      Text({ children: [' '] }),
+      Text({ color: view.error ? 'error' : undefined, bold: !view.error,
+        children: [view.busy || (view.error ? 'Error: ' + view.error : top)] }),
+      Text({ children: [' '] }),
+      ...list.map(line),
+      Text({ dimColor: true, children: ['\u2500'.repeat(40)] }),
+      ...(sel ? sel.detail || '' : '').split('\n').map((t) => Text({ children: [t || ' '] })),
+      Text({ children: [' '] }),
+      Text({ dimColor: true, children: [hint] }),
+    ],
+  })
+}
+
 // ---------------------------------------------------------------- hooks
 
 export function register(on) {
@@ -269,7 +327,10 @@ export function register(on) {
 
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e.requestId !== PANE) return next(e)
-    return draw($.ui.resolve(e), (e.props && e.props.bodyColumns) || 80)
+    const el = $.ui.resolve(e)
+    // The terminal keeps its keys (ui.key) and its look; every other surface gets controls it can press.
+    if (e.surface && e.surface !== 'terminal') return drawApp(el, $)
+    return draw(el, (e.props && e.props.bodyColumns) || 80)
   })
 
   on('ui.key', { component: 'Pane', requestId: PANE }, ($, e, next) => {
