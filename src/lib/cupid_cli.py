@@ -159,6 +159,39 @@ def data_dir() -> Path:
     return Path(moved).expanduser().resolve() if moved else base
 
 
+def data_id() -> str:
+    """A random name for this data folder, made once and moved with it, which each run records (0.4.19). A run seen
+    through another folder (CUPID_DATA_DIR, CLAUDE_PLUGIN_DATA or HOME set to a fake one, with a fake seal and no
+    record of the user's messages) doesn't match, and the helper refuses."""
+    f = data_dir() / "data-id"
+    try:
+        v = f.read_text(encoding="utf-8").strip()
+        if v:
+            return v
+    except OSError:
+        pass
+    v = sha256_bytes(os.urandom(32))[:24]
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with open(f, "x", encoding="utf-8") as fh:
+            fh.write(v + "\n")
+    except FileExistsError:
+        return f.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return v
+
+
+def data_folder_problem(root: Path) -> str | None:
+    rd = active_run(root)
+    want = (read_json(rd / "run.json", {}) or {}).get("data_id") if rd else None
+    if not want or want == data_id():
+        return None
+    return (f"run {rd.name} was started with another Cupid data folder than the one the helper sees now ({data_dir()}). "
+            "Something changed CUPID_DATA_DIR, CLAUDE_PLUGIN_DATA or HOME, which would hide the run's seal and the "
+            "record of the user's messages. Run `cupid` without changing them.")
+
+
 def cupid_dir(root: Path) -> Path:
     return root / ".cupid"
 
@@ -1218,7 +1251,7 @@ def state_init(root: Path, a) -> int:
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
         (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief",
-                "schema_version": SCHEMA_VERSION,
+                "schema_version": SCHEMA_VERSION, "data_id": data_id(),
                 "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto"}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
@@ -1289,10 +1322,13 @@ def state_skip(root: Path, rd: Path, a) -> int:
     if item not in SKIPPABLE_TOOLS and item not in run_skills(rd):
         die(f"{item} can't be skipped: only {', '.join(sorted(SKIPPABLE_TOOLS))} or a skill this run lists. "
             "The spec, the locked checks and the verdicts are never skippable")
+    if not (a.approved or "").strip():  # 0.4.19: a skip is the user's call, checked like every other approval
+        die(f'skipping {item} needs the user\'s yes: cupid state skip {item} --reason "..." --approved "<their words>"', 2)
 
     def add(meta):
         meta.setdefault("overrides", []).append({"item": item, "reason": a.reason, "at": now()})
-        meta.setdefault("log", []).append({"at": now(), "step": f"decision: skipped {item} on the user's word ({a.reason})"})
+        meta.setdefault("log", []).append({"at": now(), "step": f"decision: skipped {item} on the user's word ({a.reason}; "
+                                                         f"user: {a.approved.strip()[:120]})"})
     update_json(rd / "run.json", add)
     render_state_md(root)
     out({"skipped": item, "degraded": degraded(run_meta(rd))})
@@ -1467,6 +1503,9 @@ def seal_problems(rd: Path, meta: dict | None = None) -> list[str]:
     for p in (rd / "evidence").glob("*.json") if (rd / "evidence").is_dir() else []:
         if p.name not in sealed_ev:
             problems.append(f"evidence/{p.name} wasn't written by the helper")
+    if (s.get("touch") or None) != (meta.get("touch_sha256") or None) and (s.get("touch") or meta.get("touch_sha256")):
+        problems.append("the touch list's hash in run.json was changed outside the helper (a wider touch list needs "
+                        "`cupid lock touch <path>` and the user's yes)")
     gone = [k for k in (s.get("locked") or {}) if (meta.get("locked") or {}).get(k) != "FAIL"]
     if gone:
         problems.append(f"FAIL locks removed from run.json outside the helper: {', '.join(sorted(gone))}")
@@ -1861,6 +1900,11 @@ from cupid_hooks import (  # noqa: E402,F401
     GUARDED_RUN_PARTS,
     bash_guard,
     real_redirects,
+    redirect_targets,
+    data_paths,
+    helper_only_paths,
+    helper_launcher,
+    env_problem,
     hook_role_scope,
     hook_folders,
     transcript_usage,
@@ -2000,6 +2044,8 @@ def approval_action(a) -> str | None:
         return f"verdict run {a.file} --extra-try"
     if cmd == "state" and sub == "init" and a.resume:
         return f"state init --resume {a.resume}"
+    if cmd == "state" and sub == "skip" and a.slug:
+        return f"state skip {a.slug}"
     if cmd == "state" and sub == "rollback" and a.slug:
         return f"state rollback {a.slug}"
     if cmd == "state" and sub == "doctor" and a.slug == "install" and a.text:
@@ -2234,6 +2280,10 @@ def main(argv=None) -> int:
     _ARGS = a
     if a.cmd == "state" and a.sub == "step":
         a.text = [x for x in [a.slug, *a.text] if x]
+    if not (a.cmd == "state" and a.sub in ("doctor", "settings", "paths", "trust", "models")) and a.cmd != "hook":
+        why = data_folder_problem(project_root())
+        if why:
+            die(why, 2)
     action, answer, asked = approval_action(a), None, False
     if (getattr(a, "approved", None) or "").strip() and not (a.cmd == "state" and a.sub == "trust"):
         why, answer = approval_problem(project_root(), a.approved, action)
