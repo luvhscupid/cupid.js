@@ -2,7 +2,10 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.17 (Dec 22, 2026), cycle 27
+## 0.4.18 (Dec 22, 2026), cycle 28
+- A deferral never approves: "ok later", "do it later", "ok nanti" or "iya besok aja" is not a yes, in English or Indonesian. "Save for later" still answers /js:think's last question, and only that one (both answers freeze the spec).
+
+## 0.4.17 (Dec 22, 2026), cycle 27, merge commit 76a9a92
 - Approvals are a question and its answer. A command that needs your yes, run without one, records the question; only a message you send after that can answer it, once, for that action only. The quote must be whole words, and your whole message must read as a yes: "do not ship it" no longer approves "ship it", "look" no longer approves "ok", and one "yes" no longer works twice. English and Indonesian yes and no words.
 - The record of your messages is hash-chained, with its newest hash in the run's seal, so a line added or dropped by hand stops every approval until you write again.
 - The Bash guard also refuses a command that names the seal or message folders and redirects anywhere (`cd` into the folder, or a variable that holds it). The known ways still round it are self-tests and listed in the threat model.

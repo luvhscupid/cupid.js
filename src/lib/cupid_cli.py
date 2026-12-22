@@ -1880,17 +1880,22 @@ from cupid_hooks import (  # noqa: E402,F401
 # Trust add is the exception: it is often run in a terminal before the project has a .cupid/ folder.
 PROMPT_KEEP, PROMPT_HOURS, ANSWER_WORDS = 100, 24, 25
 
-# Whole words, after _norm (lower case, no quote marks or apostrophes). English and Indonesian. "Later" is no
-# "no": "Save for later" is how the user answers /js:think's last question, and both answers freeze the spec.
+# Whole words, after _norm (lower case, no quote marks or apostrophes). English and Indonesian.
 YES_WORDS = {"yes", "y", "yep", "yeah", "yup", "ya", "yea", "ok", "okay", "oke", "okey", "okie", "k", "kk", "sure",
              "approve", "approved", "lgtm", "confirm", "confirmed", "proceed", "agree", "agreed", "fine", "correct",
              "go", "do", "ship", "merge", "freeze", "build", "start", "continue", "resume", "install", "trust",
-             "rollback", "retry", "save", "execute", "exec", "iya", "iyaa", "iyap", "yoi", "boleh", "setuju", "lanjut", "lanjutkan", "gas", "gass",
-             "sip", "siap", "betul", "benar", "bener", "mantap", "acc", "jalan", "jalankan", "simpan", "eksekusi", "👍", "✅", "👌"}
+             "rollback", "retry", "execute", "exec", "iya", "iyaa", "iyap", "yoi", "boleh", "setuju", "lanjut",
+             "lanjutkan", "gas", "gass", "sip", "siap", "betul", "benar", "bener", "mantap", "acc", "jalan",
+             "jalankan", "eksekusi", "👍", "✅", "👌"}
 NO_WORDS = {"no", "nope", "nah", "not", "never", "stop", "wait", "cancel", "hold", "but", "except", "instead",
             "unless", "without", "dont", "doesnt", "didnt", "isnt", "wont", "cant", "cannot", "shouldnt", "wouldnt",
             "arent", "aint", "tidak", "tdk", "nggak", "ngga", "gak", "ga", "enggak", "engga", "jangan", "belum",
             "batal", "tunggu", "tapi", "kecuali", "bukan", "stop", "👎", "❌", "✋"}
+# A deferral is not a yes ("ok later", "ok nanti"), with one exception: /js:think ends on "Save for later, or
+# execute now?" and both answers freeze the spec, so for the spec freeze alone that option's own wording is a yes.
+LATER_WORDS = {"later", "tomorrow", "tonight", "soon", "nanti", "besok", "lusa", "ntar", "entar", "nantinya"}
+SAVE_FOR_LATER = re.compile(r"\b(save|simpan)( it| aja| saja| dulu)? (for|untuk|buat) (later|nanti)\b")
+SPEC_YES_WORDS = {"save", "simpan"}  # only an answer to the spec question
 
 
 def prompts_path(root: Path) -> Path:
@@ -1910,18 +1915,19 @@ def _words(text: str) -> list[str]:
     return re.findall(r"\w+|[^\w\s.,!;:()\-]", text)
 
 
-def answer_problem(text: str) -> str | None:
-    """None when a whole message reads as a yes: a yes word, no no-word, no question, not an essay. Strict on
-    purpose: a message that only half reads as a yes is refused and Lead asks again in one line."""
-    w = _words(text)
+def answer_problem(text: str, action: str | None = None) -> str | None:
+    """None when a whole message reads as a yes to `action`: a yes word, no no-word or deferral, no question, not
+    an essay. Strict on purpose: a message that only half reads as a yes is refused and Lead asks again in one line."""
+    spec = action == "lock spec"
+    w = _words(SAVE_FOR_LATER.sub("save", text) if spec else text)
     if "?" in text:
         return "it's a question, not an answer"
     if len(w) > ANSWER_WORDS:
         return f"it's longer than {ANSWER_WORDS} words, so it isn't a plain yes"
-    no = [x for x in w if x in NO_WORDS]
+    no = [x for x in w if x in NO_WORDS or x in LATER_WORDS]
     if no:
         return f"it says \"{no[0]}\""
-    if not any(x in YES_WORDS for x in w):
+    if not any(x in YES_WORDS or (spec and x in SPEC_YES_WORDS) for x in w):
         return "it has no yes in it"
     return None
 
@@ -2092,7 +2098,7 @@ def approval_problem(root: Path, words: str, action: str | None = None) -> tuple
         return (f"that reply already answered an earlier question; each yes counts once. Ask the user about "
                 f"\"{action}\" in one line.", None)
     e = fresh[-1]
-    why = answer_problem(str(e.get("text", "")))
+    why = answer_problem(str(e.get("text", "")), action)
     if why:
         return (f"the user's message \"{str(e.get('text', ''))[:80]}\" doesn't read as a yes to \"{action}\" ({why}). "
                 "Ask them for a plain yes or no.", None)

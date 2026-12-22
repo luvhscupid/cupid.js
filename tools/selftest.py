@@ -2985,6 +2985,27 @@ class ApprovalLifecycleTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, reply)
                 self.assertFalse((self.p.run / "spec.lock").exists())
 
+    def test_a_later_never_approves(self):
+        # 0.4.18: a deferral is not a yes, in either language, for the spec or anything else.
+        for reply in ["ok later", "do it later", "yes, tomorrow", "ok nanti", "ok nanti saja ya", "iya besok aja",
+                      "gas lusa"]:
+            with self.subTest(reply=reply):
+                self.assertEqual(self.ask_then(reply).returncode, 2, reply)
+                self.assertFalse((self.p.run / "spec.lock").exists())
+        self.p.cupid("lock", "touch", "docs/a.md")
+        self.say("ok later")
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "ok later").returncode, 2)
+        self.p.cupid("lock", "touch", "docs/a.md")
+        self.say("save for later")  # the spec question's own answer means nothing for the touch list
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "save for later").returncode, 2)
+
+    def test_save_for_later_answers_the_spec_question(self):
+        for reply in ["Save for later", "save it for later", "simpan untuk nanti", "simpan dulu"]:
+            with self.subTest(reply=reply):
+                (self.p.run / "spec.lock").unlink(missing_ok=True)
+                r = self.ask_then(reply)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_a_quote_is_whole_words(self):
         r = self.ask_then("look at the token count", "ok")  # "ok" is inside "look" and "token"
         self.assertEqual(r.returncode, 2)
@@ -3035,7 +3056,7 @@ class ApprovalLifecycleTests(unittest.TestCase):
     def test_real_replies_get_through(self):
         for reply, quote in [("Yes go ahead", None), ("iya lanjut", None), ("ok 👍", None),
                              ("Looks good. Freeze it and start building.", "freeze it"), ("gas", None),
-                             ("Save for later", None), ("execute now", None)]:
+                             ("execute now", None)]:
             with self.subTest(reply=reply):
                 (self.p.run / "spec.lock").unlink(missing_ok=True)
                 r = self.ask_then(reply, quote)
