@@ -2953,5 +2953,73 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
 
 
+class TokenAndSandboxTests(unittest.TestCase):
+    """0.4.13: Lead's tokens per stage (what a PC run measures before a fresh Lead per step) and the opt-in sandbox."""
+
+    def setUp(self):
+        self.p = Project()
+        self.cfg = self.p.tmp / "claude-config"
+        self.cfg.mkdir()
+        self.p.env["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+
+    def tearDown(self):
+        self.p.close()
+
+    def stop(self, role, agent, lead_total):
+        tr = self.p.tmp / f"lead-{lead_total}.jsonl"
+        tr.write_text(json.dumps({"message": {"id": f"m{lead_total}", "usage": {"input_tokens": lead_total,
+                                                                               "output_tokens": 0}}}))
+        ev = {"hook_event_name": "SubagentStop", "agent_id": agent, "agent_type": f"js:{role}", "session_id": "s1",
+              "transcript_path": str(tr)}
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)
+
+    def test_lead_tokens_per_stage(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.stop("brain", "b1", 100)
+        self.stop("test", "t1", 250)
+        self.stop("work", "w1", 400)
+        pts = json.loads((self.p.run / "lead-timeline.json").read_text())["points"]
+        self.assertEqual([x["after"] for x in pts], ["brain", "test", "work"])
+        r = self.p.cupid("state", "tokens")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual([s["lead_tokens"] for s in rep["lead_stages"]], [100, 150, 150])
+        self.assertEqual(rep["roles"]["lead"]["total"], 400)
+        self.assertEqual(rep["handoff_format"], "auto")
+        self.assertNotEqual(self.p.cupid("state", "tokens", "nope").returncode, 0)
+
+    def test_nobody_edits_the_timeline(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        f = self.p.run / "lead-timeline.json"
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
+              "tool_input": {"file_path": str(f)}}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+    def row(self):
+        d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+        return next(r for r in d["health"] if r["name"] == "sandbox")
+
+    def test_sandbox_is_off_by_default_and_checked_when_on(self):
+        self.assertEqual(self.row()["status"], "ok")
+        self.assertIn("off", self.row()["detail"])
+        self.assertEqual(self.p.cupid("state", "settings", "set", "sandbox", "on", "--project").returncode, 0)
+        if os.name == "nt":  # Claude Code's sandbox doesn't run on native Windows
+            self.assertEqual(self.row()["status"], "broken")
+            return
+        self.assertEqual(self.row()["status"], "missing")  # not enabled in Claude Code
+        (self.cfg / "settings.json").write_text(json.dumps({"sandbox": {"enabled": True}}))
+        self.assertIn("data folder", self.row()["detail"])  # enabled, but the seal folder isn't writable
+        self.assertEqual(self.row()["status"], "missing")
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertFalse(checks["sandbox"]["ok"])
+        (self.cfg / "settings.json").write_text(json.dumps(
+            {"sandbox": {"enabled": True, "filesystem": {"allowWrite": [str(self.p.data)]}}}))
+        self.assertEqual(self.row()["status"], "ok")
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertNotIn("sandbox", checks)
+        self.assertNotEqual(self.p.cupid("state", "settings", "set", "sandbox", "maybe", "--project").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -479,6 +479,30 @@ def run_meta(rd: Path) -> dict:
 MIGRATIONS = {0: lambda m: None}  # 0 -> 1 only adds the version field; later layouts add a step here
 
 
+def token_report(rd: Path) -> dict:
+    """Tokens per role and Lead's tokens per stage, from tokens.json: what a PC run measures before deciding on a
+    fresh Lead per step, and what an A/B of handoff formats compares."""
+    tok = read_json(rd / "tokens.json", {}) or {}
+    roles: dict = {}
+    for key, e in tok.items():
+        if not isinstance(e, dict):
+            continue
+        r_ = roles.setdefault(e.get("role", "?"), {"calls": 0, "total": 0, "output": 0, "cache_read": 0})
+        r_["calls"] += 1
+        for k in ("total", "output", "cache_read"):
+            r_[k] += int(e.get(k) or 0)
+    stages, prev = [], 0
+    for p in (read_json(rd / "lead-timeline.json", {}) or {}).get("points", []):
+        stages.append({"until": p.get("after"), "step": p.get("step"), "lead_tokens": max(0, int(p.get("lead_total", 0)) - prev)})
+        prev = max(prev, int(p.get("lead_total", 0)))
+    lead_total = roles.get("lead", {}).get("total", 0)
+    if stages and lead_total > prev:
+        stages.append({"until": "end", "step": run_meta(rd).get("step", ""), "lead_tokens": lead_total - prev})
+    meta = run_meta(rd)
+    return {"run": rd.name, "handoff_format": meta.get("handoff_format", "auto"), "roles": roles,
+            "lead_stages": stages, "total": sum(v["total"] for v in roles.values())}
+
+
 def state_migrate(root: Path) -> int:
     """Bring every run's run.json up to this helper's schema, one step at a time, and log each step."""
     done = []
@@ -1072,6 +1096,13 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "tokens":  # the active run, or a named one: cupid state tokens [run]
+        st = read_json(state_file(root), {}) or {}
+        name = a.slug or st.get("active") or st.get("last")
+        if not name or not re.fullmatch(r"[\w.-]+", name) or not (cupid_dir(root) / "runs" / name).is_dir():
+            die("no run to report on: cupid state tokens <run>")
+        out(token_report(cupid_dir(root) / "runs" / name))
+        return 0
     if sub == "rollback":  # after the run ended: takes the run name, defaults to the last one
         return state_rollback(root, a)
     if sub == "migrate":
@@ -1237,6 +1268,10 @@ def state_preflight(root: Path, rd: Path) -> int:
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
+    import cupid_doctor
+    sb = cupid_doctor.sandbox_row(root)
+    if sb["status"] != "ok":  # the user asked for the sandbox: a run without it would be weaker than they think
+        add("sandbox", False, sb["detail"], sb["fix"])
     ok = all(c["ok"] for c in checks)
     out({"ok": ok, "checks": checks})
     return 0 if ok else 1
@@ -3086,7 +3121,8 @@ ROLE_FILES = {  # what each role may write inside the active run folder; helper-
     "brain": {"notes.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt", "review.md", "backlog.md"},
     "test": set(), "digger": set(), "work": set(),
 }
-HELPER_FILES = {"run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json"}
+HELPER_FILES = {"run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
+                "lead-timeline.json"}
 
 
 def run_write_allowed(role: str, target: Path, rd: Path) -> str | None:
@@ -3168,6 +3204,7 @@ BASH_WRITES = re.compile(r"(\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+(-\w*\s+)*-i|\b
                          r"\b(python3?|py|node|perl|ruby)\b.*\b(write|dump|unlink|rename|replace|remove|truncate|"
                          r"writeFile|appendFile|rmSync|copyfile|move)\w*)")
 GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
+                     "lead-timeline.json",
                      "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
 
 
@@ -3333,7 +3370,6 @@ def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
         log_line("hooks.log", f"tokens for {key} not recorded: {e}")
 
 
-LEAD_TOKENS_EVERY = 60  # seconds between re-reads of Lead's transcript at subagent stops
 
 
 def hook_subagent_stop(event: dict, root: Path) -> int:
@@ -3348,14 +3384,15 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
     if role_of(event) and event.get("session_id") and event.get("transcript_path"):  # a Cupid role: Lead's session
         key = f"lead:{event['session_id']}"
-        prev = (read_json(rd / "tokens.json", {}) or {}).get(key, {})
-        try:  # re-reading Lead's whole transcript on every parallel stop is slow: once a minute is plenty
-            fresh = prev.get("at") and time.time() - _dt.datetime.fromisoformat(
-                prev["at"].replace("Z", "+00:00")).timestamp() < LEAD_TOKENS_EVERY
-        except ValueError:
-            fresh = False
-        if not fresh:
-            record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache"))
+        usage = transcript_usage(event.get("transcript_path"), rd / ".tokens-cache")
+        record_tokens(rd, key, "lead", usage)
+        if usage:  # a point on Lead's timeline: what Lead had spent when this role finished, at which step
+            point = {"at": now(), "after": role_of(event), "step": run_meta(rd).get("step", ""),
+                     "lead_total": usage.get("total", 0)}
+            try:
+                update_json(rd / "lead-timeline.json", lambda d: d.setdefault("points", []).append(point))
+            except LockTimeout as e:
+                log_line("hooks.log", f"lead timeline not recorded: {e}")
     if role_of(event) != "test":
         return 0
     marker = rd / ".verdicts-checked"
@@ -3523,7 +3560,7 @@ def main(argv=None) -> int:
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
-                                              "cache", "compress", "nudge", "rollback", "migrate"])
+                                              "cache", "compress", "nudge", "rollback", "migrate", "tokens"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
