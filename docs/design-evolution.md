@@ -539,3 +539,14 @@ Every reviewer flagged that `--approved` was a string any role could type. The u
 - **Lead:** told to copy the user's words, not summarise them, since a paraphrase is now refused.
 - **Limits, stated:** this proves the user wrote those words, not that they meant this step. The five-hook rule in CLAUDE.md is now six, by the user's decision.
 - **Loosenings:** none.
+
+## Cycle 23 (Dec 22, 2026): measure before changing Lead, and the sandbox as an option (0.4.13)
+
+The user said yes to a fresh Lead per step, but only after a per-stage token measurement on a real install, and yes to Claude Code's sandbox, but opt-in and off until a real test.
+
+- **Tokens per stage:** Lead's tokens are now recorded at every Cupid role stop (the old every-few-stops throttle is gone), each as a point in `lead-timeline.json` with the role and step. `cupid state tokens [run]` shows tokens per role and Lead's tokens per stage. `tokens.json` keeps its shape, because the cache nudge and the recap read it.
+- **Fresh Lead per step, designed, not built:** if the per-stage numbers show Lead's later stages costing far more than its first (a long context re-read on every turn), the change is that Lead hands each step to a fresh session started from `state.md`, the run files and `cupid state next`, which already hold everything a step needs. If they don't, it isn't built. The default doesn't change before the numbers.
+- **Agent ficent handoffs (the user's idea):** a `handoff_format` setting (Auto, English, YAML, JSON) for Work's report, parsed tolerantly into one canonical form. Auto is today's behaviour. No invented compact language, since a weak model slips on a format it has never seen. Which format costs the fewest tokens with no drop in passes is measured on a real install before Auto changes.
+- **Sandbox, opt-in:** found in Claude Code's docs while designing it: the sandbox doesn't run on native Windows (the user's PC is native Windows, so the test needs WSL2), and it covers the whole session, subagents included, so it can't be scoped to Test and the checks alone. Hooks run outside it, so Cupid's guards still work. Doctor checks it and preflight refuses a run when it's on but not set up (Cupid's data folder must be writable for the seal). Doctor never edits Claude Code's settings.
+- **Loosenings:** none.
+

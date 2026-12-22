@@ -31,6 +31,10 @@ Measured on a real Windows install, each setup run once on the same tiny task (a
 
 So the recommended /js:exec setup is all Haiku: start Claude Code with `claude --model haiku` (Lead is the main session, so it runs on that model) and leave the other roles on `auto`, which now means Haiku for /js:exec. Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs.
 
+To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
+
+To compare report formats, run the same task once per format: `cupid state settings set handoff_format yaml --project` (or `english`, `json`, `auto`), run it, then `cupid state tokens`. Each report names its format, so the runs line up side by side.
+
 Models are set per project in `/js:doctor` (`model:effort` per role, or `auto`). Every step the helper gives Lead names the model your settings resolve to, so a Haiku setting really runs on Haiku.
 
 ## ficent code: lean code the helper checks
@@ -75,7 +79,7 @@ The hooks watch the edit tools, not Bash, so some of this is caught after the fa
 
 ## Status
 
-Version 0.4.12. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.13. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 

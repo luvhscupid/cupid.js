@@ -22,7 +22,8 @@ AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medi
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
-            "allow_agents": [], "check_env": []}
+            "allow_agents": [], "check_env": [], "sandbox": False,
+            "handoff_format": "auto"}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -110,6 +111,14 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         if value not in ("on", "off", "true", "false"):
             C.die("auto_adapt is on or off")
         C.update_json(path, lambda d: d.__setitem__("auto_adapt", value in ("on", "true")))
+    elif key == "sandbox":  # opt-in: expect Claude Code's Bash sandbox around every shell command of the run
+        if value not in ("on", "off", "true", "false"):
+            C.die("sandbox is on or off")
+        C.update_json(path, lambda d: d.__setitem__("sandbox", value in ("on", "true")))
+    elif key == "handoff_format":  # how roles write reports to each other; Lead always talks to the user in English
+        if value not in C.HANDOFF_FORMATS:
+            C.die(f"handoff_format is one of: {', '.join(C.HANDOFF_FORMATS)}")
+        C.update_json(path, lambda d: d.__setitem__("handoff_format", value))
     elif key == "compress":  # opt-in (spec 9.5): Work gets a cut view of failing output, full copy kept
         if value not in ("on", "off", "true", "false"):
             C.die("compress is on or off")
@@ -129,7 +138,8 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
             C.die(f"not a variable name: {', '.join(bad)}")
         C.update_json(path, lambda d: d.__setitem__("check_env", names))
     else:
-        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home, allow_agents or check_env")
+        C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home, allow_agents, check_env, "
+              "sandbox or handoff_format")
     return merged(root)[0]
 
 
@@ -356,6 +366,39 @@ def _version(cmd: list[str]) -> str:
 MIN_CLAUDE_CODE = (2, 1, 296)  # the oldest with every field Cupid.js uses (autoCompactWindow in an agent file)
 
 
+def _claude_settings(root: Path) -> list[dict]:
+    """Claude Code's settings files that can hold sandbox settings: user, project, project local."""
+    home_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    files = [home_dir / "settings.json", root / ".claude" / "settings.json", root / ".claude" / "settings.local.json"]
+    return [C.read_json(f, {}) or {} for f in files if f.is_file()]
+
+
+def sandbox_row(root: Path) -> dict:
+    """With the sandbox setting on: Claude Code's Bash sandbox (from its docs: macOS, Linux and WSL2 only; it covers
+    every shell command of the session, subagents included) must be enabled, and Cupid's data folder must be in
+    sandbox.filesystem.allowWrite, since the helper writes the seal and settings there. Doctor never edits them."""
+    if not merged(root)[0].get("sandbox"):
+        return _line("sandbox", "ok", "off (opt-in: cupid state settings set sandbox on --project); runs as before", "")
+    if os.name == "nt":
+        return _line("sandbox", "broken", "Claude Code's Bash sandbox doesn't run on native Windows",
+                     "run Claude Code in WSL2 to use it, or: cupid state settings set sandbox off --project")
+    sb = {}
+    for cfg in _claude_settings(root):
+        part = cfg.get("sandbox")
+        if isinstance(part, dict):
+            sb = {**sb, **part, "filesystem": {**sb.get("filesystem", {}), **(part.get("filesystem") or {})}}
+    data = str(C.data_dir())
+    want = {"sandbox": {"enabled": True, "filesystem": {"allowWrite": [data]}}}
+    if not sb.get("enabled"):
+        return _line("sandbox", "missing", "Claude Code's Bash sandbox isn't enabled",
+                     "run /sandbox in Claude Code, or add to ~/.claude/settings.json: " + json.dumps(want))
+    allowed = [str(Path(str(x)).expanduser()) for x in (sb.get("filesystem") or {}).get("allowWrite", [])]
+    if not any(Path(data) == Path(a) or str(Path(data)).startswith(str(Path(a)) + os.sep) for a in allowed):
+        return _line("sandbox", "missing", "the sandbox is on but can't write Cupid's data folder (the seal lives there)",
+                     f"add it to sandbox.filesystem.allowWrite in ~/.claude/settings.json: {json.dumps(want)}")
+    return _line("sandbox", "ok", f"Claude Code's Bash sandbox is on; Cupid's data folder is writable ({data})", "")
+
+
 def claude_version_row() -> dict:
     exe = shutil.which("claude")
     if not exe:
@@ -423,6 +466,11 @@ def health(root: Path) -> list[dict]:
                       "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
                                                   '"<their words>". ' + C.trust_hint(root)))
     allow = merged(root)[0].get("allow_agents") or []
+    rows.append(sandbox_row(root))
+    fmt = merged(root)[0].get("handoff_format") or "auto"
+    rows.append(_line("handoff format", "ok", f"{fmt}: how Work reports to the helper and Test"
+                      + (" (auto: the role file's key: value lines)" if fmt == "auto" else "")
+                      + "; Lead always talks to you in English", ""))
     env = merged(root)[0].get("check_env") or []
     rows.append(_line("check env", "ok", ("checks also see: " + ", ".join(env)) if env else
                       "checks see a short allowlist of variables, not your whole environment "

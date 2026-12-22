@@ -479,6 +479,30 @@ def run_meta(rd: Path) -> dict:
 MIGRATIONS = {0: lambda m: None}  # 0 -> 1 only adds the version field; later layouts add a step here
 
 
+def token_report(rd: Path) -> dict:
+    """Tokens per role and Lead's tokens per stage, from tokens.json: what a PC run measures before deciding on a
+    fresh Lead per step, and what an A/B of handoff formats compares."""
+    tok = read_json(rd / "tokens.json", {}) or {}
+    roles: dict = {}
+    for key, e in tok.items():
+        if not isinstance(e, dict):
+            continue
+        r_ = roles.setdefault(e.get("role", "?"), {"calls": 0, "total": 0, "output": 0, "cache_read": 0})
+        r_["calls"] += 1
+        for k in ("total", "output", "cache_read"):
+            r_[k] += int(e.get(k) or 0)
+    stages, prev = [], 0
+    for p in (read_json(rd / "lead-timeline.json", {}) or {}).get("points", []):
+        stages.append({"until": p.get("after"), "step": p.get("step"), "lead_tokens": max(0, int(p.get("lead_total", 0)) - prev)})
+        prev = max(prev, int(p.get("lead_total", 0)))
+    lead_total = roles.get("lead", {}).get("total", 0)
+    if stages and lead_total > prev:
+        stages.append({"until": "end", "step": run_meta(rd).get("step", ""), "lead_tokens": lead_total - prev})
+    meta = run_meta(rd)
+    return {"run": rd.name, "handoff_format": meta.get("handoff_format", "auto"), "roles": roles,
+            "lead_stages": stages, "total": sum(v["total"] for v in roles.values())}
+
+
 def state_migrate(root: Path) -> int:
     """Bring every run's run.json up to this helper's schema, one step at a time, and log each step."""
     done = []
@@ -766,7 +790,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         side = task_side_effects(rd).get(task) or "none"
         return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
-                f"commit with: {commit_command(wt, task, n)}; files changed for the report: "
+                f"commit with: {commit_command(wt, task, n)}; {report_format(meta)}files changed for the report: "
                 f'cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
@@ -809,7 +833,7 @@ def collect_lessons(rd: Path) -> list[dict]:
         for prob in (read_json(f, {}) or {}).get("problems") or []:
             out.append({"role": "helper", "what": prob, "why": "found by cupid verdict run", "source": f"evidence/{f.name}"})
     for f in sorted((rd / "work").glob("*.md")):
-        text = f.read_text(encoding="utf-8", errors="replace")
+        text = read_work_report(f)
         if text.lstrip().startswith("BLOCKED"):
             out.append({"role": "work", "what": "BLOCKED", "why": " ".join(text.split())[8:200], "source": f"work/{f.name}"})
         for line in re.findall(r"^issue:\s*(.+)$", text, flags=re.M):
@@ -1072,6 +1096,13 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "tokens":  # the active run, or a named one: cupid state tokens [run]
+        st = read_json(state_file(root), {}) or {}
+        name = a.slug or st.get("active") or st.get("last")
+        if not name or not re.fullmatch(r"[\w.-]+", name) or not (cupid_dir(root) / "runs" / name).is_dir():
+            die("no run to report on: cupid state tokens <run>")
+        out(token_report(cupid_dir(root) / "runs" / name))
+        return 0
     if sub == "rollback":  # after the run ended: takes the run name, defaults to the last one
         return state_rollback(root, a)
     if sub == "migrate":
@@ -1185,7 +1216,8 @@ def state_init(root: Path, a) -> int:
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
         (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief",
-                "schema_version": SCHEMA_VERSION}
+                "schema_version": SCHEMA_VERSION,
+                "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto"}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
@@ -1237,6 +1269,10 @@ def state_preflight(root: Path, rd: Path) -> int:
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
+    import cupid_doctor
+    sb = cupid_doctor.sandbox_row(root)
+    if sb["status"] != "ok":  # the user asked for the sandbox: a run without it would be weaker than they think
+        add("sandbox", False, sb["detail"], sb["fix"])
     ok = all(c["ok"] for c in checks)
     out({"ok": ok, "checks": checks})
     return 0 if ok else 1
@@ -1874,7 +1910,7 @@ def work_report_commit(rd: Path, task: str) -> str | None:
                      key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
     if not reports:
         return None
-    m = re.search(r"^commit:\s*([0-9a-f]{7,40})", reports[-1].read_text(encoding="utf-8", errors="replace"), re.M)
+    m = re.search(r"^commit:\s*`?([0-9a-f]{7,40})", read_work_report(reports[-1]), re.M)
     return m.group(1) if m else None
 
 
@@ -1899,6 +1935,117 @@ NOT_A_DEP = {"name", "version", "description", "main", "module", "types", "licen
              "python", "requires-python", "rust-version", "edition", "go", "type", "packagemanager"}
 
 
+HANDOFF_FORMATS = ("auto", "english", "yaml", "json")  # role-to-role reports; Lead always talks to the user in English
+HANDOFF_EXAMPLE = {
+    "english": "commit: <sha> / files changed: a.py, b.py / not done: none (one `key: value` per line)",
+    "yaml": "commit: <sha> / files_changed: [then one `- a.py` line per file] / not_done: none",
+    "json": '{"commit": "<sha>", "files_changed": ["a.py"], "commands_run": ["pytest -> exit 0"], "not_done": "none"}',
+}
+REPORT_KEYS = {"commit", "files changed", "commands run", "not done", "skills read", "side effects", "issue", "issues",
+               "ficent", "evidence"}
+_REPORT_KEY = re.compile(r"^([A-Za-z][\w -]{0,40}?)\s*:\s*(.*)$")
+
+
+def _report_key(k: str) -> str:
+    """files_changed, Files-Changed and "files changed" are one key. Only the first separator after "evidence" is
+    loosened, so an evidence key like ui_shot keeps its own name."""
+    k = k.strip().strip('"\'')
+    m = re.match(r"(?i)evidence[\s_-]+(\S.*)$", k)
+    if m:
+        return "evidence " + m.group(1).strip()
+    return re.sub(r"[\s_-]+", " ", k).lower()
+
+
+def _report_value(v) -> str:
+    if isinstance(v, list):
+        return ", ".join(str(x).strip() for x in v) if v else "none"
+    if isinstance(v, bool) or v is None:
+        return {True: "done", False: "not-done", None: "none"}[v]
+    return str(v).strip().strip('"\'').strip()
+
+
+def canonical_report(text: str) -> str:
+    """Work's report in any handoff format (English `key: value`, YAML, JSON, fenced or not) as the canonical
+    `key: value` lines every check reads. Tolerant on purpose: a weak model's format slip is not a failed try.
+    Anything it can't place stays as it was, so a BLOCKED report or prose still reads the same."""
+    body = text.strip()
+    fence = re.match(r"^```[\w-]*\s*\n(.*?)\n```\s*$", body, flags=re.S)
+    if fence:
+        body = fence.group(1).strip()
+    data = None
+    if body.startswith("{"):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+    out: list[str] = []
+    if isinstance(data, dict):
+        for k, v in data.items():
+            key = _report_key(str(k))
+            if key not in REPORT_KEYS and not key.startswith("evidence "):
+                key = str(k)
+            if key == "evidence" and isinstance(v, dict):
+                out += [f"evidence {ek}: {_report_value(ev)}" for ek, ev in v.items()]
+            elif key in ("commands run", "issue", "issues", "ficent") and isinstance(v, list):
+                if key == "commands run":
+                    out.append("commands run:")
+                    out += [f"- {_report_value(x)}" for x in v]
+                else:
+                    out += [f"{'issue' if key == 'issues' else key}: {_report_value(x)}" for x in v]
+            else:
+                out.append(f"{key}: {_report_value(v)}")
+        return "\n".join(out) + "\n"
+    lines = body.splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m = _REPORT_KEY.match(ln) if ln[:1].strip() else None
+        if not m or ln.lstrip().startswith("-"):
+            out.append(ln)
+            i += 1
+            continue
+        key, val = _report_key(m.group(1)), m.group(2).strip()
+        if key not in REPORT_KEYS and not key.startswith("evidence "):  # BLOCKED: ..., prose: left as written
+            out.append(ln)
+            i += 1
+            continue
+        if val.startswith("[") and val.endswith("]"):  # YAML flow list: [a.py, b.py]
+            val = ", ".join(x.strip().strip('"\'') for x in val[1:-1].split(",") if x.strip()) or "none"
+        j, items, pairs = i + 1, [], []
+        if not val:  # a YAML block: indented "- item" lines, or indented "name: path" pairs under evidence
+            while j < len(lines) and lines[j][:1] in (" ", "\t", "-") and lines[j].strip():
+                sub = lines[j].strip()
+                if sub.startswith("- "):
+                    items.append(sub[2:].strip())
+                elif key == "evidence" and _REPORT_KEY.match(sub):
+                    pm = _REPORT_KEY.match(sub)
+                    pairs.append(f"evidence {pm.group(1).strip()}: {_report_value(pm.group(2))}")
+                else:
+                    break
+                j += 1
+        if pairs:
+            out += pairs
+        elif key == "commands run":
+            out.append("commands run:")
+            out += [f"- {x}" for x in items]
+        elif key in ("issue", "issues", "ficent") and items:
+            out += [f"{'issue' if key == 'issues' else key}: {x}" for x in items]
+        else:
+            out.append(f"{key}: {_report_value(val) if val else (', '.join(items) if items else '')}".rstrip())
+        i = j if (items or pairs) else i + 1
+    return "\n".join(out) + "\n"
+
+
+def report_format(meta: dict) -> str:
+    """The packet line naming Work's report format. Auto names none: Work writes the format its role file shows."""
+    fmt = meta.get("handoff_format") or "auto"
+    return f"report format: {fmt}, e.g. {HANDOFF_EXAMPLE[fmt]}; " if fmt in HANDOFF_EXAMPLE else ""
+
+
+def read_work_report(f: Path) -> str:
+    return canonical_report(f.read_text(encoding="utf-8", errors="replace"))
+
+
 def counted_fails(rd: Path, task: str) -> int:
     """FAILs that count toward the 3 tries (D5). One whose checks all passed and whose only evidence problems were
     Work's report format doesn't count: fixing a typo in the report must not cost correct code a try."""
@@ -1920,7 +2067,7 @@ def kept_names(rd: Path) -> set[str]:
     """`ficent: keep <name>` lines in Work's reports: names Work says are used in ways the check can't see."""
     out = set()
     for f in (rd / "work").glob("*.md"):
-        for m in re.finditer(r"^ficent:\s*keep\s+([A-Za-z_][\w.]*)", f.read_text(encoding="utf-8", errors="replace"), re.M):
+        for m in re.finditer(r"^ficent:\s*keep\s+([A-Za-z_][\w.]*)", read_work_report(f), re.M):
             out.add(m.group(1).split(".")[-1])
     return out
 
@@ -2341,7 +2488,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if task != RUN_TASK:
         report = sorted((rd / "work").glob(f"{task}-*.md"),
                         key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
-        text = report[-1].read_text(encoding="utf-8", errors="replace") if report else ""
+        text = read_work_report(report[-1]) if report else ""
         if not report:
             problems.append(f"no Work report for {task} (work/{task}-<try>.md)")
         elif not re.search(r"^commit:\s*\S+", text, flags=re.M):
@@ -3086,7 +3233,8 @@ ROLE_FILES = {  # what each role may write inside the active run folder; helper-
     "brain": {"notes.md", "spec.md", "tasks.md", "touch.txt", "skills.txt", "deps.txt", "review.md", "backlog.md"},
     "test": set(), "digger": set(), "work": set(),
 }
-HELPER_FILES = {"run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json"}
+HELPER_FILES = {"run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
+                "lead-timeline.json"}
 
 
 def run_write_allowed(role: str, target: Path, rd: Path) -> str | None:
@@ -3168,6 +3316,7 @@ BASH_WRITES = re.compile(r"(\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+(-\w*\s+)*-i|\b
                          r"\b(python3?|py|node|perl|ruby)\b.*\b(write|dump|unlink|rename|replace|remove|truncate|"
                          r"writeFile|appendFile|rmSync|copyfile|move)\w*)")
 GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
+                     "lead-timeline.json",
                      "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
 
 
@@ -3333,7 +3482,6 @@ def record_tokens(rd: Path, key: str, role: str, usage: dict | None) -> None:
         log_line("hooks.log", f"tokens for {key} not recorded: {e}")
 
 
-LEAD_TOKENS_EVERY = 60  # seconds between re-reads of Lead's transcript at subagent stops
 
 
 def hook_subagent_stop(event: dict, root: Path) -> int:
@@ -3348,14 +3496,15 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
     if role_of(event) and event.get("session_id") and event.get("transcript_path"):  # a Cupid role: Lead's session
         key = f"lead:{event['session_id']}"
-        prev = (read_json(rd / "tokens.json", {}) or {}).get(key, {})
-        try:  # re-reading Lead's whole transcript on every parallel stop is slow: once a minute is plenty
-            fresh = prev.get("at") and time.time() - _dt.datetime.fromisoformat(
-                prev["at"].replace("Z", "+00:00")).timestamp() < LEAD_TOKENS_EVERY
-        except ValueError:
-            fresh = False
-        if not fresh:
-            record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache"))
+        usage = transcript_usage(event.get("transcript_path"), rd / ".tokens-cache")
+        record_tokens(rd, key, "lead", usage)
+        if usage:  # a point on Lead's timeline: what Lead had spent when this role finished, at which step
+            point = {"at": now(), "after": role_of(event), "step": run_meta(rd).get("step", ""),
+                     "lead_total": usage.get("total", 0)}
+            try:
+                update_json(rd / "lead-timeline.json", lambda d: d.setdefault("points", []).append(point))
+            except LockTimeout as e:
+                log_line("hooks.log", f"lead timeline not recorded: {e}")
     if role_of(event) != "test":
         return 0
     marker = rd / ".verdicts-checked"
@@ -3518,7 +3667,7 @@ def main(argv=None) -> int:
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
-                                              "cache", "compress", "nudge", "rollback", "migrate"])
+                                              "cache", "compress", "nudge", "rollback", "migrate", "tokens"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])

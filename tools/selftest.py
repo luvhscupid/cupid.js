@@ -2953,5 +2953,117 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
 
 
+class TokenAndSandboxTests(unittest.TestCase):
+    """0.4.13: Lead's tokens per stage (what a PC run measures before a fresh Lead per step) and the opt-in sandbox."""
+
+    def setUp(self):
+        self.p = Project()
+        self.cfg = self.p.tmp / "claude-config"
+        self.cfg.mkdir()
+        self.p.env["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+
+    def tearDown(self):
+        self.p.close()
+
+    def stop(self, role, agent, lead_total):
+        tr = self.p.tmp / f"lead-{lead_total}.jsonl"
+        tr.write_text(json.dumps({"message": {"id": f"m{lead_total}", "usage": {"input_tokens": lead_total,
+                                                                               "output_tokens": 0}}}))
+        ev = {"hook_event_name": "SubagentStop", "agent_id": agent, "agent_type": f"js:{role}", "session_id": "s1",
+              "transcript_path": str(tr)}
+        self.assertEqual(self.p.hook("subagent-stop", ev).returncode, 0)
+
+    def test_lead_tokens_per_stage(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.stop("brain", "b1", 100)
+        self.stop("test", "t1", 250)
+        self.stop("work", "w1", 400)
+        pts = json.loads((self.p.run / "lead-timeline.json").read_text())["points"]
+        self.assertEqual([x["after"] for x in pts], ["brain", "test", "work"])
+        r = self.p.cupid("state", "tokens")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual([s["lead_tokens"] for s in rep["lead_stages"]], [100, 150, 150])
+        self.assertEqual(rep["roles"]["lead"]["total"], 400)
+        self.assertEqual(rep["handoff_format"], "auto")
+        self.assertNotEqual(self.p.cupid("state", "tokens", "nope").returncode, 0)
+
+    def test_nobody_edits_the_timeline(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        f = self.p.run / "lead-timeline.json"
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
+              "tool_input": {"file_path": str(f)}}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+    def row(self):
+        d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+        return next(r for r in d["health"] if r["name"] == "sandbox")
+
+    def test_sandbox_is_off_by_default_and_checked_when_on(self):
+        self.assertEqual(self.row()["status"], "ok")
+        self.assertIn("off", self.row()["detail"])
+        self.assertEqual(self.p.cupid("state", "settings", "set", "sandbox", "on", "--project").returncode, 0)
+        if os.name == "nt":  # Claude Code's sandbox doesn't run on native Windows
+            self.assertEqual(self.row()["status"], "broken")
+            return
+        self.assertEqual(self.row()["status"], "missing")  # not enabled in Claude Code
+        (self.cfg / "settings.json").write_text(json.dumps({"sandbox": {"enabled": True}}))
+        self.assertIn("data folder", self.row()["detail"])  # enabled, but the seal folder isn't writable
+        self.assertEqual(self.row()["status"], "missing")
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertFalse(checks["sandbox"]["ok"])
+        (self.cfg / "settings.json").write_text(json.dumps(
+            {"sandbox": {"enabled": True, "filesystem": {"allowWrite": [str(self.p.data)]}}}))
+        self.assertEqual(self.row()["status"], "ok")
+        checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
+        self.assertNotIn("sandbox", checks)
+        self.assertNotEqual(self.p.cupid("state", "settings", "set", "sandbox", "maybe", "--project").returncode, 0)
+
+
+class HandoffFormatTests(unittest.TestCase):
+    """0.4.13: Work may report in English, YAML or JSON; the helper reads all three the same way."""
+
+    REPORTS = {
+        "english": "commit: {h}\nfiles changed: {f}\ncommands run:\n- pytest -> exit 0\nnot done: none\n",
+        "yaml": "commit: '{h}'\nfiles_changed:\n{fy}\ncommands_run:\n  - pytest -> exit 0\nnot_done: none\n",
+        "json": '```json\n{{"commit": "{h}", "files_changed": {fj}, "commands_run": ["pytest -> exit 0"], '
+                '"not_done": "none"}}\n```\n',
+    }
+
+    def test_every_format_reads_the_same(self):
+        import cupid_cli as C
+        h, files = "abc1234", ["src/a.py", "tests/t.py"]
+        got = {k: C.canonical_report(v.format(h=h, f=", ".join(files), fy="\n".join(f"  - {x}" for x in files),
+                                              fj=json.dumps(files)))
+               for k, v in self.REPORTS.items()}
+        self.assertEqual(got["english"], got["yaml"])
+        self.assertEqual(got["english"], got["json"])
+        self.assertIn("files changed: src/a.py, tests/t.py", got["json"])
+        self.assertEqual(C.canonical_report("BLOCKED: commit refused\nran: git commit\n"),
+                         "BLOCKED: commit refused\nran: git commit\n")  # unknown keys stay as written
+        y = C.canonical_report("evidence:\n  ui_shot: work/s.png\nissues:\n  - a | b | c\n")
+        self.assertIn("evidence ui_shot: work/s.png", y)  # an evidence key keeps its own name
+        self.assertIn("issue: a | b | c", y)
+        self.assertIn("evidence ui_shot: w.png", C.canonical_report('{"evidence": {"ui_shot": "w.png"}}'))
+
+    def test_a_json_report_passes_the_real_check(self):
+        p = Project()
+        self.addCleanup(p.close)
+        self.assertEqual(p.cupid("state", "settings", "set", "handoff_format", "json", "--project").returncode, 0)
+        self.assertNotEqual(p.cupid("state", "settings", "set", "handoff_format", "klingon", "--project").returncode, 0)
+        rd, wt = p.exec_run()
+        self.assertEqual(json.loads((rd / "run.json").read_text())["handoff_format"], "json")
+        import cupid_cli
+        head = p.git("rev-parse", "HEAD", cwd=wt)
+        files = p.git("diff", "--name-only", json.loads((rd / "run.json").read_text())["base"], "HEAD", cwd=wt).split()
+        (rd / "work" / "T1-1.md").write_text(json.dumps({"commit": head, "files_changed": files, "not_done": "none"}))
+        self.assertEqual(p.evidence()["problems"], [])
+        (rd / "work" / "T1-1.md").write_text(json.dumps({"commit": head, "files_changed": ["other.py"]}))
+        self.assertIn("disagree on the files changed", " ".join(p.evidence()["problems"]))
+        self.assertIn("report format: json", cupid_cli.report_format(json.loads((rd / "run.json").read_text())))
+        self.assertEqual(cupid_cli.report_format({"handoff_format": "auto"}), "")  # auto: today's packet, unchanged
+
+
 if __name__ == "__main__":
     unittest.main()
