@@ -514,3 +514,16 @@ GPT scored 0.4.9 at 7.5 and traced three holes in the code without running them.
 - **F03, a README mention as a use:** real. `.md` and `.txt` counted in the dead-code word search. Documentation no longer counts; config and entry points (toml, cfg, ini, json, yaml, sh) still do.
 - **Approvals:** GPT's point stands and is now in the spec in plain words: the helper records the user's words, it can't prove a person typed them. Not new; it's the known Bash limit.
 - **Loosenings:** none.
+
+---
+
+## Cycle 21 (Dec 22, 2026): dishonest agents (0.4.11)
+
+GPT's CouncilFlow review asked for tests that play a dishonest agent, not only an honest one. The user wants Cupid.js past CouncilFlow's 8.7.
+
+- **`AdversarialTests`:** 11 tests, each a role trying to make the helper accept unearned work: Bash writes to the locks, evidence, verdicts or seal; edit-tool writes to them; writing out of the worktree through a link; committing a link out of the project; a forged PASS; rewritten evidence with a recomputed hash; checks edited after the lock; code changed after the verdict; a check that edits the code; FAIL rewritten as PASS; re-locking or skipping without the user. Each asserts prevented or detected.
+- **Bash guard:** role-scope now also gets Bash calls (still five hook commands, one more matcher). During a run it refuses a write to a helper-owned file or the seal; with no run the launcher answers in bash, so ordinary Bash calls cost nothing. Best effort by design: a shell can't be parsed reliably. Reads, `2>/dev/null` and `python -c` that only reads stay allowed, because a false refusal stalls a weak model.
+- **Links:** the evidence run refuses a committed symbolic link that points out of the project.
+- **`docs/threat-model.md`:** who is trusted, every attack with prevented, detected or open, and the test that plays it.
+- **The user's decisions on the gap list:** no separate trusted process for the seal (setup ease); yes to approvals that must match a real user message (a sixth hook); yes to a fresh Lead per step after a per-stage token measurement on the PC; yes to Claude Code's sandbox as an opt-in setting until a PC test proves it.
+- **Loosenings:** none.
