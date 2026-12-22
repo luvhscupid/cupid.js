@@ -239,6 +239,13 @@ def now() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def close_window(meta: dict) -> None:
+    """End the run's current stretch (0.6.1): Lead's tokens after it belong to whatever the chat does next."""
+    w = meta.get("windows")
+    if w and w[-1] and len(w[-1]) > 1 and w[-1][1] is None:
+        w[-1][1] = meta.get("ended") or now()
+
+
 def read_json(p: Path, default=None):
     try:
         return json.loads(p.read_text(encoding="utf-8"))
@@ -1049,6 +1056,19 @@ SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (
                    "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
 
 
+def codanna_index(root: Path) -> tuple[str, str, str]:
+    """Whose Codanna index this project gets (0.6.1). Codanna looks for `.codanna` in the folder and then up through
+    its parents, so a project without its own index silently reads a parent folder's, which may point at other or
+    deleted files. Returns (ok | broken | missing, what was found, the fix)."""
+    fix = f'in {root}: codanna init, then codanna index .'
+    if (root / ".codanna").is_dir():
+        return "ok", "this project's own index (.codanna)", ""
+    for p in root.parents:
+        if (p / ".codanna").is_dir():
+            return "broken", (f"no index here, so Codanna uses the one in {p}, built for other files"), fix
+    return "missing", "no index in this project yet", fix
+
+
 def run_skills(rd: Path) -> list[str]:
     f = rd / "skills.txt"
     return [s.strip() for s in f.read_text(encoding="utf-8").splitlines() if s.strip()] if f.exists() else []
@@ -1219,6 +1239,7 @@ def cmd_state(a) -> int:
         save_meta(rd, meta)
     elif sub == "end":
         meta.update(status=a.status, ended=now())
+        close_window(meta)
         save_meta(rd, meta)
         write_json(state_file(root), {"active": None, "last": meta["id"]})
         if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
@@ -1273,6 +1294,7 @@ def state_init(root: Path, a) -> int:
     if cur and getattr(a, "new", False) and not a.resume:  # a new request: the old run is kept, marked abandoned
         m = run_meta(cur)
         m.update(status="abandoned", ended=now(), reason="a new /js:exec request replaced it")
+        close_window(m)
         save_meta(cur, m)
         write_json(state_file(root), {"active": None, "last": m["id"]})
         cur = None
@@ -1299,6 +1321,8 @@ def state_init(root: Path, a) -> int:
         if a.approved:
             meta.setdefault("log", []).append({"at": now(), "step": f"resumed on the user's word: {a.approved}"})
         meta.update(mode=a.mode or "exec", status="active", resumed=now())
+        meta.setdefault("windows", [[meta.get("started"), meta.get("ended")]] if meta.get("started") else [])
+        meta["windows"].append([meta["resumed"], None])
     else:
         if not a.slug:
             die("give a slug: cupid state init <slug> --mode think|exec", 2)
@@ -1313,6 +1337,7 @@ def state_init(root: Path, a) -> int:
                 "schema_version": SCHEMA_VERSION, "data_id": data_id(), "cupid_version": cupid_doctor.plugin_version(),
                 "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto",
                 "write_less": cupid_doctor.merged(root)[0].get("write_less", True) is not False}
+        meta["windows"] = [[meta["started"], None]]  # Lead's tokens count from here (0.6.1)
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
@@ -1361,6 +1386,10 @@ def state_preflight(root: Path, rd: Path) -> int:
             continue
         add(tool, bool(found), found or "not on PATH or installed as a Claude Code plugin",
             "" if found else fix + f"; or, on the user's word, cupid state skip {tool} --reason \"...\"")
+    if find_tool("codanna") and "codanna" not in skipped:
+        st, what, fix = codanna_index(root)
+        add("codanna index", st == "ok", what, "" if st == "ok" else
+            fix + "; or, on the user's word, cupid state skip codanna --reason \"...\"")
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
@@ -1656,7 +1685,7 @@ def state_rollback(root: Path, a) -> int:
         die(f'rolling back {name} reverts merge {mc[:8]} on your branch: cupid state rollback {name} '
             '--approved "<their words>"', 2)
     r = subprocess.run(["git", *identity_args(root, MERGE_IDENTITY), "revert", "-m", "1", "--no-edit", mc],
-                       cwd=str(root), capture_output=True, text=True)
+                       cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         subprocess.run(["git", "revert", "--abort"], cwd=str(root), capture_output=True)
         die(f"git revert stopped (conflict with later commits?), nothing changed: {r.stderr.strip()[:300]}")
@@ -1746,7 +1775,8 @@ def cmd_tidy(a) -> int:
             continue
         wt_notes[str(wt)] = "clean; --apply removes it (the run branch keeps the commits)"
         if a.apply:
-            r = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=str(root), capture_output=True, text=True)
+            r = subprocess.run(["git", "worktree", "remove", str(wt)], cwd=str(root), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 removed.append(str(wt))
             else:
@@ -1945,6 +1975,12 @@ from cupid_verdict import (  # noqa: E402,F401
     current_touch_sha,
     lock_touch,
     lock_skill,
+    skill_ref,
+    untested,
+    untested_text,
+    unread_code,
+    skill_fetch,
+    skill_adopt,
     cmd_lock,
     verify_accept,
     touch_globs,
@@ -2110,6 +2146,8 @@ def approval_action(a) -> str | None:
         return "lock spec"
     if cmd == "lock" and sub == "checks" and getattr(a, "force", False):
         return "lock checks --force"
+    if cmd == "lock" and sub == "skill" and getattr(a, "adopt", None) and a.path:
+        return "lock skill --adopt " + a.path.strip()
     if cmd == "lock" and sub == "touch" and a.path:
         return "lock touch " + a.path.strip().replace("\\", "/")
     if cmd == "verdict" and sub == "run" and getattr(a, "extra_try", False):
@@ -2287,7 +2325,19 @@ def cmd_hook(a) -> int:
 _ARGS = None
 
 
+def utf8_stdio() -> None:
+    """Claude Code sends hook events and reads output as UTF-8. On a Windows PC the system encoding is often cp1252,
+    so a prompt with an emoji or an accent was read wrong (a yes in emoji didn't count) and printing one could crash
+    (0.6.1). Every stream is UTF-8 whatever the system says; a byte that isn't UTF-8 becomes a replacement mark."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv=None) -> int:
+    utf8_stdio()
     ap = argparse.ArgumentParser(prog="cupid", description="Cupid.js helpers")
     sp = ap.add_subparsers(dest="cmd", required=True)
 
@@ -2326,6 +2376,9 @@ def main(argv=None) -> int:
     lk.add_argument("--roles")
     lk.add_argument("--verify", action="store_true")
     lk.add_argument("--force", action="store_true")
+    lk.add_argument("--fetch", action="store_true", help="skill: copy a source into quarantine and list it")
+    lk.add_argument("--adopt", help="skill: on the user's yes, move it from quarantine with this adapter file")
+    lk.add_argument("--name", help="skill: the name to quarantine it under")
     lk.set_defaults(fn=cmd_lock)
 
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")

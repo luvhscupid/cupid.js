@@ -325,7 +325,13 @@ def write_recap(root: Path, rd: Path, meta: dict) -> Path:
             fixed = " and Work fixed it" if task in passes else ", and it isn't fixed yet"
             lines.append(f"Test caught {n} failing {'try' if n == 1 else 'tries'} on {task}{fixed}.")
         if "RUN" in passes:
-            lines.append("The run verdict says verified" + (", and it's merged." if meta.get("merged") else "."))
+            lines.append("The locked checks passed" + (", and it's merged." if meta.get("merged") else "."))
+            gaps = C.untested(rd, rd.parent.parent.parent)  # rd is <project>/.cupid/runs/<run>
+            if gaps and gaps["manual"]:
+                lines.append("Not tested for real yet (yours to check): " +
+                             ", ".join(f"{m['id']} ({m['why']})" for m in gaps["manual"][:4]) + ".")
+            if gaps and gaps["unread"]:
+                lines.append("Never loaded by anything: " + ", ".join(gaps["unread"][:4]) + ".")
         elif status in ("failed", "stopped", "abandoned"):
             lines.append(f"The run ended {status}; the lessons list says what to change next time.")
         skips = C.degraded(meta, rd)
@@ -479,7 +485,7 @@ def health(root: Path) -> list[dict]:
     try:
         h.mkdir(parents=True, exist_ok=True)
         probe = h / ".doctor-probe"
-        probe.write_text("ok")
+        probe.write_text("ok", encoding="utf-8")
         probe.unlink()
         rows.append(_line("home", "ok", str(h) + ("" if h == C.base_data_dir() else f" (data folder {C.base_data_dir()})"),
                           value=str(h)))
@@ -491,6 +497,11 @@ def health(root: Path) -> list[dict]:
         rows.append(_line(t, "ok" if found else "missing", found or "not on PATH or installed as a plugin",
                           "" if found else tool_fix(t), value="found" if found else "not found",
                           step="" if found else f"install {t}"))
+        if t == "codanna" and found:  # 0.6.1: an index from a parent folder reads other (maybe deleted) files
+            st, what, fix = C.codanna_index(root)
+            rows.append(_line("codanna index", st, what + ("" if st == "ok" else
+                              "; two chats serving one index can also fail to connect"),
+                              fix, value="this project" if st == "ok" else st))
     rows.append(commit_permission_row(root))
     rows.append(trusted_row(root))
     allow = merged(root)[0].get("allow_agents") or []
@@ -648,8 +659,12 @@ def tool_rows() -> list[dict]:
     for name, t in TOOLS.items():
         if "skill" in t:
             found = next((k for k in reg if t["skill"] in k.lower()), None)
-            rows.append({"name": name, "what": t["what"], "status": "installed" if found else "missing",
-                         "version": "", "install": None, "guide": t["guide"]})
+            plug = None if found else C.installed_plugin(t["skill"])  # 0.6.1: a Claude Code plugin counts too
+            rows.append({"name": name, "what": t["what"], "status": "installed" if found or plug else "missing",
+                         "version": "Claude Code plugin" if plug else "", "install": None,
+                         "guide": ("a Claude Code plugin: Claude Code offers its skills in every session, Work's "
+                                   "included; Cupid doesn't put it in Work's packet. To have it in the packet, add it "
+                                   "with /js:install too") if plug else t["guide"]})
             continue
         found = C.find_tool(t["bin"])
         on_path = shutil.which(t["bin"])

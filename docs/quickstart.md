@@ -33,7 +33,7 @@ Lead is the main session, so it runs on whatever model you start Claude Code wit
 claude --model haiku
 ```
 
-Leave the other roles on `auto` in `/js:doctor`. A task Brain sizes as large moves Work and Test up to Sonnet by itself.
+Leave the other roles on `auto` in `/js:doctor`. If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index .` in the project folder. A task Brain sizes as large moves Work and Test up to Sonnet by itself.
 
 ## 4. Make a small fix
 
@@ -50,7 +50,7 @@ What happens, in order:
 5. The helper runs the checks and records the evidence. Test judges it.
 6. A run verdict on the final tree. If it's valid, the helper merges.
 
-At the end Lead quotes the verdict, lists anything that needs your eyes, and shows tokens per role.
+At the end Lead says "checks passed", lists what wasn't tested for real (anything that needs your eyes, and changed code nothing ran), and shows tokens per role. Start the next run in a new chat, so Lead begins with an empty context.
 
 ## 5. Bigger work
 

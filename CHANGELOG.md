@@ -2,7 +2,20 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.6.0 (Dec 22, 2026), cycle 35
+## 0.6.1 (Dec 22, 2026), cycle 36
+Seven fixes from building a real app with 0.6.0.
+- Lead's tokens count only while a run is open, so earlier chat and earlier runs in the same chat no longer inflate a run's number. A stopped and resumed run counts each open stretch.
+- `/js:install` works during a run: the helper copies the skill into quarantine (a folder or a git source), lists its scripts and risky lines, and on your yes moves it in unedited with Cupid's adapter. The guard that blocks direct copies stays.
+- Preflight and doctor want the project's own Codanna index, not a parent folder's, and show the exact fix. You can still skip Codanna.
+- `skills read: skills/<name>` counts as reading `<name>`.
+- A task whose criteria are all manual is refused when the spec is locked, because it could never pass.
+- A passed run says "checks passed" and names what wasn't tested for real: manual criteria and changed code nothing ran or parsed, such as a Lua script.
+- Claude can start `/js:think` and `/js:exec` right after you say yes, and think goes on into exec itself. Lead suggests a new chat per run, and `/js:exec` straight away for a one-task fix.
+- On a Windows PC whose system encoding is cp1252, the helper now reads hook events and prints as UTF-8, so a reply with an emoji or an accent counts as typed and printing one can't crash. Git output is read as UTF-8 too.
+- Doctor shows Ponytail as installed when it's a Claude Code plugin, and says Cupid doesn't put it in Work's packet unless it's also added with `/js:install`.
+- The self-tests pass on a PC like yours: they read and write UTF-8, never see the machine's own Claude Code plugins, and skip the two symlink tests with a reason where Windows refuses symlinks, covering that guard with a junction instead.
+
+## 0.6.0 (Dec 22, 2026), cycle 35, merge commit 855f636
 - Write less: Work's task packet asks four questions before code is added (does a criterion need it, is it already in the project, does the standard library or a declared package do it, what's the smallest change that passes), keeping the input checks, error handling and security the criteria need. About 70 tokens a packet. On by default; `cupid state settings set write_less off` turns it off, and doctor's Settings tab has a switch for it.
 - The dead-code check reads JavaScript and TypeScript. It blocks only names nothing can reach (a module's own name, not exported, written once in its file, no eval) and shows you the rest instead.
 - A new function that repeats one already in the project is shown to you before the merge.

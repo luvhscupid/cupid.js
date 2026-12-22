@@ -1,8 +1,7 @@
 ---
 name: exec
-description: Execute a frozen Cupid.js spec. Preflight, staleness check, worktree, spec check and red-first lock by Test, Work builds task by task, the helper records evidence and Test judges it, a run verdict on the final tree gates the merge. Use when the user types /js:exec.
+description: Execute a frozen Cupid.js spec. Preflight, staleness check, worktree, spec check and red-first lock by Test, Work builds task by task, the helper records evidence and Test judges it, a run verdict on the final tree gates the merge. Start it when the user types /js:exec, when /js:think ends with their "execute now", or right after they say yes to your offer to run a fix through Cupid.js. Never start it on your own for ordinary chat or code help; nothing is built before the user's yes to the frozen spec.
 argument-hint: "[run id, or a small fix to make]"
-disable-model-invocation: true
 ---
 
 # /js:exec
@@ -10,6 +9,7 @@ disable-model-invocation: true
 Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 
 ## 0. Which spec
+- If this chat already holds an earlier Cupid run or a long other conversation, suggest once, in a line, a new chat for this run (Lead re-reads the whole chat every turn). Go on here if the user prefers.
 - A saved run: `cupid state init --resume <run>` (or the run /js:think just froze).
 - A new request from the user while an unfinished run is active: `cupid state init <slug> --mode exec --new` (the old run is kept, marked abandoned). If the active run changed in the last 10 minutes, `--new` refuses: another window may still be using it. Ask the user, and only on their yes add `--force`. Resuming an unfinished run is only on the user's word: `--resume <run> --approved "<their words>"`.
 - A /js:read report: it is input, not a spec. Open a run, give Brain the report path, and Brain writes the spec (D8 flow below). Test never judges a spec Test wrote.
@@ -44,8 +44,8 @@ If preflight reports the code changed since the spec was frozen, send the spec b
 
 ## 6. Run verdict, merge and summary
 - When every task has a PASS: if `cupid state next` says the final tree is the one Test already passed, run `cupid verdict reuse && cupid verdict check`. Otherwise (or if reuse refuses) a fresh Test judges the final tree with `cupid verdict run RUN` and writes `verdict/RUN-<try>.json` covering every criterion. Task verdicts are the path; the run verdict is the proof.
-- `cupid verdict check` must report `verified`. Then `cupid state merge`. It refuses if your branch moved or has uncommitted changes; offer the user `cupid state rebase` (then a new run verdict) or waiting.
+- `cupid verdict check` must report `ok: true` ("checks passed"). Then `cupid state merge`. It refuses if your branch moved or has uncommitted changes; offer the user `cupid state rebase` (then a new run verdict) or waiting.
 - **Finalize (report only):** when every task was tiny, `cupid state merge` records the review as skipped by itself. Otherwise refresh Codanna's index (`codanna index`), then start Brain with the architecture skills if installed (`codebase-design`, `improve-codebase-architecture`): a read-only review into a file, its questions written down, never asked live. Then `cupid state finalize --review <file> [--backlog <file>] --reindexed done|unavailable`, or `--skip` for a quick run. It refuses if any code changed since the merge. A proposal the user wants becomes a new run.
-- Write `summary.md`: degraded guarantees first if any, what was built, the run verdict quoted, every `manual` criterion listed as "not verified by a check, needs your eyes", decisions you made, what wasn't done, the review's top proposals, and the tokens from `cupid state`. Tell the user.
+- Write `summary.md`: degraded guarantees first if any, what was built, the run verdict quoted, the `untested` part of `cupid verdict check` in plain words (every manual criterion as "not tested for real, needs your eyes", and any code nothing has loaded yet, like a script only ever read as text), decisions you made, what wasn't done, the review's top proposals, and the tokens from `cupid state`. Tell the user.
 - A failed run also gets `incident.md`.
 - `cupid state end --status passed|failed|stopped` writes `lessons.md` (what went wrong and why, from verdicts, evidence, Work's `issue:` lines, alerts and your logged corrections and decisions) and adds it once to `.cupid/lessons.md`. Show the user the lessons as a short "fix it?" list; a yes becomes a new run, never a silent edit. Then `cupid tidy`.

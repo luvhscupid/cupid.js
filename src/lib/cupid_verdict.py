@@ -13,6 +13,7 @@ import sys
 import cupid_cli as C
 from cupid_cli import (  # defined before cupid_cli imports this module
     CHECK_KINDS,
+    CODE_EXT,
     DEFAULT_TIMEOUT,
     LOCK_SPEC,
     MANIFESTS,
@@ -174,6 +175,8 @@ def spec_shape_problems(rd: Path) -> list[str]:
     tasks = task_criteria(rd)
     if not tasks:
         probs.append("tasks.md has no `## T1 ...` task")
+    acc = spec_section(text, "Acceptance") or ""
+    manual = {c for ln in acc.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
     body = tf.read_text(encoding="utf-8")
     for task in tasks:
         sec = re.search(rf"^#+\s*{task}\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S).group(0)
@@ -184,6 +187,10 @@ def spec_shape_problems(rd: Path) -> list[str]:
         unknown = [c for c in tasks[task] if c not in ids]
         if unknown:
             probs.append(f"{task} names criteria that aren't in `## Acceptance`: {', '.join(unknown)}")
+        elif tasks[task] and all(c in manual for c in tasks[task]):  # 0.6.1: such a task could never pass
+            probs.append(f"{task} has only manual criteria ({', '.join(tasks[task])}): a task passes only on a "
+                         "criterion a command proves, so give it one (a docs task can check its file says what it "
+                         "should) or move its manual criteria into a task that has one")
     uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
     if tasks and uncovered:
         probs.append(f"criteria no task covers: {', '.join(uncovered)}")
@@ -1209,7 +1216,7 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
         shutil.rmtree(tmp, ignore_errors=True)  # the helper's own leftover from a killed run, never project files
     _git(["worktree", "prune"], cwd=wt, check=False)
     added = subprocess.run(["git", "worktree", "add", "--detach", str(tmp), since], cwd=str(wt),
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     at = _git(["rev-parse", "HEAD"], cwd=tmp, check=False) if tmp.is_dir() else ""
     want = _git(["rev-parse", since], cwd=wt, check=False)
     try:
@@ -1359,7 +1366,7 @@ def red_first_js(rd: Path, wt: Path, since: str, js: list[str]) -> tuple[list[st
         shutil.rmtree(tmp, ignore_errors=True)
     _git(["worktree", "prune"], cwd=wt, check=False)
     added = subprocess.run(["git", "worktree", "add", "--detach", str(tmp), since], cwd=str(wt),
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     at = _git(["rev-parse", "HEAD"], cwd=tmp, check=False) if tmp.is_dir() else ""
     want = _git(["rev-parse", since], cwd=wt, check=False)
     link = None
@@ -1459,6 +1466,13 @@ def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
     if keep:
         flags.append("kept on Work's word, not checked as used: " + ", ".join(sorted(keep)[:6]))
     flags += notes[:3] + js_flags[:4] + copied_code(wt, base, files, texts)[:3]
+    try:
+        unread = unread_code(files, load_checks(rd)["checks"])
+    except (ValueError, OSError):
+        unread = []
+    if unread:  # 0.6.1: a Lua or shell file only ever read as text could still fail to load
+        flags.append("changed code no check runs and Cupid doesn't parse, so nothing has loaded it yet (run it once "
+                     "by hand, or add a check that loads it): " + ", ".join(unread[:6]))
     budget = sum(DIFF_BUDGET.get(sz, 0) for sz in task_sizes(rd).values())
     total = code_line_count(wt, base) if base else 0
     if budget and total > budget:
@@ -1570,7 +1584,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         skipped, reg = overrides(meta), registry()
         work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
         m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
-        read = {x.strip() for x in (m.group(1).split(",") if m else []) if x.strip()}
+        read = {skill_ref(x) for x in (m.group(1).split(",") if m else []) if x.strip()}
         unread = [s for s in work_skills if s not in read]
         if unread:
             problems.append(f"Work's report doesn't confirm reading required skills: {', '.join(unread)}")
@@ -1654,8 +1668,153 @@ def lock_touch(root: Path, rd: Path, a) -> int:
     return 0
 
 
+SKILL_RISKS = re.compile(r"\b(curl|wget|Invoke-WebRequest|iwr|fetch\(|requests\.|urllib|http\.client|socket|"
+                         r"subprocess|os\.system|child_process|exec\(|eval\(|rm\s+-rf|sudo|chmod)\b|https?://", re.I)
+SCRIPT_EXT = {".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".lua"}
+
+
+def skill_fetch(a) -> int:
+    """/js:install step 1, done by the helper (0.6.1): copy a skill into quarantine (`skills/_incoming/<name>/`) and
+    list what it holds, so the user can inspect it. Lead can't write in the data folder during a run, and shouldn't
+    have to: nothing in quarantine runs. A local folder is copied; a git URL (a GitHub `/tree/<ref>/<path>` link
+    too) is cloned into the trash and copied from there without its `.git`."""
+    src = (a.path or "").strip()
+    if not src:
+        die("give the skill source: cupid lock skill <folder or git URL> --fetch", 2)
+    store = (data_dir() / "skills").resolve()
+    stamp = now().replace(":", "")
+    tree = re.match(r"^(https://github\.com/[^/]+/[^/]+?)(?:\.git)?/tree/([^/]+)/?(.*)$", src)
+    if tree or re.match(r"^(https://|git@|ssh://|file://)", src):
+        url, ref, sub = (tree.group(1), tree.group(2), tree.group(3)) if tree else (src, None, "")
+        clone = data_dir() / "trash" / f"{stamp}-skill-clone"
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run(["git", "clone", "--depth", "1", *(["--branch", ref] if ref else []), url, str(clone)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            die(f"git clone failed: {(r.stderr or r.stdout).strip()[-400:]}")
+        origin = (clone / sub).resolve() if sub else clone
+        if not is_inside(origin, clone):
+            die(f"the path in the link leaves the repository: {sub}")
+    else:
+        origin = Path(src).expanduser().resolve()
+    if not origin.is_dir() or not (origin / "SKILL.md").is_file():
+        die(f"no skill there (a folder with SKILL.md): {origin}")
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", a.name or origin.name).strip("-.") or "skill"
+    dest = store / "_incoming" / name
+    if dest.exists():
+        die(f"{dest} is already in quarantine: inspect it, adopt it or tidy it away first, or pick --name")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(origin, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    files, flags = [], []
+    for f in sorted(dest.rglob("*")):
+        rel = f.relative_to(dest).as_posix()
+        if f.is_symlink():
+            flags.append(f"{rel}: a link (to {os.readlink(f)}); adopting refuses links")
+            continue
+        if not f.is_file():
+            continue
+        files.append(f"{rel} ({f.stat().st_size} bytes)")
+        text = f.read_text(encoding="utf-8", errors="replace") if f.stat().st_size < 1_000_000 else ""
+        if f.suffix.lower() in SCRIPT_EXT or text.startswith("#!"):
+            flags.append(f"{rel}: a script")
+        for n, ln in enumerate(text.splitlines(), 1):
+            if SKILL_RISKS.search(ln):
+                flags.append(f"{rel}:{n}: {ln.strip()[:120]}")
+                if len(flags) >= 40:
+                    break
+    out({"quarantine": str(dest), "name": name, "files": files[:200], "look_at": flags[:40],
+         "next": "show the user these files and lines and ask for their yes; then write the adapter in .cupid/ and "
+                 f"run cupid lock skill {name} --adopt <adapter.md> --domain <d> --roles work,test --approved "
+                 '"<their reply>"'})
+    return 0
+
+
+def skill_adopt(a) -> int:
+    """/js:install steps 5 and 6, done by the helper on the user's yes (0.6.1): move the quarantined skill into the
+    store unedited, put Cupid's adapter beside it, and register it. The yes after inspection is what stands
+    between quarantine and the store; the guard still refuses any direct write there."""
+    store = (data_dir() / "skills").resolve()
+    name = (a.path or "").strip()
+    src = store / "_incoming" / name
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or not src.is_dir():
+        die(f"nothing in quarantine called {name!r}: cupid lock skill <source> --fetch first")
+    if not (a.approved or "").strip():
+        die("adopting a skill needs the user's yes after they've seen what it holds: run this again with "
+            '--approved "<their reply>"', 2)
+    adapter = Path(a.adopt).expanduser().resolve()
+    if not adapter.is_file() or adapter.stat().st_size > 64_000:
+        die(f"the adapter must be a text file under 64 KB (write it in .cupid/): {adapter}")
+    if (src / "adapter.md").exists():
+        die("the skill ships its own adapter.md; Cupid's adapter would overwrite it. Rename it in the source first")
+    links = [p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_symlink()]
+    if links:
+        die("the skill holds links, which could point outside its folder: " + ", ".join(links[:5]))
+    roles = [r.strip() for r in (a.roles or "").split(",") if r.strip()]
+    if not roles or not a.domain:
+        die("give --domain and --roles too (classify it before it's adopted)", 2)
+    dest = store / name
+    if dest.exists():  # an update: the reviewed old copy goes to the trash, never deleted
+        old = data_dir() / "trash" / now().replace(":", "") / f"skill-{name}"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(dest), str(old))
+    shutil.move(str(src), str(dest))
+    shutil.copyfile(adapter, dest / "adapter.md")
+    a.path, a.adopt = str(dest), None  # now an ordinary registration of a store folder
+    return lock_skill(a)
+
+
+def untested(rd: Path, root: Path) -> dict:
+    """What a passed run still hasn't shown (0.6.1): the criteria locked as manual (a person checks them), and
+    changed code that no check names and Cupid doesn't read itself (Python is parsed, JavaScript and TypeScript
+    scanned; a Lua or shell file nobody runs could still fail to load)."""
+    try:
+        checks = load_checks(rd)["checks"]
+    except (ValueError, OSError):
+        checks = []
+    manual = [{"id": c["id"], "why": c["manual"]} for c in checks if "manual" in c]
+    meta = run_meta(rd)
+    base, branch = meta.get("base"), meta.get("branch")
+    files = _git(["diff", "--name-only", base, branch], cwd=root, check=False).splitlines() if base and branch \
+        else (changed_files(tree_dir(rd, root), base) if base else [])
+    return {"manual": manual, "unread": unread_code(files, checks)}
+
+
+UNREAD_SCRIPT_EXT = {".sh", ".bash", ".ps1"}  # scripts count too: a shell file nobody runs could still fail
+
+
+def unread_code(files: list[str], checks: list[dict]) -> list[str]:
+    """Changed code in a language Cupid doesn't read (not Python, JavaScript or TypeScript) that no locked check
+    names, so nothing has loaded it even once."""
+    commands = " ".join(str(c.get("run", "")) for c in checks).replace("\\", "/")
+    return [f for f in files if f and Path(f).suffix.lower() in CODE_EXT | UNREAD_SCRIPT_EXT and not f.endswith(".py")
+            and not is_js_file(f) and Path(f).name not in commands]
+
+
+def untested_text(gaps: dict) -> str:
+    parts = []
+    if gaps.get("manual"):
+        parts.append("not tested for real (a person checks them): " + ", ".join(m["id"] for m in gaps["manual"]))
+    if gaps.get("unread"):
+        parts.append("code no check runs and nothing parsed: " + ", ".join(gaps["unread"][:6]))
+    return ("; " + "; ".join(parts)) if parts else ""
+
+
+def skill_ref(x: str) -> str:
+    """The skill a report line names, however it's spelled (0.6.1): `frontend-design`, `skills/frontend-design`
+    (as the packet writes it), a path to its folder or to its SKILL.md, in backticks or not. A wrong name still
+    doesn't match."""
+    x = x.strip().strip("`'\"").strip().replace("\\", "/").rstrip("/")
+    if x.lower().endswith("/skill.md"):
+        x = x[:-len("/skill.md")]
+    return x.rsplit("/", 1)[-1] if "/" in x else x
+
+
 def lock_skill(a) -> int:
     """Register a reviewed skill: hash its folder into the registry so a later change shows (/js:install step 6)."""
+    if getattr(a, "fetch", False):
+        return skill_fetch(a)
+    if getattr(a, "adopt", None):
+        return skill_adopt(a)
     if not a.path:
         die("give the skill folder: cupid lock skill <folder> --domain <d> --roles work,test", 2)
     d = Path(a.path).expanduser().resolve()
@@ -2075,7 +2234,9 @@ def cmd_verdict(a) -> int:
     note_locked(rd, results)
     run = next((r for r in results if Path(r["file"]).name.startswith(f"{RUN_TASK}-")), None)
     verified = bool(run and run["status"] == "valid" and run["verdict"] == "PASS")
-    detail = ("verified: the run verdict is a valid PASS for the current tree" if verified else
-              "not verified: " + ("no run verdict yet" if not run else f"run verdict is {run['verdict']} ({run['status']})"))
-    out({"ok": verified, "detail": detail, "results": results})
+    gaps = untested(rd, root)
+    detail = ("checks passed: the run verdict is a valid PASS for the current tree" + untested_text(gaps) if verified
+              else "checks not passed: " + ("no run verdict yet" if not run else
+                                            f"run verdict is {run['verdict']} ({run['status']})"))
+    out({"ok": verified, "detail": detail, "untested": gaps, "results": results})
     return 0 if verified else 1

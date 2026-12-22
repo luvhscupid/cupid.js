@@ -4,7 +4,7 @@ Cupid.js 0.6.0 puts a four-question checklist in Work's task packet (`write_less
 
 ## What it costs
 
-About 70 tokens per packet (the line is 286 characters; characters / 4 is the rough count). A packet goes out once per try, and Lead both reads it from `cupid state next` and writes it to Work, so a run with three tries pays it about six times. The exact cost shows up in `cupid state tokens`.
+About 70 tokens per packet (the line is 286 characters; characters / 4 is the rough count). A packet goes out once per try, and Lead both reads it from `cupid state next` and writes it to Work, so a run with three tries pays it about six times. The exact cost shows up in `cupid state tokens`. Since 0.6.1 Lead's count covers only the time each run was open, so both arms can run in one chat; a new chat per arm is still cleaner, because Lead's context then starts empty for each.
 
 ## The comparison
 

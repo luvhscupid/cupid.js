@@ -344,10 +344,36 @@ def hook_folders(event: dict, root: Path) -> int:
     return 0
 
 
-def transcript_usage(path: str | None, cache_dir: Path | None = None) -> dict | None:
+def _epoch(at) -> float | None:
+    import datetime as _dt
+    try:
+        return _dt.datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def run_windows(meta: dict) -> list[tuple[float, float | None]]:
+    """When a run was going: [start, end) for each stretch, end None while it still is. Lead's tokens are counted
+    only inside these, because one chat can hold several runs and plain talk in between (0.6.1). Runs from before
+    0.6.1 have no `windows`: their start, and their end once they ended."""
+    out = []
+    for w in meta.get("windows") or []:
+        s = _epoch(w[0]) if w else None
+        if s is not None:
+            out.append((s, _epoch(w[1]) if len(w) > 1 and w[1] else None))
+    if out or not meta.get("started"):
+        return out
+    s = _epoch(meta["started"])
+    e = _epoch(meta.get("ended")) if meta.get("status") != "active" and meta.get("ended") else None
+    return [(s, e)] if s is not None else []
+
+
+def transcript_usage(path: str | None, cache_dir: Path | None = None,
+                     windows: list[tuple[float, float | None]] | None = None) -> dict | None:
     """Sum token usage from a Claude Code transcript (JSONL), counting each API message once.
     With cache_dir, the sums and the byte offset read so far are kept there, so the next call reads only what the
-    transcript gained since (Lead's transcript grows all run; re-reading it whole on every hook was slow)."""
+    transcript gained since (Lead's transcript grows all run; re-reading it whole on every hook was slow).
+    With windows, a message counts only when its timestamp falls inside one (a message with no timestamp counts)."""
     if not path or not Path(path).is_file():
         return None
     empty = {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}
@@ -355,7 +381,8 @@ def transcript_usage(path: str | None, cache_dir: Path | None = None) -> dict | 
     cf = cache_dir / (sha256_bytes(str(Path(path).resolve()).encode())[:16] + ".json") if cache_dir else None
     if cf:
         old = read_json(cf, None)
-        if isinstance(old, dict) and old.get("path") == str(path) and 0 <= int(old.get("offset", 0)) <= Path(path).stat().st_size:
+        if isinstance(old, dict) and old.get("path") == str(path) and old.get("v") == 2 and \
+                0 <= int(old.get("offset", 0)) <= Path(path).stat().st_size:
             state.update({k: old[k] for k in state if k in old})
     tot, models, context = {**empty, **state["tot"]}, set(state["models"]), int(state["context"])
     recent = list(state["recent"])  # ids repeat on the lines of one streamed message, so the last few are enough
@@ -381,6 +408,10 @@ def transcript_usage(path: str | None, cache_dir: Path | None = None) -> dict | 
         key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
         if key in seen:
             continue
+        if windows is not None:
+            at = _epoch(obj.get("timestamp")) if obj.get("timestamp") else None
+            if at is not None and not any(s <= at and (e is None or at <= e) for s, e in windows):
+                continue
         seen.add(key)
         recent.append(key)
         u = msg["usage"]
@@ -395,7 +426,7 @@ def transcript_usage(path: str | None, cache_dir: Path | None = None) -> dict | 
             models.add(msg["model"])
     if cf:
         try:
-            write_json(cf, {"path": str(path), "offset": int(state["offset"]) + end, "tot": tot,
+            write_json(cf, {"v": 2, "path": str(path), "offset": int(state["offset"]) + end, "tot": tot,
                             "models": sorted(models), "context": context, "recent": recent[-200:]})
         except OSError:
             pass
@@ -431,7 +462,7 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     # last subagent stop is the reliable moment. SessionEnd still overwrites the same key with the final count.
     if role_of(event) and event.get("session_id") and event.get("transcript_path"):  # a Cupid role: Lead's session
         key = f"lead:{event['session_id']}"
-        usage = transcript_usage(event.get("transcript_path"), rd / ".tokens-cache")
+        usage = transcript_usage(event.get("transcript_path"), rd / ".tokens-cache", run_windows(run_meta(rd)))
         record_tokens(rd, key, "lead", usage)
         if usage:  # a point on Lead's timeline: what Lead had spent when this role finished, at which step
             point = {"at": now(), "after": role_of(event), "step": run_meta(rd).get("step", ""),
@@ -479,5 +510,6 @@ def hook_session_end(event: dict, root: Path) -> int:
     # Only a session that ran Cupid's roles in this run counts as its Lead (SubagentStop wrote its key first);
     # a doctor or unrelated session ending in the same project leaves the run's tokens alone.
     if rd and rd.is_dir() and key in (read_json(rd / "tokens.json", {}) or {}):
-        record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache"))
+        record_tokens(rd, key, "lead", transcript_usage(event.get("transcript_path"), rd / ".tokens-cache",
+                                                         run_windows(run_meta(rd))))
     return 0

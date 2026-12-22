@@ -22,7 +22,7 @@ Then run `/js:doctor` once in your project: it checks that Cupid.js can run ther
 
 The pane is a Claude Code mod (`src/hooks/doctor-pane.js`): plain JavaScript, no network, no packages. It reads `cupid state doctor --json` and changes only models, Auto-Adapt, the compressor and the handoff format, through `cupid state settings set`. It can't approve anything: trusting a folder, moving the home and installing a tool still need your typed yes in the chat, and the pane only explains them.
 
-Needs: Python 3.9+ for the `cupid` helper (standard library only), git, Codanna and context-mode (checked before every run). On Windows, Git Bash.
+Needs: Python 3.9+ for the `cupid` helper (standard library only), git, Codanna and context-mode (checked before every run). On Windows, Git Bash. Codanna needs an index in the project itself (`codanna init`, then `codanna index .` in the project folder): an index in a parent folder covers other files and is refused with that fix. You can skip Codanna for a project with your yes.
 
 Cupid's own data (settings, installed skills, logs, trash) lives in `~/.claude/plugins/data/js-cupid/`, the plugin name plus the marketplace name, and survives updates. Each project gets a gitignored `.cupid/` folder for its runs.
 
@@ -36,9 +36,9 @@ Measured on a real Windows install, each setup run once on the same tiny task (a
 | 0.4.5 | Haiku | Sonnet | $0.28 | weakest |
 | 0.4.5 | Haiku | Haiku | **$0.11** | best (passed every check) |
 
-So the recommended /js:exec setup is all Haiku: start Claude Code with `claude --model haiku` (Lead is the main session, so it runs on that model) and leave the other roles on `auto`, which now means Haiku for /js:exec. Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs.
+So the recommended /js:exec setup is all Haiku: start Claude Code with `claude --model haiku` (Lead is the main session, so it runs on that model) and leave the other roles on `auto`, which now means Haiku for /js:exec. Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs. Start each run in a new chat: Lead's context then holds only that run. For a fix that's one small task, skip /js:think and go straight to /js:exec, which writes a short micro-spec itself.
 
-To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
+To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). Lead's count covers only the time the run was open: chat before it, between runs and while it was stopped doesn't count (0.6.1; earlier versions counted the whole chat, so two runs in one chat looked far bigger than they were). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
 
 To compare two runs side by side (a write-less A/B, or two report formats), `cupid state compare <run> <run>` shows each one's setting, verdict, tries per task, lines of code changed and tokens per role. To compare report formats, run the same task once per format: `cupid state settings set handoff_format yaml --project` (or `english`, `json`, `auto`), run it, then `cupid state tokens`. Each report names its format, so the runs line up side by side.
 
@@ -61,21 +61,22 @@ A diff bigger than its task size's line budget (or a run bigger than all its tas
 
 | Command | What it does |
 |---|---|
-| `/js:think` | Plan with Lead while Brain explores; ends with save or execute |
+| `/js:think` | Plan with Lead while Brain explores; ends with save or execute. Claude can start it when you say yes to planning, and goes on into /js:exec itself when you pick execute |
 | `/js:exec` | Preflight, lock the checks red-first, build, judge with evidence, merge on a valid run verdict. A quick fix with no spec gets a short micro-spec, locked and checked the same way |
 | `/js:read` | A fresh Test reviews code and writes a report with patch instructions; it never runs or edits code |
-| `/js:install` | Add a skill through quarantine, inspection and an adapter |
+| `/js:install` | Add a skill: the helper copies it into quarantine and lists its scripts and risky lines, you look and say yes, then the helper moves it in unedited with Cupid's adapter beside it. Works during a run |
 | `/js:doctor` | Health check and settings: models per role, skills, recommended tools, Auto-Adapt, trusted folders, home and workspace |
 
 The private build also has `/js:evo`, which proposes improvements to Cupid.js itself, applied only on your yes. Run it without installing: `claude --plugin-dir ./src`.
 
 ## What's checked, not just asked
 
-- Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
+- Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A task whose criteria are all manual is refused when the spec is locked, because only a criterion a command proves can pass a task. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
 - What needs your yes: freezing the spec, re-locking the checks, widening the touch list, an extra try, resuming or skipping, a rollback, installing a tool and moving Cupid's home. The helper records the question first; only your reply after it counts, once, for that one action, and only when the whole message reads as a plain yes ("ok later" or "do not ship it" doesn't). Your words go into the lock and the run log. A met criterion has to quote a line of its check's real output.
 - During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`. No agent, Cupid's or any other, writes the seal or the record of your messages.
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
+- A finished run says "checks passed", never just "verified": it names the criteria a person still has to check and changed code that nothing ran or parsed (a Lua or shell file no check loads).
 - A merge needs a valid run verdict on the exact final tree. When that tree already passed under the same checks, the helper runs the checks again and reuses that verdict instead of starting another Test.
 - ficent code (above) checks that Work's code is lean and comes with a test.
 - The touch list limits what Work may edit (`*` stays inside one folder, `**` crosses folders). Paths outside the project are refused by `--resume`, the read cache and `cupid state confirm`.
@@ -88,7 +89,7 @@ The hooks see the edit tools and Bash commands that name the helper's files. A s
 
 ## Status
 
-Version 0.6.0. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux, Windows and macOS. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist and the JavaScript dead-code check) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.6.1. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux, Windows and macOS. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist, the JavaScript dead-code check and the 0.6.1 fixes from real use: Lead's tokens per run, /js:install during a run, the project's own Codanna index, the "checks passed" wording and Claude starting a mode after your yes) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
