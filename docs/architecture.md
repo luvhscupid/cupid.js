@@ -57,7 +57,7 @@ The hooks stop mistakes early, but no gate depends on them: if a hook doesn't fi
 ## A run, step by step
 
 1. **Brief:** Lead writes your words in. Brain can't start on an empty brief.
-2. **Spec:** Brain writes the spec and tasks. `cupid lock spec --approved "<your words>"` freezes it; the words must be in a message you sent.
+2. **Spec:** Brain writes the spec and tasks. `cupid lock spec --approved "<your words>"` freezes it; the words must be your reply to the question the helper recorded, and read as a plain yes.
 3. **Worktree:** the helper makes `wt/`, a git worktree, so your working copy is never touched.
 4. **Red-first lock:** Test writes the checks; `cupid lock checks` runs them on the old code and refuses a lock that already passes.
 5. **Work:** one commit per try, with a facts report the helper compares with git.

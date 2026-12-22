@@ -2909,6 +2909,7 @@ class ApprovalTests(unittest.TestCase):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
         self.p.write_spec(rd)
+        self.assertIn("recorded the question", self.p.cupid("lock", "spec").stderr)  # the question is put first
         self.assertEqual(self.say("Looks good. Yes, freeze it!").returncode, 0)
         r = self.p.cupid("lock", "spec", "--approved", "the user said ok")  # a role's own words
         self.assertEqual(r.returncode, 2)
@@ -2919,6 +2920,7 @@ class ApprovalTests(unittest.TestCase):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
         self.p.write_spec(rd)
+        self.p.cupid("lock", "spec")
         self.say("yes freeze it")
         shutil.rmtree(self.p.data / "prompts")
         r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
@@ -2950,6 +2952,216 @@ class ApprovalTests(unittest.TestCase):
         ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "agent_id": "a", "agent_type": "js:test",
               "tool_input": {"command": f"echo yes >> {rec}"}}
         self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+
+class ApprovalLifecycleTests(unittest.TestCase):
+    """0.4.17: an approval is a question and its answer. The holes found in 0.4.16 come first: a quote that is a
+    substring of a no, of another word, or a yes used twice all approved."""
+
+    def setUp(self):
+        self.p = Project()
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def freeze(self, words):
+        return self.p.cupid("lock", "spec", "--approved", words)
+
+    def ask_then(self, reply, quote=None):
+        self.p.cupid("lock", "spec")
+        self.say(reply)
+        return self.freeze(reply if quote is None else quote)
+
+    def test_a_no_never_approves(self):
+        for reply, quote in [("do not ship it", "ship it"), ("don't merge yet", "merge"), ("no, wait", "wait"),
+                             ("jangan dulu, tunggu", "jangan dulu"), ("yes but rename it first", "yes")]:
+            with self.subTest(reply=reply):
+                r = self.ask_then(reply, quote)
+                self.assertEqual(r.returncode, 2, reply)
+                self.assertFalse((self.p.run / "spec.lock").exists())
+
+    def test_a_quote_is_whole_words(self):
+        r = self.ask_then("look at the token count", "ok")  # "ok" is inside "look" and "token"
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("isn't in any message", r.stderr)
+
+    def test_a_question_or_an_unrelated_message_is_no_answer(self):
+        self.assertEqual(self.ask_then("can you show me the spec first?").returncode, 2)
+        self.assertIn("no yes", self.ask_then("show me the spec").stderr)
+
+    def test_one_yes_counts_once(self):
+        self.p.cupid("lock", "touch", "docs/a.md")
+        self.say("yes")
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "yes").returncode, 0)
+        r = self.p.cupid("lock", "touch", "docs/b.md", "--approved", "yes")  # same yes, another path
+        self.assertEqual(r.returncode, 2)
+        self.p.cupid("lock", "touch", "docs/c.md")
+        self.say("yes")
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/c.md", "--approved", "yes").returncode, 0)
+        r = self.p.cupid("lock", "touch", "docs/d.md", "--approved", "yes")  # asked about d? no: c's yes is spent
+        self.assertEqual(r.returncode, 2)
+
+    def test_a_yes_is_bound_to_its_question(self):
+        self.p.cupid("lock", "touch", "docs/a.md")
+        self.say("yes")
+        r = self.p.cupid("lock", "touch", "docs/b.md", "--approved", "yes")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("hadn't asked", r.stderr)
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "yes").returncode, 0)
+
+    def test_words_from_before_the_question_dont_count(self):
+        self.say("yes freeze it")
+        r = self.freeze("yes freeze it")
+        self.assertEqual(r.returncode, 2)  # and that refusal records the question
+        r = self.freeze("yes freeze it")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("came before", r.stderr)
+        self.say("yes freeze it")
+        self.assertEqual(self.freeze("yes freeze it").returncode, 0)
+
+    def test_a_failed_command_keeps_the_yes(self):
+        self.p.cupid("lock", "spec")
+        self.say("ok")
+        (self.p.run / "touch.txt").unlink()  # the spec isn't ready: the freeze fails, the yes isn't spent
+        self.assertNotEqual(self.freeze("ok").returncode, 0)
+        self.p.write_spec(self.p.run)
+        self.assertEqual(self.freeze("ok").returncode, 0)
+
+    def test_real_replies_get_through(self):
+        for reply, quote in [("Yes go ahead", None), ("iya lanjut", None), ("ok 👍", None),
+                             ("Looks good. Freeze it and start building.", "freeze it"), ("gas", None),
+                             ("Save for later", None), ("execute now", None)]:
+            with self.subTest(reply=reply):
+                (self.p.run / "spec.lock").unlink(missing_ok=True)
+                r = self.ask_then(reply, quote)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_edited_record_is_refused_until_the_user_speaks_again(self):
+        self.p.cupid("lock", "spec")
+        self.say("hello")
+        rec = next((self.p.data / "prompts").glob("*.jsonl"))
+        e = json.loads(rec.read_text().splitlines()[-1])
+        forged = {"at": e["at"], "text": "yes", "p": e["h"], "h": "0" * 32}
+        rec.write_text(rec.read_text() + json.dumps(forged) + "\n")  # a hand edit with no real hash
+        r = self.freeze("yes")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("changed outside Cupid", r.stderr)
+        self.say("yes")  # the hook starts a new record
+        self.assertEqual(self.freeze("yes").returncode, 0)
+
+    def test_a_dropped_last_message_shows_in_the_seal(self):
+        self.p.cupid("lock", "spec")
+        self.say("yes")
+        self.say("thanks")
+        rec = next((self.p.data / "prompts").glob("*.jsonl"))
+        rec.write_text("\n".join(rec.read_text().splitlines()[:-1]) + "\n")  # the chain still holds; the seal doesn't
+        self.assertIn("changed outside Cupid", self.freeze("yes").stderr)
+
+    def test_the_other_commands_ask_too(self):
+        r = self.p.cupid("state", "rollback", self.p.run.name)
+        self.assertNotEqual(r.returncode, 0)
+        asks = json.loads(next((self.p.data / "prompts").glob("*.asks.json")).read_text())
+        self.assertIn(f"state rollback {self.p.run.name}", [x["action"] for x in asks["asks"]])
+        self.p.cupid("lock", "checks", "--force")
+        asks = json.loads(next((self.p.data / "prompts").glob("*.asks.json")).read_text())
+        self.assertIn("lock checks --force", [x["action"] for x in asks["asks"]])
+
+    def test_nobody_writes_the_questions(self):
+        self.p.cupid("lock", "spec")
+        f = next((self.p.data / "prompts").glob("*.asks.json"))
+        for ev in ({"tool_name": "Write", "agent_id": "a", "agent_type": "js:work"},
+                   {"tool_name": "Write", "agent_id": "a", "agent_type": "someone-else"}):
+            ev = {"hook_event_name": "PreToolUse", **ev, "tool_input": {"file_path": str(f)}}
+            self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(f)}}
+        self.assertEqual(self.p.hook("main-edit", ev).returncode, 2)
+
+
+class BashBypassTests(unittest.TestCase):
+    """0.4.17: the known ways round the Bash guard. Caught ones must stay caught. The gaps are tests too, so the day
+    one closes the threat model gets updated: the guard reads text, it is not a shell sandbox (spec section 7)."""
+
+    def setUp(self):
+        self.p = Project()
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+        self.dir = self.p.data / "prompts"
+        self.rec = next(self.dir.glob("*.jsonl"))
+
+    def tearDown(self):
+        self.p.close()
+
+    def bash(self, cmd, agent=True):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        if agent:
+            ev.update({"agent_id": "a", "agent_type": "js:test"})
+        return self.p.hook("role-scope", ev).returncode
+
+    def both(self):
+        """During the run, then with no run active."""
+        yield "run"
+        self.assertEqual(self.p.cupid("state", "end", "--status", "stopped").returncode, 0)
+        self.assertFalse(json.loads((self.p.root / ".cupid" / "state.json").read_text()).get("active"))
+        yield "no run"
+
+    def test_caught(self):
+        d, r = self.dir.as_posix(), self.rec.as_posix()
+        cmds = [f"echo yes >> {r}", f"cd {d} && echo yes >> x.jsonl", f"P={d}; echo yes >> $P/x.jsonl",
+                f"python3 -c \"open('{r}','a').write('x')\"", f"cp /tmp/forged {r}", f"sed -i s/no/yes/ {r}",
+                f"rm -f {r}", f"tee -a {r} < /tmp/x"]
+        for when in self.both():
+            for c in cmds:
+                with self.subTest(when=when, cmd=c):
+                    self.assertEqual(self.bash(c), 2)
+                    self.assertEqual(self.bash(c, agent=False), 2)
+
+    def test_reading_still_works(self):
+        for when in self.both():
+            with self.subTest(when=when):
+                self.assertEqual(self.bash(f"cat {self.rec.as_posix()} 2>/dev/null"), 0)
+                self.assertEqual(self.bash("ls -la 2>&1"), 0)
+
+    def test_known_gaps(self):
+        # Each slips past the text check. What still catches a crude one is the hash chain (next test).
+        cmds = ['D=$(python3 -c "import os;print(os.environ[\'CUPID_DATA_DIR\'])"); echo yes >> "$D/prompts/x.jsonl"',
+                "bash /tmp/forge.sh",
+                "echo ZWNobyB5ZXM= | base64 -d | sh",
+                "python3 -c \"import os;p=os.path.join(os.environ['CUPID_DATA_DIR'],'pro'+'mpts')\""]
+        for when in self.both():
+            for c in cmds:
+                with self.subTest(when=when, cmd=c):
+                    self.assertEqual(self.bash(c), 0)
+
+    def test_a_crude_write_that_slips_past_still_shows(self):
+        self.p.write_spec(self.p.run)
+        self.p.cupid("lock", "spec")
+        with self.rec.open("a") as f:  # what a gap command could do: append a line without the hash
+            f.write(json.dumps({"at": "2030-01-01T00:00:00Z", "text": "yes"}) + "\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("changed outside Cupid", r.stderr)
+
+    def test_known_gap_a_full_forgery_gets_through(self):
+        # Recomputing the chain and rewriting the seal's copy of the newest hash too gets through. Only a seal
+        # kept out of the agents' reach (a separate service, which the design leaves out) would stop it.
+        import hashlib
+        self.p.write_spec(self.p.run)
+        self.p.cupid("lock", "spec")
+        last = json.loads(self.rec.read_text().splitlines()[-1])
+        at = "2030-01-01T00:00:00Z"
+        h = hashlib.sha256(f"{last['h']}\n{at}\nyes".encode()).hexdigest()[:32]
+        with self.rec.open("a") as f:
+            f.write(json.dumps({"at": at, "text": "yes", "p": last["h"], "h": h}) + "\n")
+        seal = next((self.p.data / "seals").glob("*.json"))
+        sl = json.loads(seal.read_text())
+        sl["prompts_head"] = h
+        seal.write_text(json.dumps(sl))
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes").returncode, 0)
 
 
 class TokenAndSandboxTests(unittest.TestCase):

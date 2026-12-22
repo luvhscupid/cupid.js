@@ -66,7 +66,7 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 ## What's checked, not just asked
 
 - Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
-- Every spec freeze and check re-lock records your own words (`--approved`), and a met criterion has to quote a line of its check's real output.
+- Every spec freeze and check re-lock records your own words (`--approved`). The helper records the question first, and only your reply after it, reading as a plain yes, counts, once. A met criterion has to quote a line of its check's real output.
 - During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`. No agent, Cupid's or any other, writes the seal or the record of your messages.
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
@@ -82,7 +82,7 @@ The hooks see the edit tools and, during a run, Bash commands that write the hel
 
 ## Status
 
-Version 0.4.16. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.17. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -110,7 +110,7 @@ Read `CLAUDE.md` first. After any change in `src/`, run `python3 tools/release.p
 
 ## Undo and housekeeping
 
-- `cupid state rollback <run> --approved "<your words>"` undoes a merged run with `git revert` (a new commit; history is never rewritten).
+- Ask Lead to roll back a run: `cupid state rollback <run>` asks you first, then undoes the merge with `git revert` (a new commit; history is never rewritten).
 - `cupid tidy --older-than 30` lists finished runs older than 30 days; add `--apply` to move them to Cupid's trash. Nothing old is touched unless you ask.
 - `cupid state migrate` updates runs made by an older Cupid.js.
 
