@@ -1,70 +1,70 @@
 # Changelog
 
-Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each release is tagged `v<version>` on its merge commit in main.
+Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.13 (Dec 22, 2026), cycle 23
+## 0.4.13 (Dec 22, 2026), cycle 23, merge commit cc59ba9
 - `cupid state tokens [run]`: tokens per role, and Lead's tokens per stage from a new timeline written at every role stop. It's the measurement taken before deciding on a fresh Lead per step.
 - `handoff_format` setting (auto, english, yaml, json) for Work's report. The helper reads every format the same way. Auto keeps the current report.
 - Opt-in `sandbox` setting: doctor and preflight check that Claude Code's Bash sandbox is on and can write Cupid's data folder. Off by default; the sandbox doesn't run on native Windows.
 
-## 0.4.12 (Dec 22, 2026), cycle 22
+## 0.4.12 (Dec 22, 2026), cycle 22, merge commit c5a0088
 - A sixth hook, `user-prompt`, keeps the user's recent messages. `--approved` words must appear in one of them, or the helper refuses.
 
-## 0.4.11 (Dec 22, 2026), cycle 21
+## 0.4.11 (Dec 22, 2026), cycle 21, merge commit 49b607b
 - Dishonest-agent tests: 11 attacks played against the guards.
 - A Bash guard: during a run, a shell command that writes the helper's files is refused.
 - The evidence run refuses a committed link that points outside the project.
 - [docs/threat-model.md](docs/threat-model.md).
 
-## 0.4.10 (Dec 22, 2026), cycle 20
+## 0.4.10 (Dec 22, 2026), cycle 20, merge commit b823613
 - The seal folder can't be edited by any role, Lead included.
 - Work's red-first test run fails closed when the old code can't be checked out, and test support files like `conftest.py` come along.
 - A word in a Markdown file no longer counts as using a function.
 
-## 0.4.9 (Dec 22, 2026), cycle 19
+## 0.4.9 (Dec 22, 2026), cycle 19, merge commit 0898563
 - Work's red-first test run is recorded in the evidence; pytest is found on PATH.
 - SessionEnd answers without Python when there's nothing to record.
 - CI checks the helper needs nothing newer than Python 3.9.
 
-## 0.4.8 (Dec 21, 2026), cycle 18
+## 0.4.8 (Dec 21, 2026), cycle 18, merge commit 89f1b63
 - The seal: the helper keeps hashes of the locks and evidence outside the project.
 - Checks run with an allowlist of environment variables.
 - `cupid state rollback` and `cupid tidy`. CI on Linux and Windows.
 
-## 0.4.7 (Dec 21, 2026), cycle 17
+## 0.4.7 (Dec 21, 2026), cycle 17, merge commit 698893f
 - Fixes from six round-2 reviews, among them: forged task verdicts can't merge, and each role has a write allowlist inside the run.
 - MIT license.
 
-## 0.4.6 (Dec 21, 2026), cycle 16
+## 0.4.6 (Dec 21, 2026), cycle 16, merge commit b7fa900
 - All Haiku by default for /js:exec.
 - ficent code checks: a test with every code change, nothing unused, line budgets, a short report.
 
-## 0.4.5 (Dec 21, 2026), cycle 15
+## 0.4.5 (Dec 21, 2026), cycle 15, merge commit 29448c0
 - Fixes from four outside reviews: a verdict must cite its own evidence file with matching hashes; untracked files block the evidence run.
 
-## 0.4.4 (Dec 21, 2026), cycle 14
+## 0.4.4 (Dec 21, 2026), cycle 14, merge commit 1b2165a
 - `cupid verdict reuse`: the run verdict is reused only when the final tree already passed under the same checks.
 
-## 0.4.3 (Dec 21, 2026), cycle 13
+## 0.4.3 (Dec 21, 2026), cycle 13, merge commit c3cac2c
 - Third live run, first verified pass. The merge works in a repo with no git identity.
 
-## 0.4.2 (Dec 21, 2026), cycle 12
+## 0.4.2 (Dec 21, 2026), cycle 12, merge commit a59ba17
 - Work's packet carries the exact commit command; cost cuts from the second live run.
 
-## 0.4.1 (Dec 21, 2026), cycle 11
+## 0.4.1 (Dec 21, 2026), cycle 11, merge commit 88f797b
 - Fixes from the first live run: Brain can't start on an empty brief, and its notes file was renamed.
 
-## 0.4.0 (Dec 21, 2026), cycle 10
+## 0.4.0 (Dec 21, 2026), cycle 10, merge commit 79d0c0e
 - The read cache and the opt-in compressor.
 
-## 0.3.0 (Dec 21, 2026), cycle 9
+## 0.3.0 (Dec 21, 2026), cycle 9, merge commit b1296be
 - /js:doctor: health check, models per role, skills, recommended tools, Auto-Adapt, trusted folders, home and workspace.
 
-## 0.2.1 (Dec 21, 2026)
+## 0.2.1 (Dec 21, 2026), merge commit 8e4252d
 - The public marketplace build (`public/js`).
 
-## 0.2.0 (Dec 21, 2026), cycle 8
+## 0.2.0 (Dec 21, 2026), cycle 8, merge commit a8faf54
 - Cache and compressor design, Windows fixes.
 
-## 0.1.0 (Dec 21, 2026)
+## 0.1.0 (Dec 21, 2026), merge commit 92e75ea
 - First version: Lead, Brain, Work and Test, the helper, and the hooks.
