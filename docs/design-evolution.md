@@ -550,3 +550,12 @@ The user said yes to a fresh Lead per step, but only after a per-stage token mea
 - **Sandbox, opt-in:** found in Claude Code's docs while designing it: the sandbox doesn't run on native Windows (the user's PC is native Windows, so the test needs WSL2), and it covers the whole session, subagents included, so it can't be scoped to Test and the checks alone. Hooks run outside it, so Cupid's guards still work. Doctor checks it and preflight refuses a run when it's on but not set up (Cupid's data folder must be writable for the seal). Doctor never edits Claude Code's settings.
 - **Loosenings:** none.
 
+## Cycle 24 (Dec 22, 2026): the helper split into modules, no behaviour change (0.4.14)
+
+Every reviewer counted a 3,800-line `cupid_cli.py` against maintainability.
+
+- **Split:** `cupid lock`, the ficent code checks and `cupid verdict` moved to `cupid_verdict.py` (about 1,500 lines), the hook handlers to `cupid_hooks.py` (about 380). `cupid_cli.py` keeps the entry point, paths, run state, `cupid state`, the seal, tidy, local, approvals and the HOOKS table (about 2,100). Still one `cupid` command and five helpers.
+- **How:** the moved code is unchanged apart from `_ARGS` (below); each new module imports what it uses from `cupid_cli` by name, and `cupid_cli` imports them back after the code they depend on, so every `cupid_cli.<name>` still works. Run as a script, `cupid_cli` registers itself under its module name first, so the doctor and the new modules share one copy of its state instead of loading a second one (they used to load a second one; nothing depended on it). `_ARGS`, the one global `main()` reassigns, is read at call time.
+- **Checks:** the 198 self-tests pass unchanged, except one that copied only `cupid_cli.py` into a fake install, which now copies every module.
+- **Loosenings:** none.
+

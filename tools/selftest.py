@@ -1421,7 +1421,8 @@ class LiveRun2Tests(unittest.TestCase):
         import cupid_cli
         inst = self.p.tmp / "home" / ".claude" / "plugins" / "cache" / "cupid" / "js" / "9.9.9" / "lib"
         inst.mkdir(parents=True)
-        shutil.copy(SRC / "lib" / "cupid_cli.py", inst / "cupid_cli.py")
+        for f in (SRC / "lib").glob("*.py"):  # the helper is several modules since 0.4.14
+            shutil.copy(f, inst / f.name)
         old = self.p.tmp / "home" / ".claude" / "plugins" / "data" / "js"
         old.mkdir(parents=True)
         (old / "settings.json").write_text('{"trusted": ["/x"]}')
