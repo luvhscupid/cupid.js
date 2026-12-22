@@ -2664,5 +2664,112 @@ class PcRun012Tests(unittest.TestCase):
         self.assertEqual(json.loads(self.p.cupid("tidy").stdout)["leftover_worktrees"], [])
 
 
+class Review3Tests(unittest.TestCase):
+    """0.4.10: GPT's review of 0.4.9, each finding reproduced before the fix."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def write(self, path, agent=None):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(path)}}
+        if agent:
+            ev.update(agent_id="a1", agent_type=agent)
+        return self.p.hook("role-scope" if agent else "main-edit", ev).returncode
+
+    def test_no_role_and_not_lead_can_edit_the_seal(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        seal = next((self.p.data / "seals").glob("*.json"))
+        self.assertEqual(self.write(seal), 2)  # Lead (was allowed: the data folder counted as Cupid's own)
+        for role in ("js:test", "js:brain", "js:work"):
+            self.assertEqual(self.write(seal, role), 2, role)
+        self.assertEqual(self.write(self.p.data / "settings.json"), 2)  # nothing else in the data folder either
+        self.p.cupid("state", "end", "--status", "stopped")
+        self.assertEqual(self.write(seal), 2)  # and not after the run either
+
+    def work_with_test(self, test_body):
+        (self.p.root / "tests").mkdir()
+        (self.p.root / "tests" / "test_add.py").write_text("def test_x():\n    assert 1\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "suite")
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        (wt / "tests" / "test_add.py").write_text(test_body)
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        self.p.work_report(rd, wt)
+        return rd, wt
+
+    VACUOUS = ("import sys; sys.path.insert(0, 'src')\nfrom add import add\n\ndef test_x():\n    assert 1\n\n"
+               "def test_vacuous():\n    assert callable(add)\n")
+
+    @unittest.skipUnless(HAVE_PYTEST, "needs pytest")
+    def test_a_failed_old_code_checkout_never_counts_as_red(self):
+        import cupid_cli
+        rd, wt = self.work_with_test(self.VACUOUS)
+        real = cupid_cli.subprocess.run
+
+        def broken(args, *a, **k):  # git can't make the old-code worktree
+            if isinstance(args, list) and args[:3] == ["git", "worktree", "add"]:
+                return subprocess.CompletedProcess(args, 128, "", "fatal: could not create work tree dir")
+            return real(args, *a, **k)
+        with mock.patch.dict(os.environ, {"CUPID_DATA_DIR": str(self.p.data), "CLAUDE_PROJECT_DIR": str(self.p.root)}), \
+                mock.patch.object(cupid_cli.subprocess, "run", broken):
+            since = json.loads((rd / "run.json").read_text())["base"]
+            probs, _ = cupid_cli.red_first_work_tests(rd, wt, since, ["tests/test_add.py"])
+        self.assertIn("BLOCKED", " ".join(probs))
+        self.assertEqual(cupid_cli.WORK_TESTS["red_first"], "blocked")
+
+    @unittest.skipUnless(HAVE_PYTEST, "needs pytest")
+    def test_a_leftover_folder_doesnt_stop_the_real_old_code_check(self):
+        rd, wt = self.work_with_test(self.VACUOUS)
+        (rd / ".testbase").mkdir()
+        (rd / ".testbase" / "junk.txt").write_text("x")  # used to make the checkout fail, and the import error "red"
+        res = json.loads(self.p.cupid("verdict", "run", "T1").stdout)
+        self.assertIn("also pass on the code before the change", " ".join(res["problems"]))
+        self.assertEqual(res["work_tests"]["red_first"], "failed")
+
+    @unittest.skipUnless(HAVE_PYTEST, "needs pytest")
+    def test_changed_conftest_and_fixtures_go_to_the_old_code_too(self):
+        (self.p.root / "tests").mkdir()
+        (self.p.root / "tests" / "test_add.py").write_text("def test_x():\n    assert 1\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "suite")
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        (wt / "tests" / "conftest.py").write_text("import pytest\n\n@pytest.fixture\ndef pair():\n    return (2, 3)\n")
+        (wt / "tests" / "data.txt").write_text("5\n")
+        (wt / "tests" / "test_add.py").write_text(
+            "import sys, pathlib; sys.path.insert(0, 'src')\nfrom add import add\n\ndef test_x():\n    assert 1\n\n"
+            "def test_sum(pair):\n    want = int((pathlib.Path(__file__).parent / 'data.txt').read_text())\n"
+            "    assert add(*pair) == want\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        self.p.work_report(rd, wt)
+        res = json.loads(self.p.cupid("verdict", "run", "T1").stdout)
+        self.assertEqual(res["problems"], [])
+        rec = json.loads((rd / "evidence" / "T1-1.json").read_text())["work_tests"]
+        self.assertIn("tests/conftest.py", rec["overlaid"])
+        self.assertIn("tests/data.txt", rec["overlaid"])
+        self.assertIn("1 failed", rec["on_old_code"]["summary"])  # a real failure, not a missing fixture error
+
+    def test_a_readme_mention_isnt_a_use(self):
+        import cupid_cli
+        (self.p.root / "src" / "helper.py").write_text("def unused_helper():\n    return 42\n")
+        (self.p.root / "README.md").write_text("The unused_helper function will be useful later.\n")
+        (self.p.root / "notes.txt").write_text("unused_helper\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "h")
+        dead, _ = cupid_cli.dead_python_code(self.p.root, "HEAD~1", ["src/helper.py", "README.md", "notes.txt"])
+        self.assertEqual(dead, ["src/helper.py:1 unused_helper"])
+        (self.p.root / "pyproject.toml").write_text('[project.scripts]\nh = "helper:unused_helper"\n')
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "entry point")
+        self.assertEqual(cupid_cli.dead_python_code(self.p.root, "HEAD~2", ["src/helper.py"])[0], [])  # a real entry point
+
+
 if __name__ == "__main__":
     unittest.main()
