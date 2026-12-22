@@ -11,6 +11,10 @@ From install to a merged change in a few minutes. Everything here runs inside Cl
 
 You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and context-mode. On Windows, Git Bash too.
 
+Turn on updates once, so new versions arrive without installing again: run `/plugin`, open **Marketplaces**, pick **cupid** and turn on auto-update. Claude Code then fetches a new version a few minutes after you start a session, and it loads the next time you start Claude Code or run `/reload-plugins`. Claude Code leaves auto-update off for marketplaces like this one until you turn it on. To update by hand instead: `claude plugin update js@cupid` in your shell, then `/reload-plugins`. A run that's in progress carries on after an update.
+
+`/js:doctor` shows whether auto-update is on, under Settings.
+
 ## 2. Check the project
 
 Open Claude Code in a git project and run:
@@ -19,7 +23,7 @@ Open Claude Code in a git project and run:
 /js:doctor
 ```
 
-Each line says OK, missing or broken, with one fix. The last line says what to do next. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
+Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at the end, and the line at the top says what to do first. In a terminal it opens as a pane: arrows to move, Enter to change, Esc to close. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
 
 ## 3. Pick the cheap setup
 

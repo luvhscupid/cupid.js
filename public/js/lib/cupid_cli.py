@@ -309,14 +309,14 @@ def locked(p: Path):
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while another process deletes it
             try:
                 age = time.time() - lock.stat().st_mtime
                 if age > LOCK_STALE_ALIVE or (age > LOCK_STALE and not _holder_alive(lock)):
                     lock.unlink(missing_ok=True)  # its process died mid-update (a slow live one keeps it longer)
                     continue
             except OSError:
-                continue
+                pass  # gone or being deleted: try again, still within the deadline
             if time.monotonic() > deadline:
                 raise LockTimeout(f"{lock} is held by another process")
             time.sleep(0.02)
@@ -503,11 +503,26 @@ def active_run(root: Path) -> Path | None:
 SCHEMA_VERSION = 1  # run.json's layout; a run without the field is 0 (made before 0.4.8)
 
 
+def version_note(rd: Path | None) -> str:
+    """A run that crosses an update carries on: its files, seal and data folder don't depend on the plugin's version
+    (the data folder is named from the plugin id, not the version folder). Lead tells the user once."""
+    if not rd:
+        return ""
+    import cupid_doctor
+    started = (read_json(rd / "run.json", {}) or {}).get("cupid_version") or "an earlier version"
+    now_v = cupid_doctor.plugin_version()
+    if started == now_v:
+        return ""
+    return (f"This run started on Cupid.js {started}; Cupid.js {now_v} carries it on (same run format, nothing to "
+            "redo). Tell the user once.")
+
+
 def run_meta(rd: Path) -> dict:
     meta = read_json(rd / "run.json", {}) or {}
     if int(meta.get("schema_version", 0) or 0) > SCHEMA_VERSION:
         die(f"{rd.name} was made by a newer Cupid.js (run.json schema {meta['schema_version']}, this helper knows "
-            f"{SCHEMA_VERSION}); update the plugin before you go on")
+            f"{SCHEMA_VERSION}). A newer version is installed but this session still runs the old one: run "
+            "/reload-plugins in Claude Code (or start it again), or update with: claude plugin update js@cupid")
     return meta
 
 
@@ -1127,6 +1142,9 @@ def cmd_state(a) -> int:
     if sub == "next":
         nxt, paths = next_action(root, rd)
         res = {"run": rd.name if rd else None, "next": nxt, "paths": paths}
+        note = version_note(rd)
+        if note:
+            res["note"] = note
         while len(json.dumps(res).encode("utf-8")) > NEXT_CAP and res["paths"]:
             res["paths"].pop()
         out(res)
@@ -1251,7 +1269,7 @@ def state_init(root: Path, a) -> int:
         (rd / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\n\n## Why\n\n## Limits\n", encoding="utf-8")
         (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief",
-                "schema_version": SCHEMA_VERSION, "data_id": data_id(),
+                "schema_version": SCHEMA_VERSION, "data_id": data_id(), "cupid_version": cupid_doctor.plugin_version(),
                 "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto"}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})

@@ -2534,6 +2534,29 @@ class Round3Tests(unittest.TestCase):
                 mock.patch.object(Path, "home", return_value=home):
             self.assertEqual(cupid_cli.base_data_dir(), (self.p.tmp / "hd").resolve())  # Bash, later
 
+    def test_a_lock_being_deleted_on_windows_is_waited_for(self):
+        # Windows refuses to create a file while another process is still deleting it (PermissionError, not
+        # FileExistsError). Twelve hooks stopping at once hit that, and one token entry was lost on Windows CI.
+        import cupid_cli
+        real_open, calls = os.open, []
+
+        def flaky(path, flags, *a):
+            calls.append(path)
+            if str(path).endswith(".lock") and len(calls) == 1:
+                raise PermissionError(13, "Access is denied")
+            return real_open(path, flags, *a)
+        target = self.p.tmp / "t.json"
+        with mock.patch.object(cupid_cli.os, "open", flaky):
+            cupid_cli.update_json(target, lambda d: d.__setitem__("k", 1))
+        self.assertEqual(json.loads(target.read_text()), {"k": 1})
+        self.assertGreaterEqual(len(calls), 2)
+
+        def denied(path, flags, *a):  # a folder nobody may write in: give up at the deadline, never spin forever
+            raise PermissionError(13, "Access is denied")
+        with mock.patch.object(cupid_cli.os, "open", denied), mock.patch.object(cupid_cli, "LOCK_WAIT", 0.2):
+            with self.assertRaises(cupid_cli.LockTimeout):
+                cupid_cli.update_json(target, lambda d: None)
+
     @unittest.skipIf(os.name == "nt", "POSIX process check")
     def test_a_live_holders_lock_isnt_taken_over_early(self):
         import cupid_cli
@@ -3571,6 +3594,131 @@ class DoctorPaneTests(unittest.TestCase):
                            env=dict(env, SHOW_PANE="80"), capture_output=True, text=True, timeout=300)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("First: open Claude Code in proj", r.stdout)
+
+
+def install_copy(plugins: Path, version: str) -> Path:
+    """A copy of the plugin laid out as Claude Code installs it: <plugins>/cache/cupid/js/<version>/."""
+    ver = plugins / "cache" / "cupid" / "js" / version
+    shutil.copytree(SRC, ver, ignore=shutil.ignore_patterns("__pycache__"))
+    pj = ver / ".claude-plugin" / "plugin.json"
+    pj.write_text(re.sub(r'"version": "[^"]+"', f'"version": "{version}"', pj.read_text()))
+    (plugins / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"js@cupid": [{"scope": "user", "installPath": str(ver), "version": version}]}}))
+    return ver
+
+
+class InstalledProject(Project):
+    """A project whose helper is an installed copy, so the data folder comes from the install layout, as on a real
+    machine (no CUPID_DATA_DIR)."""
+
+    def __init__(self):
+        super().__init__()
+        self.cfg = self.tmp / "claude-config"
+        self.plugins = self.cfg / "plugins"
+        self.plugins.mkdir(parents=True)
+        (self.plugins / "known_marketplaces.json").write_text(json.dumps(
+            {"cupid": {"source": {"source": "github", "repo": "luvhscupid/cupid.js"},
+                       "installLocation": str(self.plugins / "marketplaces" / "cupid")}}))
+        self.env.pop("CUPID_DATA_DIR")
+        self.env["HOME"] = self.env["USERPROFILE"] = str(self.tmp / "home")
+        self.env["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        for k in ("DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                  "FORCE_AUTOUPDATE_PLUGINS"):
+            self.env.pop(k, None)
+        self.use("0.9.0")
+        r = self.cupid("state", "trust", "add", str(self.root), "--approved", "test fixture")
+        assert r.returncode == 0, r.stderr
+
+    def use(self, version):
+        ver = self.plugins / "cache" / "cupid" / "js" / version
+        if not ver.exists():
+            install_copy(self.plugins, version)
+        self.cmd = [sys.executable, str(ver / "lib" / "cupid_cli.py")]
+        self.env["CLAUDE_PLUGIN_ROOT"] = str(ver)
+
+    def cupid(self, *args, stdin=None, cwd=None):
+        if not hasattr(self, "cmd"):
+            return super().cupid(*args, stdin=stdin, cwd=cwd)
+        return subprocess.run([*self.cmd, *args], cwd=cwd or self.root, env=self.env, input=stdin,
+                              capture_output=True, text=True)
+
+
+class AutoUpdateTests(unittest.TestCase):
+    """0.5.1: an update arrives on its own when the user turns on auto-update for the cupid marketplace. Doctor shows
+    whether it's on (read only, from Claude Code's own records), and a run in progress carries on across an update."""
+
+    def setUp(self):
+        self.p = InstalledProject()
+
+    def tearDown(self):
+        self.p.close()
+
+    def row(self):
+        d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
+        return next(s for s in d["settings"] if s["name"] == "auto-update")
+
+    def test_doctor_reads_the_marketplaces_auto_update(self):
+        r = self.row()
+        self.assertEqual(r["value"], "off")
+        self.assertIn("/plugin", r["fix"])
+        self.assertIn("claude plugin update js@cupid", r["fix"])
+        km = self.p.plugins / "known_marketplaces.json"
+        d = json.loads(km.read_text())
+        d["cupid"]["autoUpdate"] = True
+        km.write_text(json.dumps(d))
+        self.assertEqual((self.row()["value"], self.row()["fix"]), ("on", ""))
+        (self.p.cfg / "settings.json").write_text(json.dumps(
+            {"extraKnownMarketplaces": {"cupid": {"source": {"source": "github", "repo": "x/y"}, "autoUpdate": False}}}))
+        self.assertEqual(self.row()["value"], "off")  # the settings entry comes first
+        self.p.env["DISABLE_AUTOUPDATER"] = "1"
+        (self.p.cfg / "settings.json").unlink()
+        r = self.row()
+        self.assertEqual((r["value"], r["source"]), ("off", "env"))
+        self.assertIn("DISABLE_AUTOUPDATER", r["fix"])
+        self.p.env["FORCE_AUTOUPDATE_PLUGINS"] = "1"
+        self.assertEqual(self.row()["value"], "on")
+        text = self.p.cupid("state", "doctor").stdout
+        self.assertIn("auto-update", text)
+
+    def test_a_plugin_dir_copy_has_no_auto_update(self):
+        p = Project()
+        try:
+            d = json.loads(p.cupid("state", "doctor", "--json").stdout)
+            r = next(s for s in d["settings"] if s["name"] == "auto-update")
+            self.assertEqual(r["value"], "n/a")
+        finally:
+            p.close()
+
+    def test_a_run_started_before_an_update_finishes_after_it(self):
+        rd, wt = self.p.exec_run()  # on 0.9.0: spec frozen, checks locked, Work's fix committed
+        self.assertEqual(json.loads((rd / "run.json").read_text())["cupid_version"], "0.9.0")
+        self.p.use("0.9.1")  # the update lands, the user runs /reload-plugins
+        nxt = json.loads(self.p.cupid("state", "next").stdout)
+        self.assertIn("0.9.0", nxt.get("note", ""))
+        self.assertIn("0.9.1", nxt.get("note", ""))
+        # Lead's Bash: `cupid` on the PATH works; the old copy's full path is refused with the new one named
+        bash = lambda cmd: self.p.hook("role-scope", {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                                                      "tool_input": {"command": cmd}})
+        self.assertEqual(bash("cupid state next").returncode, 0)
+        old = (self.p.plugins / "cache" / "cupid" / "js" / "0.9.0" / "bin" / "cupid").as_posix()
+        r = bash(f'"{old}" state next')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("0.9.1/bin/cupid", r.stderr.replace("\\", "/"))
+        f = self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.verdict(f)[0], 0)
+        self.p.write_verdict(rd, wt, task="RUN")
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("a + b", (self.p.root / "src" / "add.py").read_text())
+
+    def test_a_run_from_a_newer_version_says_what_to_do(self):
+        rd, _ = self.p.exec_run(fix=False)
+        meta = json.loads((rd / "run.json").read_text())
+        meta["schema_version"] = 99
+        (rd / "run.json").write_text(json.dumps(meta))
+        r = self.p.cupid("verdict", "run", "T1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("/reload-plugins", r.stderr)
 
 
 class HomeMoveTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 {
   "name": "js",
   "displayName": "Cupid.js",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Cupid.js (\"js\" means just): one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence. Modes: /js:think, /js:exec, /js:read, /js:install, /js:doctor, /js:evo.",
   "author": { "name": "luvhscupid" },
   "repository": "https://github.com/luvhscupid/cupid.js",

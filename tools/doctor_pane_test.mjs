@@ -111,6 +111,7 @@ assert.match(shown[3], /this project/)
 assert.match(shown[3], /trusted/)
 assert.match(shown[4], /auto-adapt/)
 assert.match(shown[4], /compress/)
+assert.match(shown[4], /auto-update/)
 
 // Enter on rows that need the user's yes runs nothing: Health, Tools, Folders.
 for (const tab of ['1', '3', '4']) {
