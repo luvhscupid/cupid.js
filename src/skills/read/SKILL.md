@@ -1,8 +1,7 @@
 ---
 name: read
-description: A fresh Cupid.js Test reviews code like a dedicated engineer and writes a report with findings rated major to minor, each with evidence, plus patch instructions in spec format. Use when the user types /js:read; "/js:read deep" uses Opus.
+description: A fresh Cupid.js Test reviews code like a dedicated engineer and writes a report with findings rated major to minor, each with evidence, plus patch instructions in spec format; "/js:read deep" uses Opus. Start it when the user types /js:read, or right after they say yes to your offer of a Cupid.js code review. Never start it on your own for ordinary chat, questions or code help.
 argument-hint: "[path or question] [deep]"
-disable-model-invocation: true
 ---
 
 # /js:read

@@ -2,6 +2,9 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.7.1 (Dec 22, 2026), cycle 38
+- Claude can start `/js:read` and `/js:doctor` right after you say yes, as it can `/js:think` and `/js:exec`. Never on its own. A yes to run doctor is a yes to look: trusting a folder, installing a tool, moving the home and every other change still need your own ask. `/js:install` stays typed only.
+
 ## 0.7.0 (Dec 22, 2026), cycle 37
 Built isn't set up.
 - Every spec has a `## Setup` section: what you'd still do by hand to get the result working (accounts, keys, sign-ins, terms, app settings, a first real try), each step marked as Claude's or yours, the real try last, and a simpler option when the service is what causes the steps. `none` is fine. The lock refuses a spec without it, or with a step that looks like it holds a secret.
