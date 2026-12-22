@@ -2586,6 +2586,57 @@ class PcRun012Tests(unittest.TestCase):
         else:
             self.assertIn("pytest isn't installed", " ".join(res.get("flags", [])))
 
+    @unittest.skipUnless(HAVE_PYTEST, "needs pytest")
+    def test_work_tests_red_first_is_recorded_like_run_012(self):
+        # Run 012's shape: the project already had tests, Work changed code and added tests, some of which also
+        # pass on the old code. The check ran silently before; now the evidence says what it saw.
+        (self.p.root / "tests").mkdir()
+        (self.p.root / "tests" / "test_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\n\ndef test_old():\n    assert callable(add)\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "suite")
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        (wt / "tests" / "test_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\n\ndef test_old():\n    assert callable(add)\n\n"
+            "def test_sum():\n    assert add(2, 3) == 5\n\ndef test_zero():\n    assert add(0, 0) == 0\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        self.p.work_report(rd, wt)
+        res = json.loads(self.p.cupid("verdict", "run", "T1").stdout)
+        self.assertEqual(res["problems"], [])
+        wt_rec = json.loads((rd / "evidence" / "T1-1.json").read_text())["work_tests"]
+        self.assertEqual(wt_rec["red_first"], "ok")
+        self.assertIn("1 failed", wt_rec["on_old_code"]["summary"])  # test_zero passes on a - b too
+        self.assertIn("3 passed", wt_rec["on_work_commit"]["summary"])
+        self.assertEqual(res["work_tests"]["red_first"], "ok")  # Lead and Test see it without opening the file
+
+    @unittest.skipIf(os.name == "nt", "uses a PATH with no Python, POSIX layout")
+    def test_session_end_answers_without_python_when_nothing_is_recorded(self):
+        pub = ROOT / "public" / "js" / "bin" / "cupid"  # the public build: the private one files evo records here
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        tr = self.p.tmp / "lead.jsonl"
+        tr.write_text(json.dumps({"message": {"id": "m1", "usage": {"input_tokens": 4}}}) + "\n")
+        tools = self.p.tmp / "nopy"
+        tools.mkdir()
+        for name in ("dirname", "cat", "grep"):  # what the launcher uses, and no Python at all
+            os.symlink(shutil.which(name), tools / name)
+        nopy = {**self.p.env, "PATH": str(tools)}
+        ev = json.dumps({"hook_event_name": "SessionEnd", "session_id": "doctor-1", "transcript_path": str(tr)})
+        r = subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=nopy, cwd=self.p.root,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)  # answered in bash: no Python was needed
+        nocupid = {**nopy, "CLAUDE_PROJECT_DIR": str(self.p.tmp)}  # a project with no .cupid/
+        self.assertEqual(subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=nocupid,
+                                        capture_output=True, text=True).returncode, 0)
+        tok = self.p.run / "tokens.json"
+        tok.write_text(json.dumps({"lead:s7": {"role": "lead", "total": 0}}))
+        ev = json.dumps({"hook_event_name": "SessionEnd", "session_id": "s7", "transcript_path": str(tr)})
+        r = subprocess.run(["/bin/bash", str(pub), "hook", "session-end"], input=ev, env=self.p.env,
+                           cwd=self.p.root, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(tok.read_text())["lead:s7"]["total"], 4)  # a run's Lead still gets recorded
+
     def test_doctor_names_the_plugin_version(self):
         d = json.loads(self.p.cupid("state", "doctor", "--json").stdout)
         row = next(r for r in d["health"] if r["name"] == "cupid.js")
