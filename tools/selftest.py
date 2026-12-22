@@ -1418,7 +1418,6 @@ class LiveRun2Tests(unittest.TestCase):
         self.assertEqual(row()["status"], "ok")
 
     def test_hooks_and_bash_share_one_data_folder_when_installed(self):
-        import cupid_cli
         inst = self.p.tmp / "home" / ".claude" / "plugins" / "cache" / "cupid" / "js" / "9.9.9" / "lib"
         inst.mkdir(parents=True)
         shutil.copy(SRC / "lib" / "cupid_cli.py", inst / "cupid_cli.py")
@@ -2805,7 +2804,7 @@ class AdversarialTests(unittest.TestCase):
                     f"cp forged.json {self.p.data}/seals/abc.json"):
             for agent in ("js:work", "js:test", None):  # a role, and Lead (no agent id)
                 self.assertEqual(self.bash(cmd, agent), 2, f"{agent}: {cmd}")
-        for cmd in (f"cat {run}/evidence/T1-1.json 2>/dev/null", f"cupid verdict run T1", "pytest -q",
+        for cmd in (f"cat {run}/evidence/T1-1.json 2>/dev/null", "cupid verdict run T1", "pytest -q",
                     f"python3 -c \"import json; print(json.load(open('{run}/run.json')))\"",
                     f'cd "{wt}" && git add -A && git commit -m "T1 try 2: fix"'):
             self.assertEqual(self.bash(cmd), 0, cmd)
@@ -2932,7 +2931,6 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn("approval not checked", (self.p.data / "logs" / "hooks.log").read_text())
 
     def test_old_messages_and_other_projects_dont_count(self):
-        import cupid_cli
         self.p.cupid("state", "init", "x", "--mode", "exec")
         self.p.write_spec(self.p.run)
         self.say("unrelated")
