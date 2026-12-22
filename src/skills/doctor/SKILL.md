@@ -13,8 +13,10 @@ Input: $ARGUMENTS
 
 Doctor is cheap on purpose: the helper does the checking, you only show what it prints. Don't read files, don't load other skills, don't explore.
 
-1. Run `cupid state doctor`. Show the user its output as it is. Keep its OK, MISSING, BROKEN and NOT SEEN YET words (NOT SEEN YET only means no hook has fired yet; it clears after one edit).
-2. For every MISSING or BROKEN line, give the fix the line names. Change nothing yet.
+In a terminal, typing /js:doctor opens the doctor pane instead (Claude Code draws it; you don't run then). You run when the pane can't: `claude -p`, the phone or web, another plugin, or words after /js:doctor.
+
+1. Run `cupid state doctor`. Show the user its output as it is, inside one code block so the columns stay aligned. Keep its OK, MISSING, BROKEN and NOT SEEN words (NOT SEEN only means a hook hasn't fired yet; user-prompt fires only in a project Cupid.js works in).
+2. Below the block, say in one line what to do first (its Next line). The numbered Fixes at the end hold the long fixes. Change nothing yet.
 3. Make a change only when the user asks for it, with the command below. Run one command per change. Then run `cupid state doctor` again and show the changed section.
 
 | The user wants | Command |

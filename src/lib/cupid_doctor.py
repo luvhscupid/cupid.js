@@ -486,7 +486,7 @@ def health(root: Path) -> list[dict]:
         found = C.find_tool(TOOLS[t]["bin"])
         rows.append(_line(t, "ok" if found else "missing", found or "not on PATH or installed as a plugin",
                           "" if found else tool_fix(t), value="found" if found else "not found",
-                          step="" if found else f"install {t}, on your yes"))
+                          step="" if found else f"install {t}"))
     rows.append(commit_permission_row(root))
     rows.append(trusted_row(root))
     allow = merged(root)[0].get("allow_agents") or []
@@ -563,7 +563,7 @@ def trusted_row(root: Path) -> dict:
                      + C.trust_hint(root), value=f"not a project: {root}", step="open Claude Code in your project")
     return _line("trusted folder", "missing", str(root),
                  f'on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". ' + C.trust_hint(root),
-                 value=f"not trusted: {root}", step="trust this folder, on your yes")
+                 value=f"not trusted: {root}", step="trust this folder")
 
 
 COMMIT_RULES = ["Bash(git add *)", "Bash(git commit *)",

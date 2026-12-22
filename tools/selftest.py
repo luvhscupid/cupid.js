@@ -3546,6 +3546,33 @@ class DoctorLookTests(unittest.TestCase):
         self.assertNotIn(f'trust add "{parent}"', text)
 
 
+@unittest.skipUnless(HAVE_NODE, "node isn't installed")
+class DoctorPaneTests(unittest.TestCase):
+    """0.5.0: the /js:doctor pane (src/hooks/doctor-pane.js), a Claude Code mod, run with a stand-in for Claude Code
+    against the real helper: who opens it, each tab's rows, the keys, and that it runs no command but reading the
+    doctor and setting a plain setting. How Claude Code draws it is checked only in Claude Code itself."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_pane_logic_against_the_helper(self):
+        r = subprocess.run(["node", str(ROOT / "tools" / "doctor_pane_test.mjs"), str(self.p.root), str(self.p.data)],
+                           env=self.p.env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("doctor pane: ok", r.stdout)
+
+    def test_a_folder_of_projects_points_inside(self):
+        parent = self.p.tmp
+        env = dict(self.p.env, CLAUDE_PROJECT_DIR=str(parent))
+        r = subprocess.run(["node", str(ROOT / "tools" / "doctor_pane_test.mjs"), str(parent), str(self.p.data)],
+                           env=dict(env, SHOW_PANE="80"), capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("First: open Claude Code in proj", r.stdout)
+
+
 class HomeMoveTests(unittest.TestCase):
     """0.4.20: moving Cupid's home moves the seal and the record of the user's messages, so it's a question and a yes."""
 

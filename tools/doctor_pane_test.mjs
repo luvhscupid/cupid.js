@@ -1,0 +1,168 @@
+// Tests for src/hooks/doctor-pane.js with a stand-in for Claude Code's `$` and `on`.
+//
+// What this checks: the mod's own logic (which commands open the pane, the rows of each tab, the keys, which
+// helper commands it runs) against the real Python helper in a throwaway project. What it can't check: how
+// Claude Code draws the pane. The draw calls return plain objects here, flattened to text by a tiny renderer.
+//
+// Run: node tools/doctor_pane_test.mjs <project dir> <data dir>   (tools/selftest.py does, when node is there)
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const pluginRoot = join(here, '..', 'src')
+const [project, data] = process.argv.slice(2)
+assert.ok(project && data, 'usage: node tools/doctor_pane_test.mjs <project dir> <data dir>')
+
+const source = readFileSync(join(pluginRoot, 'hooks', 'doctor-pane.js'), 'utf8')
+const code = source.replace(/^\s*\/\/.*$/gm, '') // what runs, comments left out
+for (const banned of ['prompt.submit', '--approved', "'trust'", "'install'", "'skip'", "'adapt'", 'fetch(',
+  'http', 'command.run(']) {
+  assert.ok(!code.includes(banned), `the pane's code must not contain ${banned}`)
+}
+assert.ok(code.includes("const CHANGEABLE = new Set(['auto_adapt', 'compress', 'handoff_format'])"))
+assert.ok(!/^\s*import\b/m.test(code), 'no imports')
+// It runs the helper in exactly two ways: read the doctor, set a plain setting.
+assert.deepEqual(code.match(/helper\(\$, \[[^\]]*/g), ["helper($, ['state', 'doctor', '--json'", "helper($, ['state', 'settings', 'set', key, value, ...(source === 'project' ? ['--project'"])
+
+const { register } = await import(pathToFileURL(join(pluginRoot, 'hooks', 'doctor-pane.js')))
+const hooks = {}
+register((name, a, b) => {
+  const fn = typeof a === 'function' ? a : b
+  hooks[name] = fn
+  return { catch: (c) => { hooks[name + ':catch'] = c } }
+})
+assert.deepEqual(Object.keys(hooks).sort(), ['command.run', 'command.run:catch', 'ui.key', 'ui.render'])
+
+const ran = []
+let opened = null
+let invalidated = 0
+const $ = {
+  process: {
+    hookEnv: async () => ({ ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PROJECT_DIR: project,
+      CUPID_DATA_DIR: data }),
+    run: async (argv, init) => {
+      const at = argv.findIndex((x) => x.endsWith('cupid_cli.py'))
+      if (at >= 0) ran.push(argv.slice(at + 1)) // the Python version probe isn't a helper command
+      const r = spawnSync(argv[0], argv.slice(1), { cwd: init.cwd, env: init.env, encoding: 'utf8' })
+      if (r.error) throw r.error
+      return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr }
+    },
+  },
+  ui: {
+    open: async (o) => { opened = o; return { isPlaced: true } },
+    close: async () => {},
+    invalidate: () => { invalidated += 1 },
+    resolve: () => ({ Box: (p) => ({ type: 'Box', ...p }), Text: (p) => ({ type: 'Text', ...p }) }),
+  },
+}
+const next = (e) => ({ ranSkill: e.command })
+const settle = () => new Promise((r) => setTimeout(r, 50))
+async function waitFor(cond) {
+  for (let i = 0; i < 200 && !cond(); i++) await new Promise((r) => setTimeout(r, 50))
+}
+
+// Who opens the pane: only the user's own Enter, with nothing after the name.
+const cmd = (kind, args = '') => hooks['command.run']($, { command: 'js:doctor', args, origin: { kind } }, next)
+for (const kind of ['sdk', 'bridge', 'plugin', 'peer', 'scheduled-trigger', 'task-notification']) {
+  assert.deepEqual(await cmd(kind), { ranSkill: 'js:doctor' }, `origin ${kind} runs the text skill`)
+}
+assert.deepEqual(await cmd('composer', 'install codanna'), { ranSkill: 'js:doctor' }, 'words after it: the skill')
+assert.deepEqual(await hooks['command.run']($, { command: 'js:think', args: '', origin: { kind: 'composer' } }, next),
+  { ranSkill: 'js:think' })
+assert.equal(opened, null)
+assert.deepEqual(await cmd('composer'), {})
+assert.equal(opened.id, 'cupid-doctor')
+assert.equal(opened.closeOnEscape, true)
+
+// Drawing, flattened to text.
+function text(node) {
+  if (node == null) return ''
+  if (typeof node === 'string') return node
+  const kids = (node.children || []).map(text)
+  if (node.type === 'Box' && node.flexDirection === 'column') return kids.join('\n')
+  if (node.type === 'Box' && node.justifyContent === 'space-between') return kids.join('  ')
+  if (node.type === 'Box') return kids.join(node.columnGap ? ' '.repeat(node.columnGap) : '')
+  return kids.join('')
+}
+const render = async (columns = 90) => text(await hooks['ui.render']($, { component: 'Pane', requestId: 'cupid-doctor',
+  props: { bodyColumns: columns } }, next))
+const key = async (k) => { assert.deepEqual(hooks['ui.key']($, { key: k, component: 'Pane', requestId: 'cupid-doctor' }, () => 'passed'), {}) }
+
+assert.match(await render(), /Reading the doctor/)
+await waitFor(() => ran.some((a) => a.join(' ') === 'state doctor --json'))
+await settle()
+const shown = {}
+for (let t = 0; t < 5; t++) {
+  shown[t] = await render()
+  await key('right')
+}
+assert.match(shown[0], /Health\s+Models\s+Tools\s+Folders\s+Settings/)
+assert.match(shown[0], /First: /)
+assert.match(shown[0], /MISSING\s+git commit permission/)
+assert.match(shown[0], /hooks/)
+assert.match(shown[1], /brain/)
+assert.match(shown[1], /Lead uses the session's \/model/)
+assert.match(shown[2], /codanna/)
+assert.match(shown[2], /typed yes in the chat|yes in the chat/)
+assert.match(shown[3], /this project/)
+assert.match(shown[3], /trusted/)
+assert.match(shown[4], /auto-adapt/)
+assert.match(shown[4], /compress/)
+
+// Enter on rows that need the user's yes runs nothing: Health, Tools, Folders.
+for (const tab of ['1', '3', '4']) {
+  await key(tab)
+  for (let i = 0; i < 20; i++) { await key('return'); await key('down') }
+}
+await settle()
+assert.deepEqual(ran.filter((a) => a[0] !== 'state' || a[1] !== 'doctor'), [], 'no change from Health, Tools, Folders')
+
+// Models: Enter opens the picker, Esc leaves it, Enter on a choice saves it.
+await key('2')
+await key('down') // brain
+await key('return')
+assert.match(await render(), /Pick brain:/)
+await key('escape')
+assert.doesNotMatch(await render(), /Pick brain:/)
+await key('return')
+await key('down')
+await key('return')
+await waitFor(() => ran.some((a) => a[0] === 'state' && a[1] === 'settings'))
+await settle()
+const set = ran.find((a) => a[1] === 'settings')
+assert.deepEqual(set.slice(0, 4), ['state', 'settings', 'set', 'models.brain'])
+assert.ok(['haiku:low', 'haiku:medium'].includes(set[4]), set.join(' '))
+assert.match(await render(), new RegExp('brain\\s+' + set[4]))
+
+// Settings: Enter flips compress; sandbox only shows.
+await key('5')
+await key('down') // compress
+const before = ran.length
+await key('return')
+await waitFor(() => ran.length > before + 1)
+await settle()
+assert.ok(ran.some((a) => a.join(' ') === 'state settings set compress on'), JSON.stringify(ran))
+await key('down') // sandbox
+const before2 = ran.length
+await key('return')
+await settle()
+assert.equal(ran.length, before2, 'sandbox is shown, not changed')
+
+// Esc with no picker open passes through, so closeOnEscape closes the pane.
+assert.equal(hooks['ui.key']($, { key: 'escape', component: 'Pane', requestId: 'cupid-doctor' }, () => 'passed'), 'passed')
+
+// Narrow terminals: every line fits.
+await key('1')
+const narrow = await render(44)
+for (const line of narrow.split('\n\u2500')[0].split('\n')) assert.ok(line.length <= 44 + 2, `too wide at 44 columns: ${line}`)
+
+// A failure in the hook falls back to the text skill.
+assert.deepEqual(await hooks['command.run:catch']($, { command: 'js:doctor', args: '' }, next), { ranSkill: 'js:doctor' })
+
+if (process.env.SHOW_PANE) {
+  for (let t = 0; t < 5; t++) { await key(String(t + 1)); console.log((await render(Number(process.env.SHOW_PANE))) + '\n') }
+}
+console.log('doctor pane: ok')
