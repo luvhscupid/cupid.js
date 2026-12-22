@@ -75,7 +75,7 @@ The hooks watch the edit tools, not Bash, so some of this is caught after the fa
 
 ## Status
 
-Version 0.4.11. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.12. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -86,7 +86,7 @@ src/                              the plugin's source, named "js"
   .claude-plugin/plugin.json
   agents/   brain, work, test, digger
   skills/   think, exec, read, install, doctor, evo (modes) + lead, dig, ficent
-  hooks/    hooks.json: five hook commands on three events (three on PreToolUse, SubagentStop, SessionEnd)
+  hooks/    hooks.json: six hook commands on four events (three on PreToolUse, SubagentStop, SessionEnd, UserPromptSubmit)
   bin/      cupid: the five helpers (lock, verdict, state, tidy, local)
   lib/      the helper's Python code (standard library only)
   server/   stub server for a future local model (no model wired in yet)

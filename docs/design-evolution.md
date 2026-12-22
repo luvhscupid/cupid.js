@@ -527,3 +527,15 @@ GPT's CouncilFlow review asked for tests that play a dishonest agent, not only a
 - **`docs/threat-model.md`:** who is trusted, every attack with prevented, detected or open, and the test that plays it.
 - **The user's decisions on the gap list:** no separate trusted process for the seal (setup ease); yes to approvals that must match a real user message (a sixth hook); yes to a fresh Lead per step after a per-stage token measurement on the PC; yes to Claude Code's sandbox as an opt-in setting until a PC test proves it.
 - **Loosenings:** none.
+
+---
+
+## Cycle 22 (Dec 22, 2026): approvals checked against the user's own messages (0.4.12)
+
+Every reviewer flagged that `--approved` was a string any role could type. The user chose a sixth hook to fix it.
+
+- **`user-prompt` (UserPromptSubmit):** keeps the user's last 100 messages, normalised, in the data folder, only for a project that already has `.cupid/`; elsewhere the launcher answers without Python. Nobody edits that record with the edit tools or Bash during a run.
+- **The check:** every `--approved` (except `cupid state trust add`, often typed in a terminal) must appear in one of the user's messages from the last 24 hours, ignoring case, quotes and extra spaces. No record at all means the hook never ran here (an older Claude Code), so the approval is allowed and logged as unchecked; once a run has seen the record (it's noted in the seal), a missing record is refused.
+- **Lead:** told to copy the user's words, not summarise them, since a paraphrase is now refused.
+- **Limits, stated:** this proves the user wrote those words, not that they meant this step. The five-hook rule in CLAUDE.md is now six, by the user's decision.
+- **Loosenings:** none.
