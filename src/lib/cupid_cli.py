@@ -309,14 +309,14 @@ def locked(p: Path):
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while another process deletes it
             try:
                 age = time.time() - lock.stat().st_mtime
                 if age > LOCK_STALE_ALIVE or (age > LOCK_STALE and not _holder_alive(lock)):
                     lock.unlink(missing_ok=True)  # its process died mid-update (a slow live one keeps it longer)
                     continue
             except OSError:
-                continue
+                pass  # gone or being deleted: try again, still within the deadline
             if time.monotonic() > deadline:
                 raise LockTimeout(f"{lock} is held by another process")
             time.sleep(0.02)

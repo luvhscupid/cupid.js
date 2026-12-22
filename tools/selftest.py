@@ -2534,6 +2534,29 @@ class Round3Tests(unittest.TestCase):
                 mock.patch.object(Path, "home", return_value=home):
             self.assertEqual(cupid_cli.base_data_dir(), (self.p.tmp / "hd").resolve())  # Bash, later
 
+    def test_a_lock_being_deleted_on_windows_is_waited_for(self):
+        # Windows refuses to create a file while another process is still deleting it (PermissionError, not
+        # FileExistsError). Twelve hooks stopping at once hit that, and one token entry was lost on Windows CI.
+        import cupid_cli
+        real_open, calls = os.open, []
+
+        def flaky(path, flags, *a):
+            calls.append(path)
+            if str(path).endswith(".lock") and len(calls) == 1:
+                raise PermissionError(13, "Access is denied")
+            return real_open(path, flags, *a)
+        target = self.p.tmp / "t.json"
+        with mock.patch.object(cupid_cli.os, "open", flaky):
+            cupid_cli.update_json(target, lambda d: d.__setitem__("k", 1))
+        self.assertEqual(json.loads(target.read_text()), {"k": 1})
+        self.assertGreaterEqual(len(calls), 2)
+
+        def denied(path, flags, *a):  # a folder nobody may write in: give up at the deadline, never spin forever
+            raise PermissionError(13, "Access is denied")
+        with mock.patch.object(cupid_cli.os, "open", denied), mock.patch.object(cupid_cli, "LOCK_WAIT", 0.2):
+            with self.assertRaises(cupid_cli.LockTimeout):
+                cupid_cli.update_json(target, lambda d: None)
+
     @unittest.skipIf(os.name == "nt", "POSIX process check")
     def test_a_live_holders_lock_isnt_taken_over_early(self):
         import cupid_cli

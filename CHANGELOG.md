@@ -6,6 +6,7 @@ Every release of the `js` plugin. The why behind each one is in [docs/design-evo
 - Updates without installing again: README and the quickstart show the one-time switch (`/plugin` > Marketplaces > cupid > auto-update) and the manual `claude plugin update js@cupid`. Claude Code leaves auto-update off for a marketplace like ours until you turn it on.
 - `/js:doctor` shows whether auto-update is on, under Settings, read from Claude Code's own records, with the steps when it's off. It never changes Claude Code's settings.
 - A run that's in progress when an update lands carries on with the new version: its files, seal and data folder don't depend on the version. The run records the version it started on, and Lead tells you once when a newer one carries it on. A session still on the old version, seeing a run from a newer one, says to run `/reload-plugins`.
+- On Windows, hooks that stop at the same moment no longer lose a token entry: a lock file still being deleted by another process is waited for instead of failing the hook.
 
 ## 0.5.0 (Dec 22, 2026), cycle 31, merge commit 772c26b
 - `/js:doctor` looks and works like Claude Code's `/config`. In a terminal it opens a pane with five tabs (Health, Models, Tools, Folders, Settings): one line on what to do first, one row per item with a status word, the selected row's details at the bottom. Arrows or Tab move, Enter changes a model or a setting in place, Esc closes. It's a small Claude Code mod in the plugin: plain JavaScript, no network, no packages.
