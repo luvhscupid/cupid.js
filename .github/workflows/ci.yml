@@ -1,4 +1,4 @@
-# Self-tests on Linux and Windows for every push and pull request. The manifest validator needs the claude CLI,
+# Self-tests on Linux, Windows and macOS for every push and pull request, plus a linter and a coverage floor. The manifest validator needs the claude CLI,
 # which CI doesn't install, so tools/validate.sh runs it on a developer's machine before a push.
 name: ci
 on:
@@ -14,6 +14,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]  # an older and a current Python
+        include:
+          - os: macos-latest  # macOS ships bash 3.2: the launcher must keep working on it
+            python: "3.13"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -40,3 +43,32 @@ jobs:
       - run: python -m pip install --quiet vermin
       - name: Nothing newer than Python 3.9 in the helper
         run: vermin --no-tips --violations -t=3.9- src/lib
+  lint:
+    # Real errors only (syntax, undefined names, unused imports), not style: the code's own style is kept as it is.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --quiet ruff
+      - run: ruff check --select E9,F src/lib tools
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --quiet pytest "coverage>=7.10"
+      - name: Self-tests under coverage (the helper's subprocesses included)
+        env:
+          COVERAGE_RCFILE: ${{ github.workspace }}/tools/coverage.ini
+          COVERAGE_REPO: ${{ github.workspace }}
+        run: |
+          python -m coverage run tools/selftest.py
+          python -m coverage combine
+          python -m coverage report
+

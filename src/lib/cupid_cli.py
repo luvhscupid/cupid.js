@@ -722,7 +722,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
             return ("finalize: every task was tiny, so skip the architecture review: cupid state finalize --skip"
                     + alerts, [])
-        return FINALIZE_STEPS + alerts, r(f"verdict/")
+        return FINALIZE_STEPS + alerts, r("verdict/")
     if meta.get("merged"):
         return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens), tell "
                 "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
