@@ -2016,7 +2016,8 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
     """Functions, classes and imports a Python diff adds that nothing uses. Returns (dead, notes).
     A use is a real reference read with `ast` (a name or attribute load, or `from x import name`), outside the
     definition's own body; a mention in a comment or a string doesn't count. Imports count only in their own file.
-    Non-Python files (config, entry points) and the acceptance checks (`extra_texts`) count by word. Decorated
+    Config and entry-point files (toml, cfg, ini, json, yaml, sh) and the acceptance checks (`extra_texts`) count by
+    word; documentation (.md, .txt, .rst) never counts, since naming a function there doesn't call it. Decorated
     functions are skipped only for framework decorators (they're often registered); dunders, pytest's test_*,
     re-exports in __init__.py, generated files and names Work kept with `ficent: keep <name>` are never flagged."""
     import ast
@@ -2038,8 +2039,8 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
             except SyntaxError:
                 if f in files:
                     notes.append(f"dead-code check couldn't parse {f} (syntax error), so it wasn't checked")
-        elif Path(f).suffix.lower() in (".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".txt", ".md", ".sh", ".in"):
-            words[f] = text
+        elif Path(f).suffix.lower() in (".toml", ".cfg", ".ini", ".json", ".yaml", ".yml", ".sh", ".in"):
+            words[f] = text  # entry points and config can name a function; prose (.md, .txt, .rst) never uses one
     for name, text in (extra_texts or {}).items():
         if name.endswith(".py"):
             try:
@@ -2153,20 +2154,47 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
     now_code = pytest(wt, "on_work_commit")
     if now_code != 0:
         problems.append(f"Work's tests fail on Work's own commit ({', '.join(py[:3])}, pytest exit {now_code})")
-    tmp = rd / ".testbase"
+    # The old code in a fresh checkout of `since`. A checkout that didn't happen must never count as "red": the
+    # tests would fail for the wrong reason (nothing to import), so it's a stop, not a pass (fails closed).
+    tmp = rd / f".testbase-{os.getpid()}"
     _git(["worktree", "remove", "--force", str(tmp)], cwd=wt, check=False)
-    _git(["worktree", "add", "--detach", str(tmp), since], cwd=wt, check=False)
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)  # the helper's own leftover from a killed run, never project files
+    _git(["worktree", "prune"], cwd=wt, check=False)
+    added = subprocess.run(["git", "worktree", "add", "--detach", str(tmp), since], cwd=str(wt),
+                           capture_output=True, text=True)
+    at = _git(["rev-parse", "HEAD"], cwd=tmp, check=False) if tmp.is_dir() else ""
+    want = _git(["rev-parse", since], cwd=wt, check=False)
     try:
-        for t in py:  # Work's tests, on the code from before the task
+        if added.returncode != 0 or not at or at != want:
+            WORK_TESTS["red_first"] = "blocked"
+            WORK_TESTS["baseline_error"] = (added.stderr.strip() or f"checkout is at {at[:8] or 'nothing'}, not "
+                                            f"{want[:8]}")[:300]
+            return [f"BLOCKED: the helper couldn't check out the code from before the task ({since[:8]}) to run "
+                    "Work's tests on it, so red-first wasn't proven (not Work's fault; run `cupid verdict run` again, "
+                    "or tell the user if it repeats)"], []
+        # Work's test files, plus every changed test-support file (conftest.py, fixtures, helpers under tests/),
+        # so the old code is tested the way Work's commit was.
+        support = [f for f in changed_files(wt, since) if (wt / f).is_file() and
+                   (f in py or Path(f).name == "conftest.py" or is_test_file(f))]
+        WORK_TESTS["overlaid"] = sorted(set(support))
+        for t in sorted(set(support)):
             (tmp / t).parent.mkdir(parents=True, exist_ok=True)
             (tmp / t).write_bytes((wt / t).read_bytes())
         before = pytest(tmp, "on_old_code")
     finally:
         _git(["worktree", "remove", "--force", str(tmp)], cwd=wt, check=False)
-    if before == 0:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    # pytest exits 1 when tests fail and 2 when collection fails (a test that imports what the change adds); 3-5 are
+    # pytest's own trouble or no tests found, which prove nothing about the change.
+    red = before in (1, 2)
+    if not red:
         problems.append(f"Work's tests ({', '.join(py[:3])}) also pass on the code before the change, so they don't "
-                        "test it: write a test that fails without the change")
-    WORK_TESTS["red_first"] = "ok" if before != 0 and now_code == 0 else "failed"
+                        "test it: write a test that fails without the change" if before == 0 else
+                        f"Work's tests couldn't run on the code before the change (pytest exit {before}), so red-first "
+                        "wasn't proven: make them runnable on their own")
+    WORK_TESTS["red_first"] = "ok" if red and now_code == 0 else "failed"
     return problems, []
 
 
@@ -3100,10 +3128,15 @@ def hook_main_edit(event: dict, root: Path) -> int:
         return 0
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
+    target = hook_target(event)
+    if target and is_inside(target, data_dir() / "seals"):  # never by hand, run or no run
+        return block("the seal of a run's locks and evidence is written only by the helper (I3).")
     rd = active_run(root)
     if not rd:
         return 0
-    target = hook_target(event)
+    if target and is_inside(target, data_dir()):  # seals, settings, trusted folders: written only by the helper
+        return block(f"{target.name} is in Cupid's data folder, which only the helper writes (the seal of the run's "
+                     "locks and evidence lives there). Use the cupid command for it instead (I3).")
     if target and is_inside(target, rd / "evidence"):
         return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
     if target and is_inside(target, rd) and (is_inside(target, rd / "accept") or is_inside(target, rd / "verdict")
@@ -3136,6 +3169,8 @@ def hook_role_scope(event: dict, root: Path) -> int:
             return block(f"a Cupid.js run is active, so other agents ({event.get('agent_type') or 'unknown'}) don't write "
                          "in this project. Allow one with: cupid state settings set allow_agents <type> --project")
         return 0
+    if is_inside(target, data_dir() / "seals"):  # even if the data folder was moved inside the project
+        return block("the seal of the run's locks and evidence is written only by the helper (I3).")
     if rd and is_inside(target, rd / "evidence"):
         return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
     if rd and is_inside(target, rd / "verdict") and run_meta(rd).get("locked", {}).get(target.stem) == "FAIL":
