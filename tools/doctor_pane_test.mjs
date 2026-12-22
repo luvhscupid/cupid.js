@@ -22,7 +22,7 @@ for (const banned of ['prompt.submit', '--approved', "'trust'", "'install'", "'s
   'http', 'command.run(']) {
   assert.ok(!code.includes(banned), `the pane's code must not contain ${banned}`)
 }
-assert.ok(code.includes("const CHANGEABLE = new Set(['auto_adapt', 'compress', 'handoff_format'])"))
+assert.ok(code.includes("const CHANGEABLE = new Set(['auto_adapt', 'compress', 'handoff_format', 'write_less'])"))
 assert.ok(!/^\s*import\b/m.test(code), 'no imports')
 // It runs the helper in exactly two ways: read the doctor, set a plain setting.
 assert.deepEqual(code.match(/helper\(\$, \[[^\]]*/g), ["helper($, ['state', 'doctor', '--json'", "helper($, ['state', 'settings', 'set', key, value, ...(source === 'project' ? ['--project'"])
@@ -198,7 +198,7 @@ for (let t = 0; t < tabs.length; t++) {
   }
   const changeable = cs.filter((c) => c.key.startsWith('set-'))
   if (t === 1) assert.deepEqual(changeable.map((c) => c.key), ['set-models.brain', 'set-models.work', 'set-models.test', 'set-models.digger'])
-  if (t === 4) assert.deepEqual(changeable.map((c) => c.key).sort(), ['set-auto_adapt', 'set-compress', 'set-handoff_format'])
+  if (t === 4) assert.deepEqual(changeable.map((c) => c.key).sort(), ['set-auto_adapt', 'set-compress', 'set-handoff_format', 'set-write_less'])
   if (t === 0 || t === 2 || t === 3) assert.equal(changeable.length, 0, `${tabs[t]} changes nothing`)
 }
 // Pressing every Button on Health, Tools and Folders runs no helper command.
@@ -222,6 +222,9 @@ await settle()
 ;(await byKey('set-handoff_format')).onSelect('json')
 await waitFor(() => ran.some((a) => a.join(' ') === 'state settings set handoff_format json'))
 await settle()
+await (await byKey('set-write_less')).onPress({ surface: 'desktop' }) // on by default: one press turns it off
+await waitFor(() => ran.some((a) => a.join(' ') === 'state settings set write_less off'))
+await settle()
 // A saved model outside the list shows as itself, not as "auto".
 {
   const r = spawnSync(...(process.platform === 'win32' ? ['python'] : ['python3']), [join(pluginRoot, 'lib', 'cupid_cli.py'),
@@ -238,7 +241,7 @@ await (await byKey('tab-Models')).onPress({ surface: 'desktop' })
 const testSel = await byKey('set-models.test')
 assert.equal(testSel.value, 'opus:low')
 assert.ok(testSel.options.some((o) => o.value === 'opus:low'))
-const allowed = /^state (doctor --json|settings set (models\.(brain|work|test|digger)|auto_adapt|compress|handoff_format) \S+( --project)?)$/
+const allowed = /^state (doctor --json|settings set (models\.(brain|work|test|digger)|auto_adapt|compress|handoff_format|write_less) \S+( --project)?)$/
 for (const a of ran) assert.match(a.join(' '), allowed, 'the pane runs only these helper commands')
 const appText = text(await tree())
 assert.doesNotMatch(appText, /[\u2191\u2193\u2190\u2192]|esc close/, 'no key hints where keys do nothing')

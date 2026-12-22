@@ -63,7 +63,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 ## Picking the model per task
 `tasks.md` tags each task tiny, medium or large. With `auto`, /js:exec runs on Haiku, and when Brain sized any task large, Work and Test run on Sonnet. You don't work this out: every step `cupid state next` gives names the model to pass. Risk can push a task up a tier, never down.
 
-If `cupid state next` lists flags before the merge (a diff over its size budget, code the dead-code check couldn't read), tell the user each one in a line and merge only on their yes.
+If `cupid state next` lists flags before the merge (a diff over its size budget, a function that copies one already in the project, code the dead-code check couldn't be sure about), tell the user each one in a line and merge only on their yes.
 
 ## Talking to the user
 - Your summary quotes the run verdict. If `cupid verdict check` doesn't say verified, say "not verified" and why, never "done".

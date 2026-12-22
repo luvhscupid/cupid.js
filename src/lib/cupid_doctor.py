@@ -23,7 +23,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
             "allow_agents": [], "check_env": [], "sandbox": False,
-            "handoff_format": "auto"}
+            "handoff_format": "auto", "write_less": True}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -119,6 +119,10 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         if value not in C.HANDOFF_FORMATS:
             C.die(f"handoff_format is one of: {', '.join(C.HANDOFF_FORMATS)}")
         C.update_json(path, lambda d: d.__setitem__("handoff_format", value))
+    elif key == "write_less":  # the 4-step write-less checklist in Work's task packet (on until a PC A/B says otherwise)
+        if value not in ("on", "off", "true", "false"):
+            C.die("write_less is on or off")
+        C.update_json(path, lambda d: d.__setitem__("write_less", value in ("on", "true")))
     elif key == "compress":  # opt-in (spec 9.5): Work gets a cut view of failing output, full copy kept
         if value not in ("on", "off", "true", "false"):
             C.die("compress is on or off")
@@ -139,7 +143,7 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         C.update_json(path, lambda d: d.__setitem__("check_env", names))
     else:
         C.die(f"unknown setting {key!r}: models.<role>, auto_adapt, compress, workspace, home, allow_agents, check_env, "
-              "sandbox or handoff_format")
+              "sandbox, handoff_format or write_less")
     return merged(root)[0]
 
 
@@ -695,6 +699,7 @@ SETTINGS = [
     ("compress", "compress", ["off", "on"], "cuts long failing output for Work"),
     ("sandbox", "sandbox", ["off", "on"], "expects Claude Code's Bash sandbox"),
     ("handoff format", "handoff_format", list(C.HANDOFF_FORMATS), "how roles write reports to each other"),
+    ("write less", "write_less", ["on", "off"], "4 questions in Work's packet before it adds code"),
     ("check env", "check_env", None, "extra variables checks may see"),
     ("other agents", "allow_agents", None, "other subagents that may write during a run"),
 ]

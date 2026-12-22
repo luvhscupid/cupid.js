@@ -66,6 +66,7 @@ Lead talks it through with you while Brain explores. It ends with one question: 
 
 ```
 cupid state tokens          # tokens per role, and Lead's tokens per stage
+cupid state compare A B     # two runs side by side: setting, verdict, tries, lines changed, tokens
 ```
 
 To undo a merged run, ask Lead ("roll back run 003"). It runs `cupid state rollback <run>`, which records the question, asks you, and on your yes reverts the merge with `git revert`. Approvals are checked against the messages you send in Claude Code, so a yes typed in a terminal doesn't count.
