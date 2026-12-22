@@ -23,7 +23,7 @@ Open Claude Code in a git project and run:
 /js:doctor
 ```
 
-Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at the end, and the line at the top says what to do first. In a terminal it opens as a pane: arrows to move, Enter to change, Esc to close. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
+Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at the end, and the line at the top says what to do first. It opens as a pane: in the terminal, arrows move, Enter changes, Esc closes; in the desktop app, press a tab or a row, and change a value with its button or list. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
 
 ## 3. Pick the cheap setup
 

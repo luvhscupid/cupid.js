@@ -642,3 +642,14 @@ The user asked: "how do we make cupid.js auto update? i don't think people need 
 - **A Windows race (found by this PR's CI):** the twelve-hooks token test lost one entry on both Windows jobs. Windows refuses to create a file that another process is still deleting, with PermissionError rather than FileExistsError, so the lock loop crashed the hook. The loop now waits on both, and an unreadable lock no longer skips the deadline check (a folder nobody may write in gives up after `LOCK_WAIT`, never spins). A unit test plays both; the parallel test runs on Windows CI.
 - **Not verified:** a real auto-update on a real install (the timing, `/reload-plugins` refreshing the Bash PATH). If the PATH kept the old `bin/` after a reload, an older helper would carry the run on; with the same run format that works, and a newer format is refused with the reload step.
 - **Loosenings:** none.
+
+## Cycle 33 (Dec 22, 2026): the doctor pane outside the terminal (0.5.2)
+
+The user's first real look at the 0.5.0 pane: "i cannot control it via here but its wroking on claude code cli". In the Claude desktop app's Code tab it drew fine (tabs, rows, the detail area) but nothing responded.
+
+- **Why:** the pane took all input through `ui.key`, which Claude Code raises only in the terminal (its type declarations: "Fires in the terminal for a key pressed at the prompt, in a Pane or in the band"), and drew only Box and Text. Outside the terminal there was nothing to press.
+- **Fix:** the render hook reads `e.surface`. The terminal keeps exactly the 0.5.0 tree and keys (a test checks it has no controls). Every other surface (`desktop`, `vscode`, `mobile`) gets a second tree: each tab a Button (`tab-<name>`), each row a Button that selects it (`row-<tab>-<n>`), an on/off setting a Button (`set-<key>`) and a model or the handoff format a Select (`set-<key>`), all with their own keys. They call the same `save()` the keys do, for the same settings. The hint line there names no keys.
+- **Safety, rechecked:** the only `set-` controls are the four model roles on Models and auto-adapt, compress and handoff format on Settings; Health, Tools and Folders have none. The test presses every Button on those three tabs and checks that no helper command runs, then checks every command the pane ran against the two allowed shapes. Claude Code gives another mod no method to press a mod's buttons; a mod can watch presses (`ui.press`), which tell it nothing it can use.
+- **The guard against a repeat:** the test fails when, outside the terminal, a tab or a row isn't a Button or a changeable value isn't a Button or a Select, so no action can exist only as a key again.
+- **Not verified:** how the desktop app lays out a Button with Text children beside a Select in a row, and whether a plain Button draws as a tab the way the terminal's inverse text did; the user's next look in the app is the check.
+- **Loosenings:** none.
