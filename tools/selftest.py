@@ -3064,5 +3064,67 @@ class HandoffFormatTests(unittest.TestCase):
         self.assertEqual(cupid_cli.report_format({"handoff_format": "auto"}), "")  # auto: today's packet, unchanged
 
 
+class UnknownAgentTests(unittest.TestCase):
+    """0.4.16, F04 from an outside review: a subagent Cupid doesn't know (general-purpose, a user's own agent) used
+    to skip the data-folder checks, so it could rewrite the seal or plant a message to pass --approved."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def write(self, target, agent_type="general-purpose", tool="Write"):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": tool, "agent_id": "x1", "agent_type": agent_type,
+              "tool_input": {"file_path": str(target)}}
+        return self.p.hook("role-scope", ev).returncode
+
+    def bash(self, cmd, agent=True):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        if agent:
+            ev.update(agent_id="x1", agent_type="general-purpose")
+        return self.p.hook("role-scope", ev).returncode
+
+    def test_unknown_agent_cant_touch_the_seal_or_the_messages(self):
+        seal, msgs = self.p.data / "seals" / "abc.json", self.p.data / "prompts" / "abc.jsonl"
+        self.assertEqual(self.write(seal), 2)  # no run yet: still blocked
+        self.assertEqual(self.write(msgs), 2)
+        self.assertEqual(self.write(msgs, tool="Edit"), 2)
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.assertEqual(self.write(seal), 2)
+        self.assertEqual(self.write(msgs), 2)
+        self.assertEqual(self.write(self.p.data / "settings.json"), 2)  # during a run, the whole data folder
+        self.assertEqual(self.write(self.p.tmp / "elsewhere.txt"), 0)  # outside the project and Cupid: not ours
+
+    def test_a_forged_message_cant_be_planted(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "just looking"})
+        rec = next((self.p.data / "prompts").glob("*.jsonl"))
+        self.assertEqual(self.write(rec), 2)
+        self.assertEqual(self.bash(f"echo '{{}}' >> {rec}"), 2)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 2)  # not said
+
+    def test_bash_guards_the_seal_and_messages_with_no_run(self):
+        msgs = self.p.data / "prompts" / "abc.jsonl"
+        self.assertEqual(self.bash(f"echo hi >> {msgs}"), 2)
+        self.assertEqual(self.bash(f"rm -f {self.p.data / 'seals' / 'abc.json'}"), 2)
+        self.assertEqual(self.bash(f"echo hi >> {msgs}", agent=False), 2)  # Lead too
+        self.assertEqual(self.bash("rm -rf src/prompts/old && ls seals/"), 0)  # a project's own folders stay free
+        self.assertEqual(self.bash(f"cat {msgs}"), 0)  # reading is fine
+
+    def test_roles_keep_to_their_own_files_in_cupid(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        cd = self.p.root / ".cupid"
+        self.assertEqual(self.write(cd / "settings.json", "js:brain"), 2)  # allow_agents, check_env: not Brain's
+        self.assertEqual(self.write(cd / "state.json", "js:test"), 2)
+        self.assertEqual(self.write(self.p.data / "settings.json", "js:brain"), 2)
+        self.assertEqual(self.write(self.p.run / "notes.md", "js:brain"), 0)
+        self.assertEqual(self.write(cd / "reads" / "001" / "report.md", "js:test"), 0)  # /js:read
+        self.p.cupid("state", "end", "--status", "abandoned")
+        self.assertEqual(self.write(self.p.data / "trusted.json", "js:test"), 2)  # a role never writes the data folder
+        self.assertEqual(self.write(self.p.data / "settings.json"), 0)  # outside a run, a user's own agent may
+
+
 if __name__ == "__main__":
     unittest.main()

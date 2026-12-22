@@ -28,11 +28,12 @@ if [[ "${1:-} ${2:-}" == "hook session-end" && -z "$always_python" ]]; then
   fi
   exec_stdin="$event"
 fi
-# A Bash call reaches role-scope only to guard the helper's files during a run; with no active run (or no .cupid/)
-# there's nothing to guard, so answer without Python. Every Bash call goes through here, so this matters.
+# A Bash call reaches role-scope to guard the helper's files during a run, and the seal and the record of the
+# user's messages at any time. With no active run and a command that names neither, there's nothing to guard, so
+# answer without Python. Every Bash call goes through here, so this matters.
 if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
   event="$(cat)"
-  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" ]] && \
+  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" && "$event" != *seals* && "$event" != *prompts* ]] && \
      ! grep -qsE '"active"[[:space:]]*:[[:space:]]*"' "$CLAUDE_PROJECT_DIR/.cupid/state.json"; then
     exit 0
   fi

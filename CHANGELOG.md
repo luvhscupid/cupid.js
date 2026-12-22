@@ -2,6 +2,11 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.4.16 (Dec 22, 2026), cycle 26
+- Every subagent, Cupid's or not, is kept off the seal and the record of your messages (F04 from an outside review: unknown agents skipped the check, so one could plant words for `--approved`). During a run, the whole data folder is off limits to them.
+- Brain and Test can no longer write the project's `.cupid/settings.json` or `state.json`.
+- The Bash guard protects the seal and the messages outside runs too, by full path.
+
 ## 0.4.15 (Dec 22, 2026), cycle 25
 - The explainer page is out of the repo and deployed to cupidjs.pages.dev directly. It now covers the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox and CI.
 - The README says which versions had live runs and which are tested in CI only, and no longer says the hooks ignore Bash.

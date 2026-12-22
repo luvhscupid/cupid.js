@@ -567,3 +567,14 @@ The user asked for the page not to live in the repo at all.
 - **Where:** `site/` is gone from the repo; git history still has it, since nothing was rewritten. Its source is kept outside the repo and deployed to the same Cloudflare Pages project directly, so cupidjs.pages.dev didn't change address. Automatic deploys and preview builds from this repo are switched off in Pages, so a push no longer touches the page. The new page went live before the folder was removed.
 - **Content:** the page now covers the approval check, the Bash guard and threat model, tokens per stage, report formats, the opt-in sandbox (macOS, Linux and WSL2 only, untried on a live run, so off by default) and CI on three systems, and links the quickstart and changelog. The README says which versions had live runs (0.4.3 to 0.4.7) and that everything since is tested in CI only, and no longer says the hooks ignore Bash.
 - **Loosenings:** none.
+
+## Cycle 26 (Dec 22, 2026): every subagent kept off the seal and the messages (0.4.16)
+
+An outside review of 0.4.15 (8/10, the three earlier findings confirmed fixed) found F04: role-scope returned early for any agent that isn't one of Cupid's roles, so a general-purpose or user-made subagent could Write to the seal or to the record of the user's messages, and plant words that `--approved` would then accept. Reproduced: four new tests fail on 0.4.15.
+
+- **The fix:** role-scope checks the data folder for every subagent before it looks at the role: the seal and the messages at any time, the whole data folder during a run (as for Lead), and for a Cupid role always. Main-edit still lets subagent events through, because role-scope sees the same calls.
+- **Found while there:** Brain and Test could write the project's `.cupid/settings.json` (and so allow another agent or widen the check environment) and `.cupid/state.json`. Roles now write only their own run files, and Test a /js:read report.
+- **Bash:** the guard used to sleep outside a run. Now a command that writes the seal or the messages, named by its full path (as is, with `~` or `$HOME`), is refused at any time; the launcher still answers without Python when a command names neither. Loose matches like `/prompts/` were dropped, so a project's own `prompts/` folder is never mistaken for Cupid's.
+- **Limits, stated:** shell parsing stays best effort; a write through a variable or a computed path still gets through and is caught later only for the seal (its hashes), not for the messages record.
+- **Loosenings:** none.
+

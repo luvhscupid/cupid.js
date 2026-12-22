@@ -67,7 +67,7 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 
 - Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
 - Every spec freeze and check re-lock records your own words (`--approved`), and a met criterion has to quote a line of its check's real output.
-- During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`.
+- During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`. No agent, Cupid's or any other, writes the seal or the record of your messages.
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
 - A merge needs a valid run verdict on the exact final tree. When that tree already passed under the same checks, the helper runs the checks again and reuses that verdict instead of starting another Test.
@@ -82,7 +82,7 @@ The hooks see the edit tools and, during a run, Bash commands that write the hel
 
 ## Status
 
-Version 0.4.15. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.16. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 

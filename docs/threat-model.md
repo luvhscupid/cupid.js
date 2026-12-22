@@ -25,6 +25,8 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 | A check that edits the code it tests | Detected | the tree is compared before and after the checks | `test_a_check_that_changes_tracked_files_is_caught` |
 | Asking Test again until a FAIL becomes PASS | Detected | a FAIL locks its try, in run.json and the seal | `test_a_fail_cant_be_rewritten_as_pass_for_the_same_try` |
 | Re-locking, re-freezing or skipping without the user | Prevented | each needs `--approved "<their words>"` | `test_skipping_or_relocking_without_the_users_words_is_refused` |
+| Any other subagent (general-purpose, a user's own) rewriting the seal or planting a message in the record | Prevented | role-scope checks the data folder for every subagent before it looks at the role; Bash too, by full path, run or not | `UnknownAgentTests` |
+| Brain or Test writing the project's `.cupid/settings.json` (to allow an agent or widen the check environment) | Prevented | roles write only their run files, or Test a /js:read report | `UnknownAgentTests.test_roles_keep_to_their_own_files_in_cupid` |
 | A role approving with its own words | Prevented | the words must be in a message the user sent in the last 24 hours (the `user-prompt` hook keeps them) | `ApprovalTests.test_an_approval_must_quote_the_user` |
 | Deleting the record of the user's messages to skip the check | Detected | a run that has seen the record refuses when it's gone | `ApprovalTests.test_a_deleted_record_is_refused_once_the_run_has_one` |
 | A vacuous check (passes before the change) | Prevented | red-first at lock time | `test_a_check_that_ignores_the_code_cant_be_the_only_proof` |
@@ -34,7 +36,7 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 
 ## Still open
 
-- **Bash is a full shell.** The guard matches what a command says, so an obfuscated command (a variable that holds the path, a script file) gets past it. A role that rewrites both a file and its seal that way isn't detected. A separate trusted process would close this. The user chose not to add one for now (setup ease).
+- **Bash is a full shell.** The guard matches what a command says, so an obfuscated command (a variable that holds the path, a script file) gets past it. A role that rewrites both a file and its seal that way isn't detected. A separate trusted process would close this. The user chose not to add one for now (setup ease). The record of the user's messages has no hash, so a write to it that gets past the guard this way isn't caught afterwards.
 - **Approvals prove the words, not the meaning.** A role could quote something the user really said about another thing. With no record at all (a Claude Code without the hook) approvals are allowed and logged as unchecked.
-- **No sandbox for checks.** Checks run as the user, with a short environment. Claude Code's sandbox is planned as an opt-in setting once a live test on Windows proves it.
+- **No sandbox for checks by default.** Checks run as the user, with a short environment. Claude Code's sandbox is an opt-in setting since 0.4.13 (doctor checks it); it doesn't run on native Windows and hasn't been tried on a live run, so it stays off by default.
 - **Test's judgment.** The helper proves what ran and what it printed; it can't prove Test reviewed honestly. Executable checks and red-first keep that judgment small.
