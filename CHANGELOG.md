@@ -2,7 +2,13 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.20 (Dec 22, 2026), cycle 30
+## 0.5.0 (Dec 22, 2026), cycle 31
+- `/js:doctor` looks and works like Claude Code's `/config`. In a terminal it opens a pane with five tabs (Health, Models, Tools, Folders, Settings): one line on what to do first, one row per item with a status word, the selected row's details at the bottom. Arrows or Tab move, Enter changes a model or a setting in place, Esc closes. It's a small Claude Code mod in the plugin: plain JavaScript, no network, no packages.
+- The pane approves nothing. Trusting a folder, moving the home and installing a tool still need your typed yes in the chat; the pane explains them.
+- Everywhere else (`claude -p`, the phone or web) doctor prints the same report as text: problems first, short aligned rows, the long fixes numbered at the end.
+- Opened in a folder of projects (not a git repo), doctor no longer suggests trusting the whole folder: it names the project inside to open. The hooks row shows every hook, `user-prompt` too, as "not seen yet" until it fires.
+
+## 0.4.20 (Dec 22, 2026), cycle 30, merge commit aae9893
 - Work's new JavaScript tests are run red-first, like Python's: they must fail on the code before the task and pass on Work's commit. Cupid uses the project's own runner (vitest, jest or mocha from node_modules, else `node --test`) and never installs anything; a missing package is a flag, not a false red.
 - Moving Cupid's home folder asks for your yes, since the seal and the record of your messages move with it.
 - A SyntaxWarning in the hooks module is gone, and a self-test now fails on any such warning.

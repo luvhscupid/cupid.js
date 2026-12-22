@@ -351,8 +351,28 @@ def recap(root: Path, seen: bool) -> dict:
 
 # ---------------------------------------------------------------- doctor
 
-def _line(name, status, detail="", fix=""):
-    return {"name": name, "status": status, "detail": detail, "fix": fix}
+def _line(name, status, detail="", fix="", value=None, step=None):
+    """One health row. value: the short text the aligned row shows (detail when short); step: what to do first, for
+    the Next line (the fix's first sentence when not given). detail and fix stay whole for --json and the pane."""
+    return {"name": name, "status": status, "detail": detail, "fix": fix,
+            "value": detail if value is None else value, "step": step if step is not None else _first(fix)}
+
+
+def _first(text: str) -> str:
+    m = re.match(r"(.+?[.;])(\s|$)", text or "")
+    return (m[1] if m else (text or "")).rstrip(".;")
+
+
+def _short(text, width: int = 44, middle: bool = True) -> str:
+    """Fit text in width. A path is cut in the middle, so its start and its last folder stay readable; prose (middle
+    False) is cut at a word."""
+    text = " ".join(str(text).split())
+    if len(text) <= width:
+        return text
+    if not middle:
+        return text[: width - 3].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+    keep = width - 3
+    return text[: keep - keep // 2] + "..." + text[len(text) - keep // 2:]
 
 
 def _version(cmd: list[str]) -> str:
@@ -378,10 +398,12 @@ def sandbox_row(root: Path) -> dict:
     every shell command of the session, subagents included) must be enabled, and Cupid's data folder must be in
     sandbox.filesystem.allowWrite, since the helper writes the seal and settings there. Doctor never edits them."""
     if not merged(root)[0].get("sandbox"):
-        return _line("sandbox", "ok", "off (opt-in: cupid state settings set sandbox on --project); runs as before", "")
+        return _line("sandbox", "ok", "off (opt-in: cupid state settings set sandbox on --project); runs as before", "",
+                     value="off")
     if os.name == "nt":
         return _line("sandbox", "broken", "Claude Code's Bash sandbox doesn't run on native Windows",
-                     "run Claude Code in WSL2 to use it, or: cupid state settings set sandbox off --project")
+                     "run Claude Code in WSL2 to use it, or: cupid state settings set sandbox off --project",
+                     value="on, but not on native Windows")
     sb = {}
     for cfg in _claude_settings(root):
         part = cfg.get("sandbox")
@@ -390,30 +412,32 @@ def sandbox_row(root: Path) -> dict:
     data = str(C.data_dir())
     want = {"sandbox": {"enabled": True, "filesystem": {"allowWrite": [data]}}}
     if not sb.get("enabled"):
-        return _line("sandbox", "missing", "Claude Code's Bash sandbox isn't enabled",
-                     "run /sandbox in Claude Code, or add to ~/.claude/settings.json: " + json.dumps(want))
+        return _line("sandbox", "missing", "Claude Code's Bash sandbox isn't enabled", value="on, but not enabled",
+                     fix="run /sandbox in Claude Code, or add to ~/.claude/settings.json: " + json.dumps(want))
     allowed = [str(Path(str(x)).expanduser()) for x in (sb.get("filesystem") or {}).get("allowWrite", [])]
     if not any(Path(data) == Path(a) or str(Path(data)).startswith(str(Path(a)) + os.sep) for a in allowed):
         return _line("sandbox", "missing", "the sandbox is on but can't write Cupid's data folder (the seal lives there)",
-                     f"add it to sandbox.filesystem.allowWrite in ~/.claude/settings.json: {json.dumps(want)}")
-    return _line("sandbox", "ok", f"Claude Code's Bash sandbox is on; Cupid's data folder is writable ({data})", "")
+                     value="on, can't write the data folder",
+                     fix=f"add it to sandbox.filesystem.allowWrite in ~/.claude/settings.json: {json.dumps(want)}")
+    return _line("sandbox", "ok", f"Claude Code's Bash sandbox is on; Cupid's data folder is writable ({data})", "",
+                 value="on")
 
 
 def claude_version_row() -> dict:
     exe = shutil.which("claude")
     if not exe:
-        return _line("claude code", "ok", "version not checked (claude isn't on PATH here)", "")
+        return _line("claude code", "ok", "version not checked (claude isn't on PATH here)", "", value="not checked")
     cmd = ["cmd", "/c", exe, "--version"] if exe.lower().endswith((".cmd", ".bat")) else [exe, "--version"]
     text = _version(cmd)
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
     if not m:
-        return _line("claude code", "ok", f"version not read ({text or 'no output'})", "")
+        return _line("claude code", "ok", f"version not read ({text or 'no output'})", "", value="version not read")
     have = tuple(int(x) for x in m.groups())
     want = ".".join(map(str, MIN_CLAUDE_CODE))
     if have < MIN_CLAUDE_CODE:
-        return _line("claude code", "broken", f"{m.group(0)}, older than {want}",
-                     "update Claude Code (claude update); older versions miss settings Cupid.js's agents use")
-    return _line("claude code", "ok", f"{m.group(0)} (needs {want} or newer)", "")
+        return _line("claude code", "broken", f"{m.group(0)}, older than {want}", value=f"{m.group(0)} (needs {want})",
+                     fix="update Claude Code (claude update); older versions miss settings Cupid.js's agents use")
+    return _line("claude code", "ok", f"{m.group(0)} (needs {want} or newer)", "", value=m.group(0))
 
 
 def is_windows() -> bool:
@@ -426,58 +450,120 @@ def plugin_version() -> str:
 
 
 def health(root: Path) -> list[dict]:
-    rows = [_line("cupid.js", "ok", f"version {plugin_version()} ({Path(__file__).resolve().parent.parent})", "")]
+    rows = [_line("cupid.js", "ok", f"version {plugin_version()} ({Path(__file__).resolve().parent.parent})", "",
+                  value=plugin_version())]
     v = sys.version_info
     rows.append(_line("python", "ok" if v >= (3, 9) else "broken", f"{v.major}.{v.minor}.{v.micro}",
                       "" if v >= (3, 9) else "install Python 3.9 or newer"))
     git = shutil.which("git")
-    rows.append(_line("git", "ok" if git else "missing", _version(["git", "--version"]) if git else "",
-                      "" if git else "install git"))
+    gv = _version(["git", "--version"]) if git else ""
+    rows.append(_line("git", "ok" if git else "missing", gv, "" if git else "install git",
+                      value=gv.replace("git version ", "") if git else "not found"))
     if is_windows():
         bash = C.check_shell()  # never System32's bash.exe (WSL), which checks must not run in
         rows.append(_line("git bash", "ok" if bash else "missing", bash or "",
                           "" if bash else "install Git for Windows; Claude Code runs hooks and Cupid.js runs checks "
-                                          "through Git Bash"))
+                                          "through Git Bash", value=bash or "not found"))
     rows.append(claude_version_row())
     seen = C.read_json(home() / "hooks-seen.json", {}) or {}
     if not seen:  # hooks also leave tokens in a run: proof they fire even if their timestamp went elsewhere
         runs = sorted((C.cupid_dir(root) / "runs").glob("*/tokens.json")) if C.cupid_dir(root).is_dir() else []
         if runs:
             seen = {"subagent-stop": f"(tokens recorded in run {runs[-1].parent.name})"}
-    rows.append(_line("hooks", "ok" if seen else "not seen yet",
-                      ", ".join(f"{k} {seen[k]}" for k in sorted(seen)) if seen else
-                      "they fire on the first edit or subagent; nothing has triggered one yet",
-                      "" if seen else "after one edit, run doctor again; /hooks shows whether Cupid.js's hooks are loaded"))
+    rows.append(hooks_row(seen))
     h = home()
     try:
         h.mkdir(parents=True, exist_ok=True)
         probe = h / ".doctor-probe"
         probe.write_text("ok")
         probe.unlink()
-        rows.append(_line("home", "ok", str(h) + ("" if h == C.base_data_dir() else f" (data folder {C.base_data_dir()})")))
+        rows.append(_line("home", "ok", str(h) + ("" if h == C.base_data_dir() else f" (data folder {C.base_data_dir()})"),
+                          value=str(h)))
     except OSError as e:
-        rows.append(_line("home", "broken", f"{h}: {e}", "pick a writable home: cupid state settings set home <folder>"))
+        rows.append(_line("home", "broken", f"{h}: {e}", "pick a writable home: cupid state settings set home <folder>",
+                          value=f"not writable: {h}"))
     for t in ("codanna", "context-mode"):
         found = C.find_tool(TOOLS[t]["bin"])
         rows.append(_line(t, "ok" if found else "missing", found or "not on PATH or installed as a plugin",
-                          "" if found else f"see recommended tools: cupid state doctor install {t}"))
+                          "" if found else tool_fix(t), value="found" if found else "not found",
+                          step="" if found else f"install {t}"))
     rows.append(commit_permission_row(root))
-    rows.append(_line("trusted folder", "ok" if is_trusted(root) else "missing", str(root),
-                      "" if is_trusted(root) else f'on the user\'s yes: cupid state trust add "{root}" --approved '
-                                                  '"<their words>". ' + C.trust_hint(root)))
+    rows.append(trusted_row(root))
     allow = merged(root)[0].get("allow_agents") or []
     rows.append(sandbox_row(root))
     fmt = merged(root)[0].get("handoff_format") or "auto"
     rows.append(_line("handoff format", "ok", f"{fmt}: how Work reports to the helper and Test"
                       + (" (auto: the role file's key: value lines)" if fmt == "auto" else "")
-                      + "; Lead always talks to you in English", ""))
+                      + "; Lead always talks to you in English", "", value=fmt))
     env = merged(root)[0].get("check_env") or []
     rows.append(_line("check env", "ok", ("checks also see: " + ", ".join(env)) if env else
                       "checks see a short allowlist of variables, not your whole environment "
-                      "(cupid state settings set check_env NAME,PREFIX_*)", ""))
+                      "(cupid state settings set check_env NAME,PREFIX_*)", "",
+                      value=", ".join(env) if env else "short allowlist"))
     rows.append(_line("other agents", "ok", ("allowed to write during a run: " + ", ".join(allow)) if allow else
-                      "none may write in the project during a run (cupid state settings set allow_agents <type>)", ""))
+                      "none may write in the project during a run (cupid state settings set allow_agents <type>)", "",
+                      value=", ".join(allow) if allow else "none may write during a run"))
     return rows
+
+
+def hooks_row(seen: dict) -> dict:
+    """Every hook Cupid.js has, seen or not, so a hook that never fired shows instead of going missing."""
+    names = list(C.HOOKS)
+    unseen = [k for k in names if k not in seen]
+    detail = ", ".join(f"{k} {seen[k]}" if k in seen else f"{k} not seen yet" for k in names)
+    if "user-prompt" in unseen:
+        detail += "; user-prompt runs only in a project Cupid.js works in (one with .cupid/)"
+    if not seen:
+        return _line("hooks", "not seen yet", detail + "; they fire on the first edit or subagent",
+                     "after one edit, run doctor again; /hooks shows whether Cupid.js's hooks are loaded",
+                     value="none seen yet")
+    value = f"{len(names) - len(unseen)} of {len(names)} seen" + (f", {unseen[0]} not seen yet" if len(unseen) == 1
+                                                                 else "")
+    return _line("hooks", "ok", detail, "", value=value)
+
+
+def _in_git_repo(p: Path) -> bool:
+    return any((q / ".git").exists() for q in (p, *p.parents))
+
+
+def _projects_inside(root: Path, limit: int = 300) -> list[Path]:
+    """Folders right inside root that look like projects: trusted ones first, then git repos."""
+    found = []
+    try:
+        for i, c in enumerate(sorted(root.iterdir())):
+            if i >= limit:
+                break
+            if c.is_dir() and not c.name.startswith(".") and (is_trusted(c) or (c / ".git").exists()):
+                found.append(c)
+    except OSError:
+        return []
+    return sorted(found, key=lambda c: not is_trusted(c))
+
+
+def trusted_row(root: Path) -> dict:
+    """A folder of projects (not a git repo, projects inside it) is never offered for trust: trusting it would trust
+    everything under it. Doctor points to the project inside instead."""
+    if is_trusted(root):
+        return _line("trusted folder", "ok", str(root), "")
+    if not _in_git_repo(root):
+        inside = _projects_inside(root)
+        if inside:
+            first = inside[0]
+            others = [c.name for c in inside[1:4]]
+            how = "is trusted" if is_trusted(first) else "is a project"
+            return _line("trusted folder", "missing",
+                         f"{root} doesn't look like a project (not a git repo); {first.name} inside it {how}",
+                         f"open Claude Code in {first} and run /js:doctor there"
+                         + (f" (other projects here: {', '.join(others)})" if others else "")
+                         + ". Trusting this folder would trust every project under it.",
+                         value=f"not a project: {root}", step=f"open Claude Code in {first.name}")
+        return _line("trusted folder", "missing", f"{root} doesn't look like a project (not a git repo)",
+                     "open Claude Code in your project folder. If this folder is the project, run git init here first, "
+                     f'then on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". '
+                     + C.trust_hint(root), value=f"not a project: {root}", step="open Claude Code in your project")
+    return _line("trusted folder", "missing", str(root),
+                 f'on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". ' + C.trust_hint(root),
+                 value=f"not trusted: {root}", step="trust this folder")
 
 
 COMMIT_RULES = ["Bash(git add *)", "Bash(git commit *)",
@@ -502,7 +588,8 @@ def commit_permission_row(root: Path) -> dict:
                "yourself to .claude/settings.json in this project, under permissions.allow: " + json.dumps(missing)
                + ". For one claude -p run: --allowedTools " + " ".join(f'"{r}"' for r in missing))
     return _line("git commit permission", "missing" if missing else "ok",
-                 "allowed" if not missing else "not in your settings", fix)
+                 "allowed" if not missing else "not in your settings", fix,
+                 step="add the git commit allow rules to .claude/settings.json" if missing else "")
 
 
 def skill_rows() -> list[dict]:
@@ -530,6 +617,14 @@ def skill_requires() -> dict[str, list[str]]:
             for tool in (x.strip() for x in (m[1].split(",") if m else []) if x.strip()):
                 need.setdefault(tool, []).append(name)
     return need
+
+
+def tool_fix(name: str) -> str:
+    cmd = install_command(name)
+    t = TOOLS.get(name, {})
+    if cmd:
+        return f"on the user's yes: cupid state doctor install {name} --approved \"<their words>\" runs: {cmd}"
+    return t.get("guide", "install it by hand")
 
 
 def install_command(name: str) -> str | None:
@@ -584,50 +679,128 @@ def install(name: str, approved: str | None) -> dict:
 def doctor(root: Path) -> dict:
     eff, src = merged(root)
     rows = health(root)
-    return {"health": rows, "next": next_fix(rows), "models": models(root), "skills": skill_rows(), "tools": tool_rows(),
+    return {"version": plugin_version(), "health": rows, "next": next_fix(rows), "models": models(root),
+            "skills": skill_rows(), "tools": tool_rows(),
             "auto_adapt": {"on": eff["auto_adapt"], "source": src.get("auto_adapt", "default"),
                            "preferences": len(read_prefs(prefs_file(root, False))) +
                            len(read_prefs(prefs_file(root, True)))},
-            "trusted": trusted(), "home": str(home()), "workspace": eff.get("workspace")}
+            "trusted": trusted(), "home": str(home()), "workspace": eff.get("workspace"), "project": str(root),
+            "settings": settings_rows(eff, src)}
+
+
+# The settings the doctor pane changes in place: name, the `cupid state settings set` key, its choices, one line on
+# what it does. None of them is an approval, so none needs the user's typed yes (trust, home and installs do).
+SETTINGS = [
+    ("auto-adapt", "auto_adapt", ["off", "on"], "learns how you like to work"),
+    ("compress", "compress", ["off", "on"], "cuts long failing output for Work"),
+    ("sandbox", "sandbox", ["off", "on"], "expects Claude Code's Bash sandbox"),
+    ("handoff format", "handoff_format", list(C.HANDOFF_FORMATS), "how roles write reports to each other"),
+    ("check env", "check_env", None, "extra variables checks may see"),
+    ("other agents", "allow_agents", None, "other subagents that may write during a run"),
+]
+
+
+def settings_rows(eff: dict, src: dict) -> list[dict]:
+    out = []
+    for name, key, choices, what in SETTINGS:
+        v = eff.get(key)
+        shown = ("on" if v else "off") if isinstance(v, bool) else (", ".join(v) if isinstance(v, list) else str(v))
+        out.append({"name": name, "key": key, "value": shown or "none", "choices": choices,
+                    "source": src.get(key, "default"), "what": what})
+    return out
+
+
+def priority(r: dict) -> int:
+    """Health rows in the order to look at them: broken, then the trusted folder (nothing runs without it), then
+    missing, then hooks not seen yet, then the OK rows."""
+    st = r["status"]
+    if st in GOOD:
+        return 4
+    if st == "broken":
+        return 0
+    if r["name"] == "trusted folder":
+        return 1
+    return 3 if st == "not seen yet" else 2
 
 
 def next_fix(rows: list[dict]) -> str:
     """One thing to do first, for a new user: the first row that needs a fix, else how to start."""
-    for r in rows:
+    for r in sorted(rows, key=priority):
         if r["status"] not in ("ok", "installed", "not seen yet") and r["fix"]:
             return f"{r['name']}: {r['fix']}"
     return "ready: /js:think to plan something, or /js:exec for a quick fix"
 
 
+MARK = {"ok": "OK", "installed": "OK", "missing": "MISSING", "broken": "BROKEN", "not seen yet": "NOT SEEN",
+        "gone": "GONE", "changed since approved": "CHANGED"}
+GOOD = ("ok", "installed")
+
+
 def doctor_text(d: dict) -> str:
-    mark = {"ok": "OK", "missing": "MISSING", "broken": "BROKEN", "installed": "OK", "not seen yet": "NOT SEEN YET"}
-    out = ["0. Health"]
-    for r in d["health"]:
-        out.append(f"   {mark.get(r['status'], r['status'])}  {r['name']}: {r['detail']}" + (f"  -> {r['fix']}"
-                                                                                           if r["fix"] else ""))
-    out.append("   Next: " + d.get("next", ""))
-    out.append("1. Models (role: model:effort, source)  Lead: " + d["models"]["lead"])
-    for role, m in d["models"]["roles"].items():
-        eff = f":{m['effort']}" if m["effort"] else ""
-        note = " (auto)" if m["auto"] else ""
-        if m.get("by_command"):
-            out.append(f"   {role}: " + ", ".join(f"{v} in {k}" for k, v in m["by_command"].items()) + f"{note}  [{m['source']}]")
-        else:
-            out.append(f"   {role}: {m['model']}{eff}{note}  [{m['source']}]")
-    out.append("2. Installed skills" + ("" if d["skills"] else ": none"))
-    for s in d["skills"]:
-        out.append(f"   {s['name']} ({', '.join(s['roles'])}): {s['what']}" + ("" if s["status"] == "ok"
-                                                                               else f"  [{s['status']}]"))
-    out.append("3. Recommended tools")
+    """The plain-text doctor, for every terminal (and claude -p): problems first, one short aligned row per item,
+    the long fixes numbered in one place at the end. Plain ASCII, under 90 columns before the fixes."""
+    import textwrap
+    fixes: list[str] = []
+
+    def ref(name: str, text: str) -> str:
+        if not text:
+            return ""
+        item = f"{name}: {text}"
+        if item not in fixes:  # a tool missing from Health and Tools gets one fix, named by both rows
+            fixes.append(item)
+        return f"fix {fixes.index(item) + 1}"
+
+    def row(a: str, b: str, c: str = "", r: str = "") -> str:
+        line = f"  {a:<9} {b:<22} {_short(c)}".rstrip()
+        return f"{line:<79} {r}" if r else line
+
+    health = sorted(d["health"], key=priority)  # stable: problems first, in their order
+    body = ["Health"]
+    first = None
+    for h in health:
+        body.append(row(MARK.get(h["status"], h["status"].upper()), h["name"], h.get("value", h["detail"]),
+                        ref(h["name"], h["fix"])))
+        if first is None and h["status"] not in GOOD and h["fix"] and h["status"] != "not seen yet":
+            first = (fixes.index(f"{h['name']}: {h['fix']}") + 1, h)
+    m = d["models"]
+    body += ["", "Models", row("lead", "the session's model", "/model; for /js:exec: claude --model haiku")]
+    for role, x in m["roles"].items():
+        name = f"{x['model']}:{x['effort']}" if x["effort"] else x["model"]
+        extra = "; ".join(f"{k} {v}" for k, v in x.get("by_command", {}).items() if k != "/js:think")
+        if extra:
+            name += " (/js:think)"
+        body.append(row(role, name, ("auto" if x["auto"] else x["source"]) + (f", {extra}" if extra else "")))
+    body += ["", "Tools"]
     for t in d["tools"]:
-        extra = f" {t['version']}" if t["version"] else ""
-        how = f"  -> {t['install']}" if t["install"] else (f"  -> {t['guide']}" if t["status"] == "missing" else "")
-        out.append(f"   {mark.get(t['status'], t['status'].upper())}  {t['name']}: {t['what']}{extra}{how}")
+        what = _short(re.sub(r"\s*\((required|optional)\)", "", t["what"]), 44, middle=False)
+        body.append(row(MARK.get(t["status"], t["status"].upper()), t["name"],
+                        t["version"] if t["status"] == "installed" and t["version"] else what,
+                        ref(t["name"], tool_fix(t["name"]) if t["name"] in TOOLS else t["guide"])
+                        if t["status"] == "missing" else ""))
+    for s in d["skills"]:
+        body.append(row(MARK.get(s["status"], s["status"].upper()), s["name"], "skill for " + ", ".join(s["roles"])))
+    if not d["skills"]:
+        body.append(row("", "skills", "none installed (/js:install <source>)"))
+    body += ["", "Folders", f"  {'project':<9} {_short(d.get('project', ''), 70)}"]
+    body.append(f"  {'home':<9} {_short(d['home'], 70)}")
+    body.append(f"  {'workspace':<9} {_short(d['workspace'] or 'not set', 70)}")
+    for t in d["trusted"] or ["none yet"]:
+        body.append(f"  {'trusted':<9} {_short(t, 70)}")
+    body += ["", "Settings"]
+    for s in d.get("settings", []):
+        body.append(f"  {s['name']:<15} {_short(s['value'], 12):<12} {s['source']:<8} {s['what']}")
     a = d["auto_adapt"]
-    out.append(f"4. Auto-Adapt: {'on' if a['on'] else 'off'} [{a['source']}], {a['preferences']} preferences")
-    out.append("5. Trusted folders" + ("" if d["trusted"] else ": none yet"))
-    out += [f"   {t}" for t in d["trusted"]]
-    out.append(f"6. Home: {d['home']}   Workspace: {d['workspace'] or 'not set'}")
+    body.append(f"  {'preferences':<15} {a['preferences']:<12} {'':<8} learned by auto-adapt (cupid state adapt list)")
+    if first:
+        nxt = f"Next: {_short(first[1]['step'] or first[1]['name'], 70)} (fix {first[0]})"
+    else:
+        nxt = "Next: " + _short(d.get("next", ""), 82)
+    out = [f"Cupid.js {d.get('version', '')} doctor", nxt, ""] + body
+    if fixes:
+        out += ["", "Fixes"]
+        for i, f in enumerate(fixes, 1):
+            lines = textwrap.wrap(f, 86, break_long_words=False, break_on_hyphens=False)
+            out += [f"  {i}. {lines[0]}"] + [f"     {x}" for x in lines[1:]]
     return "\n".join(out)
 
 
