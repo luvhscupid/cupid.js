@@ -53,6 +53,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid state next` (the one next step), `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
 - `cupid state skip <item> --reason "..."` (only on the user's word), `cupid state skills`, `cupid state finalize`, `cupid lock skill <folder>`
 - `cupid state preflight`, `cupid state worktree`, `cupid state merge`, `cupid state rebase`, `cupid state paths`, `cupid state read`
+- **Approvals quote the user exactly:** every `--approved "<their words>"` must be words from a message the user sent in the last day; the helper checks them against their messages and refuses a paraphrase. Copy their words, don't summarise them.
 - `cupid lock spec --approved "<their words>"` (every freeze records the user's yes), `cupid lock checks` (Test), `cupid lock checks --force --approved "<their words>"` (a re-lock after a SPEC_GAP), `cupid lock verify`
 - Other agents (not Cupid's) can't write in the project while a run is active. If the user wants one to, on their yes: `cupid state settings set allow_agents <agent type> --project`
 - `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: is the run verified now?)

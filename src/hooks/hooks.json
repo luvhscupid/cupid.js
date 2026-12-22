@@ -1,5 +1,5 @@
 {
-  "description": "Cupid.js guardrails (spec section 7): five hooks, each a rule the prose alone can't enforce. role-scope also sees Bash, to keep shell writes off the helper's files during a run.",
+  "description": "Cupid.js guardrails (spec section 7): six hooks, each a rule the prose alone can't enforce. role-scope also sees Bash, to keep shell writes off the helper's files during a run; user-prompt keeps the user's messages so an approval can be checked against what they said.",
   "hooks": {
     "PreToolUse": [
       {
@@ -51,6 +51,17 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook session-end",
             "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook user-prompt",
+            "timeout": 10
           }
         ]
       }
