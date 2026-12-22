@@ -63,6 +63,7 @@ def fake_cli(path: Path, lines: list[str], out: str) -> Path:
 
 
 HAVE_PYTEST = subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode == 0
+HAVE_NODE = bool(shutil.which("node"))
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -2172,7 +2173,8 @@ class DoctorTests(unittest.TestCase):
         (self.p.data / "skills").mkdir(parents=True)
         (self.p.data / "skills" / "registry.json").write_text("{}")
         new = self.p.tmp / "newhome"
-        res = self.j("settings", "set", "home", str(new))
+        self.assertNotEqual(self.p.cupid("state", "settings", "set", "home", str(new)).returncode, 0)  # 0.4.20: a yes
+        res = self.j("settings", "set", "home", str(new), "--approved", "move it")
         self.assertTrue(res["moved"])
         self.assertTrue((new / "skills" / "registry.json").exists())
         self.assertTrue((self.p.data / "skills" / "registry.json").exists())  # old copy left in place
@@ -3401,6 +3403,139 @@ class ChecksThatProveNothingTests(unittest.TestCase):
         self.assertFalse((rd / ".emptywt").exists())
         self.assertNotIn(".probewt", self.p.git("worktree", "list"))
         self.assertEqual(self.p.git("rev-parse", "HEAD"), self.base)
+
+
+@unittest.skipUnless(HAVE_NODE, "needs node")
+class JsRedFirstTests(unittest.TestCase):
+    """0.4.20: Work's new JavaScript tests run on the old code and on Work's commit, as Python's do, with the
+    project's own runner and nothing installed. A missing package is a flag, never a false red."""
+
+    BUGGY = "function sum(a, b) { return a - b; }\nmodule.exports = { sum };\n"
+    FIXED = "function sum(a, b) { return a + b; }\nmodule.exports = { sum };\n"
+    HONEST = ("const test = require('node:test');\nconst assert = require('node:assert');\n"
+              "const { sum } = require('../lib/sum.js');\ntest('adds', () => { assert.strictEqual(sum(2, 3), 5); });\n")
+    VACUOUS = ("const test = require('node:test');\nconst assert = require('node:assert');\n"
+               "const { sum } = require('../lib/sum.js');\ntest('exists', () => { assert.ok(typeof sum === 'function'); });\n")
+    MISSING = ("const test = require('node:test');\nconst assert = require('node:assert');\nconst pad = require('left-pad');\n"
+               "const { sum } = require('../lib/sum.js');\ntest('adds', () => { assert.strictEqual(sum(2, 3), 5); });\n")
+
+    def setUp(self):
+        self.p = Project()
+        (self.p.root / "lib").mkdir()
+        (self.p.root / "lib" / "sum.js").write_text(self.BUGGY)
+        (self.p.root / "test").mkdir()
+        (self.p.root / "test" / "old.test.js").write_text(
+            "const test = require('node:test');\ntest('old', () => {});\n")
+        (self.p.root / "package.json").write_text(json.dumps({"name": "demo", "scripts": {"test": "node --test"}}))
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "js project")
+
+    def tearDown(self):
+        self.p.close()
+
+    def run_red_first(self, test_body, fix=True):
+        import cupid_cli
+        rd, wt = self.p.exec_run(fix=False, touch="src/\nlib/\ntest/\n")
+        if fix:
+            (wt / "lib" / "sum.js").write_text(self.FIXED)
+        (wt / "test" / "sum.test.js").write_text(test_body)
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        with mock.patch.dict(os.environ, {"CUPID_DATA_DIR": str(self.p.data), "CLAUDE_PROJECT_DIR": str(self.p.root)}):
+            since = json.loads((rd / "run.json").read_text())["base"]
+            probs, flags = cupid_cli.red_first_work_tests(rd, wt, since, ["test/sum.test.js"])
+        return probs, flags, dict(cupid_cli.WORK_TESTS), rd
+
+    def test_an_honest_js_test_is_red_first(self):
+        probs, flags, wtest, rd = self.run_red_first(self.HONEST)
+        self.assertEqual(probs, [])
+        self.assertEqual(wtest["red_first"], "ok", wtest)
+        self.assertEqual(wtest["runner"], "node --test")
+        self.assertNotEqual(wtest["on_old_code"]["exit"], 0)
+        self.assertEqual(wtest["on_work_commit"]["exit"], 0)
+        self.assertFalse(any(p.name.startswith(".testbase") for p in rd.iterdir()))
+
+    def test_a_js_test_that_passes_on_the_old_code_is_refused(self):
+        probs, flags, wtest, _ = self.run_red_first(self.VACUOUS)
+        self.assertIn("also pass on the code before the change", " ".join(probs))
+        self.assertEqual(wtest["red_first"], "failed")
+
+    def test_a_js_test_that_fails_on_works_commit_is_refused(self):
+        probs, flags, wtest, _ = self.run_red_first(self.HONEST, fix=False)
+        self.assertIn("fail on Work's own commit", " ".join(probs))
+
+    def test_a_missing_package_is_a_flag_not_a_red(self):
+        probs, flags, wtest, _ = self.run_red_first(self.MISSING)
+        self.assertEqual(probs, [])
+        self.assertIn("left-pad", " ".join(flags))
+        self.assertEqual(wtest["red_first"], "skipped")
+
+    def test_the_projects_own_runner_is_picked_and_never_installed(self):
+        import cupid_cli
+        wt = self.p.tmp / "pick"
+        (wt / "node_modules" / ".bin").mkdir(parents=True)
+        (wt / "package.json").write_text(json.dumps({"devDependencies": {"jest": "^29"}}))
+        cmd, name = cupid_cli.js_test_command(wt, ["a.test.js"])
+        self.assertIsNone(cmd)  # jest named but not installed: a reason, not an install
+        self.assertIn("jest", name)
+        (wt / "node_modules" / ".bin" / "jest").write_text("#!/bin/sh\n")
+        cmd, name = cupid_cli.js_test_command(wt, ["a.test.js"])
+        self.assertEqual(name, "jest")
+        self.assertTrue(cmd[0].endswith("jest"))
+        (wt / "package.json").write_text(json.dumps({"devDependencies": {"vitest": "^2"}}))
+        (wt / "node_modules" / ".bin" / "vitest").write_text("#!/bin/sh\n")
+        cmd, name = cupid_cli.js_test_command(wt, ["a.test.ts"])
+        self.assertEqual((name, cmd[1:]), ("vitest", ["run"]))
+        (wt / "package.json").write_text(json.dumps({"scripts": {"test": "node --test"}}))
+        self.assertEqual(cupid_cli.js_test_command(wt, ["a.test.js"])[1], "node --test")
+        self.assertIsNone(cupid_cli.js_test_command(wt, ["a.test.ts"])[0])  # TypeScript needs vitest or jest here
+
+
+class HomeMoveTests(unittest.TestCase):
+    """0.4.20: moving Cupid's home moves the seal and the record of the user's messages, so it's a question and a yes."""
+
+    def setUp(self):
+        self.p = Project()
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+        self.new = self.p.tmp / "newhome"
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_moving_the_home_asks_first(self):
+        r = self.p.cupid("state", "settings", "set", "home", str(self.new))
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("recorded the question", r.stderr)
+        self.assertFalse(self.new.exists())
+        r = self.p.cupid("state", "settings", "set", "home", str(self.new), "--approved", "hello")  # said before
+        self.assertEqual(r.returncode, 2)
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes move it"})
+        r = self.p.cupid("state", "settings", "set", "home", str(self.new), "--approved", "yes move it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads(r.stdout)["moved"])
+        self.assertEqual(self.p.cupid("state", "show").returncode, 0)  # the run still matches its data folder
+
+    def test_the_rest_of_doctor_needs_no_yes(self):
+        for args in (("workspace", str(self.p.tmp / "ws")), ("compress", "on"), ("models.work", "haiku")):
+            with self.subTest(args=args):
+                r = self.p.cupid("state", "settings", "set", *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.cupid("state", "doctor").returncode, 0)
+
+
+class CleanSourceTests(unittest.TestCase):
+    """0.4.20: a SyntaxWarning (an invalid escape in a string) prints to stderr the first time a hook loads the
+    module on a newer Python. Every source file must compile with warnings treated as errors."""
+
+    def test_no_syntax_warnings(self):
+        import warnings
+        files = [p for d in (ROOT / "src" / "lib", ROOT / "tools") for p in sorted(d.glob("*.py"))]
+        self.assertTrue(files)
+        for f in files:
+            with self.subTest(file=f.name), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                compile(f.read_text(encoding="utf-8"), str(f), "exec")
 
 
 class TokenAndSandboxTests(unittest.TestCase):

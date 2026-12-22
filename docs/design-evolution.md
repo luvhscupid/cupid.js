@@ -609,3 +609,12 @@ Four outside reviews (Gemini, Grok, DeepSeek, GPT) were sorted and replayed agai
 - **Not done:** the seal service (the user's call); computed paths and scripts in Bash; moving the home needs no yes; a check can escape the empty folder with `cd`.
 - **Loosenings:** none.
 
+## Cycle 30 (Dec 22, 2026): JavaScript red-first, a yes to move the home, no warnings (0.4.20)
+
+Next on the standing go-ahead after 0.4.19: two of the open items it listed, and one warning found while checking it.
+
+- **JavaScript red-first:** Work's tests were run on the old code for Python only (flagged otherwise). Now JS tests are too, with the project's own runner and nothing installed: vitest, jest or mocha from the worktree's `node_modules/.bin` when `package.json` names it (in its dependencies or its `test` script), else `node --test` for plain JavaScript; TypeScript and JSX need vitest or jest. The old-code checkout has no `node_modules`, so it borrows the worktree's through a symlink (a junction on Windows, which needs no privilege), removed before the checkout, never deleted through. A bare module name the run can't find is an environment gap and only a flag; a relative or absolute path the old code lacks is red. "No tests found" and a timeout aren't red. `CI=1` keeps runners from waiting or watching. Real cases run with `node --test` in CI on Linux, Windows and macOS; jest and vitest are covered by the runner choice only, since nothing gets installed.
+- **Home move:** `cupid state settings set home` moves the seal and the record of messages, so it joins the question-and-yes approvals; the rest of /js:doctor's settings don't.
+- **Warning:** a backslash in a docstring of `cupid_hooks.py` gave a SyntaxWarning on newer Python, printed the first time a hook loaded. Fixed, and a self-test compiles every source file with warnings as errors, on every CI system.
+- **Loosenings:** none.
+

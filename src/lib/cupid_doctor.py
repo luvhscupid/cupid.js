@@ -651,6 +651,10 @@ def cmd(root: Path, a) -> int:
         elif arg == "set":
             if len(rest) != 2:
                 C.die("cupid state settings set <key> <value> [--project]")
+            if rest[0] == "home" and not a.project and not (a.approved or "").strip() \
+                    and Path(rest[1]).expanduser().resolve() != home():
+                C.die("moving Cupid's home moves the seal and the record of the user's messages with it, so it needs "
+                      f'their yes: cupid state settings set home "{rest[1]}" --approved "<their words>"', 2)
             C.out(set_value(root, rest[0], rest[1], a.project))
         else:
             C.die("settings actions: show, set")

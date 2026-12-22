@@ -2,7 +2,12 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.19 (Dec 22, 2026), cycle 29
+## 0.4.20 (Dec 22, 2026), cycle 30
+- Work's new JavaScript tests are run red-first, like Python's: they must fail on the code before the task and pass on Work's commit. Cupid uses the project's own runner (vitest, jest or mocha from node_modules, else `node --test`) and never installs anything; a missing package is a flag, not a false red.
+- Moving Cupid's home folder asks for your yes, since the seal and the record of your messages move with it.
+- A SyntaxWarning in the hooks module is gone, and a self-test now fails on any such warning.
+
+## 0.4.19 (Dec 22, 2026), cycle 29, merge commit 2ce3d74
 - The helper can't be pointed at a fake data folder: the Bash guard refuses `CUPID_*`, `CLAUDE_PLUGIN_DATA` and, with a helper call, HOME or PATH changes, and each run records its data folder's id, so a run seen through another folder is refused.
 - Cupid's global settings, config and skills registry are the helper's at all times (settings can move the home, and with it the seal). Use `/js:doctor` or `cupid state settings set`.
 - The Bash guard: a second line after a helper call is checked, only the installed helper counts as `cupid`, `perl -pi` and `awk -i inplace` count as writes, and Windows spellings (`/c/...`, `%USERPROFILE%`, any case) are matched.
