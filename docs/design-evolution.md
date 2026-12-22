@@ -560,3 +560,10 @@ Every reviewer counted a 3,800-line `cupid_cli.py` against maintainability.
 - **Checks:** the 198 self-tests pass unchanged, except one that copied only `cupid_cli.py` into a fake install, which now copies every module.
 - **Loosenings:** none.
 
+## Cycle 25 (Dec 22, 2026): the explainer page leaves the repo and catches up with 0.4.14
+
+The user asked for the page not to live in the repo at all.
+
+- **Where:** `site/` is gone from the repo; git history still has it, since nothing was rewritten. Its source is kept outside the repo and deployed to the same Cloudflare Pages project directly, so cupidjs.pages.dev didn't change address. Automatic deploys and preview builds from this repo are switched off in Pages, so a push no longer touches the page. The new page went live before the folder was removed.
+- **Content:** the page now covers the approval check, the Bash guard and threat model, tokens per stage, report formats, the opt-in sandbox (macOS, Linux and WSL2 only, untried on a live run, so off by default) and CI on three systems, and links the quickstart and changelog. The README says which versions had live runs (0.4.3 to 0.4.7) and that everything since is tested in CI only, and no longer says the hooks ignore Bash.
+- **Loosenings:** none.

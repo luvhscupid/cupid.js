@@ -9,5 +9,5 @@ This file is for working ON Cupid.js. The plugin never loads it (a CLAUDE.md at 
 - Evo is private: everything evo lives in `src/skills/evo/`, `src/lib/cupid_evo.py` and the `# evo:begin` block in `cupid_cli.py`. `tools/release.py` strips all of it. The SessionEnd hook stays in the public build, where it only records Lead's tokens.
 - Public files must not contain the word evo outside those places: the release build checks for leftovers.
 - Before you push: `tools/validate.sh` (self-tests, `claude plugin validate`, release build).
-- `site/` is the explainer page, deployed by Cloudflare Pages on every push to main. Leave it alone unless the page itself is the task.
+- The explainer page (cupidjs.pages.dev) isn't in this repo, by the user's choice on Dec 22, 2026. Its source is kept outside it and deployed to Cloudflare Pages directly; automatic deploys from this repo are off. Don't add it back.
 - `bin/` at the root is a recycle bin, never on PATH.
