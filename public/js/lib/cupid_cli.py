@@ -2326,6 +2326,10 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         problems.append("touch.txt was edited by hand; widen it only with cupid lock touch")
     changed = changed_files(wt, base) if base else []
     outside = [f for f in changed if not in_touch_list(f, touch_globs(rd))]
+    for f in changed:  # a committed link that leaves the project would land in the user's repo with the merge
+        lp = wt / f
+        if lp.is_symlink() and not is_inside(lp.resolve(), wt):
+            problems.append(f"{f} is a symbolic link that points outside the project; links must stay inside it")
     if outside:
         problems.append(f"files changed outside the touch list: {', '.join(outside[:5])}")
     manifests = [f for f in changed if Path(f).name in MANIFESTS]
@@ -3153,9 +3157,48 @@ def hook_main_edit(event: dict, root: Path) -> int:
                  f"Send the change to Work as a task instead, or end run {rd.name} with: cupid state end")
 
 
+# A Bash command that writes (redirect, tee, cp/mv/rm, sed -i, an interpreter...) and names a file only the helper
+# writes. Best effort: shell can't be parsed reliably, so this catches mistakes and plain attempts, not every trick;
+# the seal and the hashes still catch a rewrite afterwards (spec section 7).
+BASH_WRITES = re.compile(r"(\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+(-\w*\s+)*-i|\btruncate\b|\bdd\b|\bln\b|\bchmod\b|"
+                         r"\binstall\b|Set-Content|Out-File|Add-Content|Remove-Item|Move-Item|Copy-Item|"
+                         # an interpreter only when it writes: reading evidence with python -c stays allowed
+                         r"\b(python3?|py|node|perl|ruby)\b.*\b(write|dump|unlink|rename|replace|remove|truncate|"
+                         r"writeFile|appendFile|rmSync|copyfile|move)\w*)")
+GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
+                     "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
+
+
+def bash_guard(event: dict, root: Path) -> int:
+    """During a run, no role and not Lead writes the helper's files from Bash; the helper's own command is fine."""
+    cmd = str((event.get("tool_input") or {}).get("command") or "")
+    rd = active_run(root)
+    if not rd or not cmd.strip():
+        return 0
+    if re.match(r"^\s*(\S*/)?cupid(\.cmd)?\s", cmd) and not re.search(r"[;&|`$]|>", cmd):
+        return 0  # one plain helper call
+    data = str(data_dir())
+    names_data = data in cmd or data.replace("\\", "/") in cmd or "/seals/" in cmd or "\\seals\\" in cmd
+    names_run = (".cupid" in cmd or str(rd) in cmd) and any(p in cmd for p in GUARDED_RUN_PARTS)
+    # a redirect counts when it points at a guarded place (2>/dev/null while reading evidence is fine)
+    targets = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
+    redirect = any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or "seals" in tgt or data in tgt
+                   or ((names_run or names_data or ".cupid" in cmd) and
+                       (Path(tgt).name in HELPER_FILES or re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))
+                   for tgt in targets)
+    if redirect or ((names_data or names_run) and BASH_WRITES.search(cmd)):
+        return block("this Bash command would write a file only the helper writes (locks, evidence, verdicts, the "
+                     "run's state or the seal in Cupid's data folder). Use the cupid command for it; Test writes "
+                     "verdicts with the Write tool (I3).")
+    return 0
+
+
 def hook_role_scope(event: dict, root: Path) -> int:
     """I4 and scope: Work edits only touch-list paths in its worktree; other roles write only their own files in
-    .cupid/. During a run, any other subagent is denied writes to the project unless the user allowlisted it."""
+    .cupid/. During a run, any other subagent is denied writes to the project unless the user allowlisted it.
+    Bash: the guard above."""
+    if event.get("tool_name") == "Bash":
+        return bash_guard(event, root)
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
     role = role_of(event)
