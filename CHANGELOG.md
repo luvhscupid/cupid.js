@@ -2,7 +2,14 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.18 (Dec 22, 2026), cycle 28
+## 0.4.19 (Dec 22, 2026), cycle 29
+- The helper can't be pointed at a fake data folder: the Bash guard refuses `CUPID_*`, `CLAUDE_PLUGIN_DATA` and, with a helper call, HOME or PATH changes, and each run records its data folder's id, so a run seen through another folder is refused.
+- Cupid's global settings, config and skills registry are the helper's at all times (settings can move the home, and with it the seal). Use `/js:doctor` or `cupid state settings set`.
+- The Bash guard: a second line after a helper call is checked, only the installed helper counts as `cupid`, `perl -pi` and `awk -i inplace` count as writes, and Windows spellings (`/c/...`, `%USERPROFILE%`, any case) are matched.
+- `cupid state skip` needs your yes, like other approvals. The touch list's hash is sealed.
+- Checks that prove nothing are refused at lock time: a `keep` check the spec didn't mark `(keep)`, a `keep` check that passes in an empty folder, and a `change` check that passes on the old code with only a harmless comment added.
+
+## 0.4.18 (Dec 22, 2026), cycle 28, merge commit 7ef208c
 - A deferral never approves: "ok later", "do it later", "ok nanti" or "iya besok aja" is not a yes, in English or Indonesian. "Save for later" still answers /js:think's last question, and only that one (both answers freeze the spec).
 
 ## 0.4.17 (Dec 22, 2026), cycle 27, merge commit 76a9a92

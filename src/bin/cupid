@@ -31,15 +31,21 @@ if [[ "${1:-} ${2:-}" == "hook session-end" && -z "$always_python" ]]; then
   fi
   exec_stdin="$event"
 fi
-# A Bash call reaches role-scope to guard the helper's files during a run, and the seal and the record of the
-# user's messages at any time. With no active run and a command that names neither, there's nothing to guard, so
-# answer without Python. Every Bash call goes through here, so this matters.
+# A Bash call reaches role-scope to guard the helper's files during a run, and at any time the seal, the record of
+# the user's messages, the global settings and the helper itself (its environment, a fake copy). With no active run
+# and a command that mentions none of these, there's nothing to guard, so answer without Python. Every Bash call
+# goes through here, so this matters.
 if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
   event="$(cat)"
-  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" && "$event" != *seals* && "$event" != *prompts* ]] && \
+  shopt -s nocasematch
+  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" && "$event" != *seals* && "$event" != *prompts* \
+        && "$event" != *settings.json* && "$event" != *config.json* && "$event" != *registry.json* && "$event" != *data-id* \
+        && "$event" != *CUPID_* && "$event" != *CLAUDE_PLUGIN* && "$event" != *cupid[[:space:]]* \
+        && "$event" != *cupid\"* && "$event" != *cupid.cmd* ]] && \
      ! grep -qsE '"active"[[:space:]]*:[[:space:]]*"' "$CLAUDE_PROJECT_DIR/.cupid/state.json"; then
     exit 0
   fi
+  shopt -u nocasematch
   exec_stdin="$event"
 fi
 # The user's messages are kept only in a project Cupid already works in (it has .cupid/); elsewhere, no Python.

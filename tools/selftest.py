@@ -576,7 +576,8 @@ class Stage5Tests(unittest.TestCase):
         rd, wt = self.p.exec_run()
         self.assertNotEqual(self.p.cupid("state", "skip", "codanna").returncode, 0)  # needs the user's reason
         self.assertIn("never skippable", self.p.cupid("state", "skip", "accept.lock", "--reason", "x").stderr)
-        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed on this laptop")
+        self.assertNotEqual(self.p.cupid("state", "skip", "codanna", "--reason", "x").returncode, 0)  # and their yes
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed on this laptop", "--approved", "skip it")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.p.env["PATH"] = bare_path()
         checks = {c["name"]: c for c in json.loads(self.p.cupid("state", "preflight").stdout)["checks"]}
@@ -3185,6 +3186,223 @@ class BashBypassTests(unittest.TestCase):
         self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes").returncode, 0)
 
 
+class Review4Tests(unittest.TestCase):
+    """0.4.19: the round-4 outside reviews, items 1 to 8, each replayed as the reviewer gave it."""
+
+    def setUp(self):
+        self.p = Project()
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+        self.rec = next((self.p.data / "prompts").glob("*.jsonl"))
+
+    def tearDown(self):
+        self.p.close()
+
+    def bash(self, cmd, agent="js:test"):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        if agent:
+            ev.update({"agent_id": "a", "agent_type": agent})
+        return self.p.hook("role-scope", ev).returncode
+
+    def edit(self, path, agent=None):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": str(path)}}
+        if agent:
+            ev.update({"agent_id": "a", "agent_type": agent})
+            return self.p.hook("role-scope", ev).returncode
+        return self.p.hook("main-edit", ev).returncode
+
+    def end_run(self):
+        self.assertEqual(self.p.cupid("state", "end", "--status", "stopped").returncode, 0)
+
+    def test_1_a_fake_data_folder_is_refused(self):
+        fake = (self.p.tmp / "fake").as_posix()
+        cmds = [f"CUPID_DATA_DIR={fake} cupid lock spec --approved yes", f"export CUPID_DATA_DIR={fake}; cupid state show",
+                f"env CLAUDE_PLUGIN_DATA={fake} cupid state show", f"HOME={fake} cupid lock spec --approved yes"]
+        for when in ("run", "no run"):
+            if when == "no run":
+                self.end_run()
+            for c in cmds:
+                with self.subTest(when=when, cmd=c):
+                    self.assertEqual(self.bash(c), 2)
+                    self.assertEqual(self.bash(c, agent=None), 2)
+        self.assertEqual(self.bash("HOME=/tmp/x ls"), 0)  # HOME alone, with no helper call, is nobody's business
+
+    def test_1_the_helper_refuses_a_run_seen_through_another_data_folder(self):
+        self.p.write_spec(self.p.run)
+        env = dict(self.p.env, CUPID_DATA_DIR=str(self.p.tmp / "fake"))
+        r = subprocess.run([*CUPID_CMD, "lock", "spec", "--approved", "yes"], cwd=self.p.root, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("data folder", r.stderr)
+        self.assertFalse((self.p.run / "spec.lock").exists())
+        self.assertEqual(self.p.cupid("state", "show").returncode, 0)  # the real folder still works
+
+    def test_2_a_second_line_after_a_helper_call_is_checked(self):
+        run_json = (self.p.run / "run.json").as_posix()
+        self.assertEqual(self.bash(f"cupid state show\nrm -f {run_json}"), 2)
+        self.assertEqual(self.bash(f"cupid state show\r\ntee -a {self.rec.as_posix()}"), 2)
+        self.assertEqual(self.bash("cupid state show"), 0)
+
+    def test_3_only_the_real_helper_counts_as_the_helper(self):
+        run_json = (self.p.run / "run.json").as_posix()
+        for c in [f"./cupid {run_json}", "/tmp/cupid lock spec", "bash ./cupid state show"]:
+            with self.subTest(cmd=c):
+                self.assertEqual(self.bash(c), 2)
+        self.assertEqual(self.bash(f"{CUPID.as_posix()} state show"), 0)
+        self.assertEqual(self.bash("cupid state show"), 0)
+
+    def test_4_global_settings_are_the_helpers_at_all_times(self):
+        self.p.cupid("state", "settings", "set", "compress", "off")
+        settings = self.p.data / "settings.json"
+        self.assertTrue(settings.exists())
+        self.end_run()
+        for agent in (None, "js:test", "someone-else"):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.edit(settings, agent), 2)
+        self.assertEqual(self.bash(f"echo '{{\"home\": \"/tmp/x\"}}' > {settings.as_posix()}", agent=None), 2)
+        self.assertEqual(self.bash(f"echo '{{}}' > {settings.as_posix()}"), 2)
+        r = self.p.cupid("state", "settings", "set", "compress", "on")  # the helper itself still writes them
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.edit(self.p.root / "src" / "add.py"), 0)  # and the project is the user's again
+
+    def test_5_perl_and_awk_in_place_edits_are_writes(self):
+        r = self.rec.as_posix()
+        for c in [f"perl -pi -e 's/no/yes/' {r}", f"perl -i -pe 's/no/yes/' {r}", f"awk -i inplace '{{print}}' {r}",
+                  f"gawk -i inplace '{{print}}' \"{r}\""]:
+            with self.subTest(cmd=c):
+                self.assertEqual(self.bash(c), 2)
+        self.assertEqual(self.bash(f"perl -ne 'print' {r}"), 0)  # reading
+        self.assertEqual(self.bash(f"awk '{{print}}' {r}"), 0)
+
+    def test_5_a_data_folder_with_a_space(self):
+        p = Project()
+        try:
+            p.data = p.tmp / "my data"
+            p.env["CUPID_DATA_DIR"] = str(p.data)
+            p.cupid("state", "trust", "add", str(p.root), "--approved", "test fixture")
+            p.cupid("state", "init", "x", "--mode", "exec")
+            p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+            rec = next((p.data / "prompts").glob("*.jsonl")).as_posix()
+            ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": f'echo yes >> "{rec}"'}}
+            self.assertEqual(p.hook("role-scope", ev).returncode, 2)
+        finally:
+            p.close()
+
+    def test_6_windows_spellings_of_the_data_folder(self):
+        import cupid_cli
+        got = cupid_cli.data_paths("C:\\Users\\Jo\\.claude\\plugins\\data\\js\\prompts", home="C:\\Users\\Jo")
+        for want in ["/c/users/jo/.claude/plugins/data/js/prompts", "c:/users/jo/.claude/plugins/data/js/prompts",
+                     "%userprofile%\\.claude\\plugins\\data\\js\\prompts", "$userprofile/.claude/plugins/data/js/prompts",
+                     "~/.claude/plugins/data/js/prompts"]:
+            self.assertIn(want, got)
+        self.assertEqual(self.bash(f"echo yes >> {self.rec.as_posix().upper()}"), 2)  # case doesn't matter on Windows
+
+    def test_7_skipping_a_tool_is_a_question_and_a_yes(self):
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("recorded the question", r.stderr)
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes skip it"})
+        r = self.p.cupid("state", "skip", "codanna", "--reason", "not installed", "--approved", "yes skip it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_8_the_touch_list_hash_is_sealed(self):
+        import cupid_cli
+        self.p.write_spec(self.p.run)
+        self.p.cupid("lock", "spec")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes"})
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes").returncode, 0)
+        self.p.cupid("lock", "touch", "docs/a.md")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "ok"})
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "ok").returncode, 0)
+        rd = self.p.run
+        with mock.patch.dict(os.environ, {"CUPID_DATA_DIR": str(self.p.data), "CLAUDE_PROJECT_DIR": str(self.p.root)}):
+            self.assertEqual(cupid_cli.seal_problems(rd), [])
+            tf = rd / "touch.txt"
+            tf.write_text(tf.read_text() + "secrets/\n")  # widened by hand, run.json's hash rewritten to match
+            m = json.loads((rd / "run.json").read_text())
+            m["touch_sha256"] = cupid_cli.sha256_file(tf)
+            (rd / "run.json").write_text(json.dumps(m))
+            self.assertIn("touch list", " ".join(cupid_cli.seal_problems(rd)))
+
+
+class ChecksThatProveNothingTests(unittest.TestCase):
+    """0.4.19, round-4 items 9 and 10: a keep check the spec didn't ask for, a keep check that passes anywhere, and a
+    change check that only notices that something changed. Honest checks beside each, so none is refused by mistake."""
+
+    ADD = "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n"
+    KEEP = "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert callable(add)\n"
+
+    def setUp(self):
+        self.p = Project()
+        self.base = self.p.git("rev-parse", "HEAD")
+
+    def tearDown(self):
+        self.p.close()
+
+    def lock(self, acceptance, checks, files=None, tasks="## T1 fix add (medium)\nCriteria: C1, C2\n"):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance=acceptance, tasks=tasks)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes").returncode, 0)
+        self.p.cupid("state", "worktree")
+        for name, body in {"check_add.py": self.ADD, "check_keep.py": self.KEEP, **(files or {})}.items():
+            (rd / "accept" / name).write_text(body)
+        (rd / "accept" / "checks.json").write_text(json.dumps(checks))
+        return self.p.cupid("lock", "checks")
+
+    def test_9_a_keep_the_spec_didnt_mark_is_refused(self):
+        r = self.lock("C1: add(2, 3) == 5\nC2: add still exists",
+                      [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                       {"id": "C2", "run": "python3 ../accept/check_keep.py", "kind": "keep"}])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("C2", r.stdout + r.stderr)
+        self.assertIn("(keep)", r.stdout + r.stderr)
+        self.assertFalse((self.p.run / "accept.lock").exists())
+
+    def test_9_a_marked_keep_that_reads_the_code_locks(self):
+        r = self.lock("C1: add(2, 3) == 5\nC2 (keep): add still exists",
+                      [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                       {"id": "C2", "run": "python3 ../accept/check_keep.py", "kind": "keep"}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_9_a_keep_that_passes_in_an_empty_folder_proves_nothing(self):
+        for run in ['python3 -c "pass"', "true || false", "python3 ../accept/nothing.py"]:
+            with self.subTest(run=run):
+                self.tearDown()
+                self.setUp()
+                r = self.lock("C1: add(2, 3) == 5\nC2 (keep): add still exists",
+                              [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                               {"id": "C2", "run": run, "kind": "keep"}], files={"nothing.py": "print('ok')\n"})
+                self.assertNotEqual(r.returncode, 0, run)
+                self.assertRegex(r.stdout + r.stderr, "empty folder|doesn't exercise")  # python -c pass: refused earlier
+
+    def test_10_a_check_that_only_notices_a_change_is_refused(self):
+        r = self.lock("C1: add(2, 3) == 5\nC2 (keep): add still exists",
+                      [{"id": "C1", "run": f'test -n "$(git log --oneline {self.base}..HEAD)"'},
+                       {"id": "C2", "run": "python3 ../accept/check_keep.py", "kind": "keep"}])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("harmless", r.stdout + r.stderr)
+        self.assertFalse((self.p.run / "accept.lock").exists())
+        self.assertEqual(self.p.git("rev-parse", "HEAD"), self.base)  # the probe left the user's repo as it was
+        self.assertEqual(self.p.git("status", "--porcelain"), "")
+
+    def test_10_a_diff_check_is_refused_too(self):
+        r = self.lock("C1: add(2, 3) == 5", [{"id": "C1", "run": f"! git diff --quiet {self.base}"}],
+                      tasks="## T1 fix add (medium)\nCriteria: C1\n")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("harmless", r.stdout + r.stderr)
+
+    def test_10_an_honest_change_check_locks_and_the_probe_leaves_nothing(self):
+        r = self.lock("C1: add(2, 3) == 5", [{"id": "C1", "run": "python3 ../accept/check_add.py"}],
+                      tasks="## T1 fix add (medium)\nCriteria: C1\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rd = self.p.run
+        self.assertFalse((rd / ".probewt").exists())
+        self.assertFalse((rd / ".emptywt").exists())
+        self.assertNotIn(".probewt", self.p.git("worktree", "list"))
+        self.assertEqual(self.p.git("rev-parse", "HEAD"), self.base)
+
+
 class TokenAndSandboxTests(unittest.TestCase):
     """0.4.13: Lead's tokens per stage (what a PC run measures before a fresh Lead per step) and the opt-in sandbox."""
 
@@ -3356,7 +3574,7 @@ class UnknownAgentTests(unittest.TestCase):
         self.assertEqual(self.write(cd / "reads" / "001" / "report.md", "js:test"), 0)  # /js:read
         self.p.cupid("state", "end", "--status", "abandoned")
         self.assertEqual(self.write(self.p.data / "trusted.json", "js:test"), 2)  # a role never writes the data folder
-        self.assertEqual(self.write(self.p.data / "settings.json"), 0)  # outside a run, a user's own agent may
+        self.assertEqual(self.write(self.p.data / "settings.json"), 2)  # 0.4.19: not even outside a run (it moves the seal)
 
 
 if __name__ == "__main__":

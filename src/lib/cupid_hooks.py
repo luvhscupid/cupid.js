@@ -15,6 +15,7 @@ from cupid_cli import (  # defined before cupid_cli imports this module
     LockTimeout,
     ROLES,
     active_run,
+    base_data_dir,
     brief_fix,
     brief_problems,
     cupid_dir,
@@ -111,8 +112,9 @@ def hook_main_edit(event: dict, root: Path) -> int:
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
     target = hook_target(event)
-    if target and (is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts")):
-        return block("the seal and the record of the user's messages are written only by the helper (I3).")
+    if target and any(is_inside(target, p) for p in helper_only_paths()):
+        return block(f"{target.name}: the seal, the record of the user's messages and Cupid's global settings are "
+                     "written only by the helper. Use /js:doctor or `cupid state settings set ...` (I3).")
     rd = active_run(root)
     if not rd:
         return 0
@@ -140,58 +142,127 @@ def hook_main_edit(event: dict, root: Path) -> int:
 # the seal and the hashes still catch a rewrite afterwards (spec section 7).
 BASH_WRITES = re.compile(r"(\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+(-\w*\s+)*-i|\btruncate\b|\bdd\b|\bln\b|\bchmod\b|"
                          r"\binstall\b|Set-Content|Out-File|Add-Content|Remove-Item|Move-Item|Copy-Item|"
+                         # in-place editors (0.4.19): perl -i / -pi, awk and gawk -i inplace
+                         r"\bperl\b[^|;&\n]*\s-\w*i|\bg?awk\b[^|;&\n]*-i\s*inplace|"
                          # an interpreter only when it writes: reading evidence with python -c stays allowed
                          r"\b(python3?|py|node|perl|ruby)\b.*\b(write|dump|unlink|rename|replace|remove|truncate|"
-                         r"writeFile|appendFile|rmSync|copyfile|move)\w*)")
+                         r"writeFile|appendFile|rmSync|copyfile|move)\w*)", re.I)
 GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
                      "lead-timeline.json",
                      "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
+# Setting one of these points the helper at another data folder: a fake seal and a fake record of messages (round 4).
+HELPER_ENV = re.compile(r"(?<![\w$])(CUPID_[A-Z0-9_]+|CLAUDE_PLUGIN_DATA|CLAUDE_PLUGIN_ROOT)\s*=", re.I)
+# ...and so does moving the home folder or PATH, but only matters when the command also runs the helper.
+HOME_ENV = re.compile(r"(?<![\w$])(HOME|USERPROFILE|PATH|APPDATA|LOCALAPPDATA|XDG_[A-Z_]+)\s*=", re.I)
+# A program at command position: the start, after ; & | ( ` $( or a new line, past env, exec, bash and assignments.
+CMD_START = r"(?:^|[;&|(`\n\r]|\$\()\s*(?:(?:env|exec|command|bash|sh|time|nohup|-\S+)\s+|[A-Za-z_]\w*=\S*\s+)*"
+CUPID_CALL = re.compile(CMD_START + r"['\"]?((?:[^\s;&|()`'\"]*[/\\])?cupid(?:\.cmd)?)['\"]?(?=\s|$|[;&|)])", re.I)
 
 
-def data_paths(p: Path) -> list[str]:
-    """The ways a command can spell a path in Cupid's data folder: as is, with forward slashes, from ~ or $HOME.
-    Full paths only, so a project's own prompts/ or seals/ folder is never mistaken for Cupid's."""
-    s_, home = str(p), str(Path.home())
-    out = [s_, s_.replace("\\", "/")]
-    if s_.startswith(home):
-        rest = s_[len(home):]
-        out += ["~" + rest, "~" + rest.replace("\\", "/"), "$HOME" + rest, "$HOME" + rest.replace("\\", "/")]
-    return out
+def helper_launcher() -> Path:
+    return (Path(__file__).resolve().parent.parent / "bin" / "cupid").resolve()
+
+
+def helper_only_paths() -> list[Path]:
+    """What only the helper writes, at any time: the seal, the record of the user's messages, and the global
+    settings, config and skills registry (settings can move the data folder, and with it the seal)."""
+    d = data_dir()
+    return [d / "seals", d / "prompts", base_data_dir() / "settings.json", d / "settings.json", d / "config.json",
+            d / "skills" / "registry.json", d / "data-id"]
+
+
+def data_paths(p, home: str | None = None) -> list[str]:
+    """The ways a command can spell a path in Cupid's data folder, lower case: as is, with either slash, from ~,
+    $HOME, %USERPROFILE% or $USERPROFILE, and Git Bash's /c/... for C:\... Full paths only, so a project's own
+    prompts/ or seals/ folder is never mistaken for Cupid's."""
+    s_ = str(p)
+    h = str(Path.home()) if home is None else home
+    forms = {s_}
+    if h and s_.lower().startswith(h.lower()):
+        rest = s_[len(h):]
+        for pre in ("~", "$HOME", "${HOME}", "%USERPROFILE%", "$USERPROFILE", "${USERPROFILE}"):
+            forms.add(pre + rest)
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", s_)
+    if m:
+        forms.add(f"/{m.group(1)}/{m.group(2)}")
+        forms.add(f"/mnt/{m.group(1)}/{m.group(2)}")
+    out = set()
+    for f in forms:
+        out |= {f.lower(), f.lower().replace("\\", "/"), f.lower().replace("/", "\\")}
+    return sorted(out)
+
+
+def redirect_targets(cmd: str) -> list[str]:
+    """Where a command's > and >> point, quoted paths with spaces included."""
+    return [a or b or c for a, b, c in re.findall(r">>?\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s'\";|&]+))", cmd)]
 
 
 def real_redirects(cmd: str) -> list[str]:
     """Where a command's > and >> point, leaving out /dev/null and 2>&1: those read, they don't write a file."""
-    return [t for t in re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd) if t not in ("/dev/null", "nul", "NUL")]
+    return [t for t in redirect_targets(cmd) if t.lower() not in ("/dev/null", "nul")]
+
+
+def env_problem(cmd: str, root: Path) -> str | None:
+    """Round 4: a command that points the helper at another data folder or runs another program named cupid."""
+    calls = [m.group(1) for m in CUPID_CALL.finditer(cmd)]
+    if HELPER_ENV.search(cmd):
+        return ("this Bash command sets one of Cupid's own environment variables (CUPID_DATA_DIR, CLAUDE_PLUGIN_DATA), "
+                "which would point the helper at another data folder. Run `cupid` without them (I3).")
+    if calls and HOME_ENV.search(cmd):
+        return ("this Bash command runs the helper with HOME, PATH or the profile folder changed, which would point it "
+                "at another data folder or another program. Run `cupid` without changing them (I3).")
+    helper = helper_launcher()
+    for c in calls:
+        if "/" in c or "\\" in c:
+            p = Path(c)
+            if not p.is_absolute():
+                p = root / p
+            try:
+                same = p.resolve() == helper
+            except OSError:
+                same = False
+            if not same:
+                return (f"`{c}` isn't Cupid's helper. Run it as `cupid` (it's on the Bash PATH) or by its installed path, "
+                        f"{helper.as_posix()} (I3).")
+    return None
 
 
 def bash_guard(event: dict, root: Path) -> int:
-    """During a run, no role and not Lead writes the helper's files from Bash; the helper's own command is fine."""
+    """No role and not Lead writes the helper's files from Bash: during a run the run's state, locks, evidence and
+    the data folder; at any time the seal, the record of messages and the global settings. The helper's own plain
+    call is fine; a fake helper, or the helper pointed at another data folder, isn't."""
     cmd = str((event.get("tool_input") or {}).get("command") or "")
     rd = active_run(root)
     if not cmd.strip():
         return 0
-    if re.match(r"^\s*(\S*/)?cupid(\.cmd)?\s", cmd) and not re.search(r"[;&|`$]|>", cmd):
-        return 0  # one plain helper call
-    if not rd:  # no run: still, nobody writes the seal or the record of the user's messages (F04)
-        sealed = data_paths(data_dir() / "seals") + data_paths(data_dir() / "prompts")  # full paths only
-        names = any(p_ in cmd for p_ in sealed)
-        tgts = real_redirects(cmd)
-        into = any(t.startswith(tuple(sealed)) for t in tgts)
-        # naming the folder and redirecting anywhere covers `cd <folder> && echo >> x` and `P=<folder>; ... >> $P/x`
-        if into or (names and (tgts or BASH_WRITES.search(cmd))):
-            return block("this Bash command would write the seal or the record of the user's messages in Cupid's data "
-                         "folder, which only the helper writes (I3).")
+    why = env_problem(cmd, root)
+    if why:
+        return block(why)
+    calls = list(CUPID_CALL.finditer(cmd))
+    if len(calls) == 1 and calls[0].start(1) == len(cmd) - len(cmd.lstrip()) and not re.search(r"[;&|`$<>\n\r]", cmd):
+        return 0  # one plain helper call, one line
+    low = cmd.lower()
+    tgts = [t.lower() for t in real_redirects(cmd)]
+    sealed = [f for p in helper_only_paths() for f in data_paths(p)]  # full paths only
+    names = any(p_ in low for p_ in sealed)
+    into = any(t.startswith(tuple(sealed)) for t in tgts)
+    # naming the folder and redirecting anywhere covers `cd <folder> && echo >> x` and `P=<folder>; ... >> $P/x`
+    if into or (names and (tgts or BASH_WRITES.search(cmd))):
+        return block("this Bash command would write the seal, the record of the user's messages or Cupid's global "
+                     "settings in its data folder, which only the helper writes. Use the cupid command for it "
+                     "(`cupid state settings set ...`) (I3).")
+    if not rd:
         return 0
-    data = str(data_dir())
-    names_data = data in cmd or data.replace("\\", "/") in cmd or any(p_ in cmd for p_ in data_paths(data_dir()))
-    names_run = (".cupid" in cmd or str(rd) in cmd) and any(p in cmd for p in GUARDED_RUN_PARTS)
+    dpaths = data_paths(data_dir())
+    names_data = any(p_ in low for p_ in dpaths)
+    names_run = (".cupid" in low or str(rd).lower() in low) and any(p in low for p in GUARDED_RUN_PARTS)
     # a redirect counts when it points at a guarded place (2>/dev/null while reading evidence is fine)
-    targets = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
-    redirect = (names_data and bool(real_redirects(cmd))) or any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or data in tgt
-                   or tgt.startswith(tuple(data_paths(data_dir())))
-                   or ((names_run or names_data or ".cupid" in cmd) and
-                       (Path(tgt).name in HELPER_FILES or re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))
-                   for tgt in targets)
+    redirect = (names_data and bool(tgts)) or any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS))
+                                                  or tgt.startswith(tuple(dpaths))
+                                                  or ((names_run or names_data or ".cupid" in low) and
+                                                      (Path(tgt).name in HELPER_FILES or
+                                                       re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))
+                                                  for tgt in tgts)
     if redirect or ((names_data or names_run) and BASH_WRITES.search(cmd)):
         return block("this Bash command would write a file only the helper writes (locks, evidence, verdicts, the "
                      "run's state or the seal in Cupid's data folder). Use the cupid command for it; Test writes "
@@ -215,8 +286,9 @@ def hook_role_scope(event: dict, root: Path) -> int:
     # Every subagent, a Cupid role or not (F04): the seal and the record of the user's messages are the helper's at
     # all times, and during a run so is the whole data folder (settings, trusted folders), as it is for Lead.
     if event.get("agent_id") or role:
-        if is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts"):
-            return block("the seal and the record of the user's messages are written only by the helper (I3).")
+        if any(is_inside(target, p) for p in helper_only_paths()):
+            return block(f"{target.name}: the seal, the record of the user's messages and Cupid's global settings are "
+                         "written only by the helper (I3).")
         if (rd or role) and is_inside(target, data_dir()):
             return block(f"{target.name} is in Cupid's data folder, which only the helper writes (the seal and your "
                          "settings live there). Use the cupid command for it instead (I3).")

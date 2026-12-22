@@ -51,7 +51,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 
 ## Helpers (on PATH)
 - `cupid state next` (the one next step), `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
-- `cupid state skip <item> --reason "..."` (only on the user's word), `cupid state skills`, `cupid state finalize`, `cupid lock skill <folder>`
+- `cupid state skip <item> --reason "..."` asks; on their yes add `--approved "<their reply>"`, `cupid state skills`, `cupid state finalize`, `cupid lock skill <folder>`
 - `cupid state preflight`, `cupid state worktree`, `cupid state merge`, `cupid state rebase`, `cupid state paths`, `cupid state read`
 - **Approvals are a question and its answer:** before you ask for a yes, run the command without `--approved`; the helper records the question. Then ask in one line, and run it again with `--approved "<their reply>"`, copied exactly. Only a reply sent after the question counts, once, and only if it reads as a plain yes (a "no", "not", "but", "jangan" or a question never does). If the helper refuses, ask again; don't reword their reply.
 - `cupid lock spec --approved "<their words>"` (every freeze records the user's yes), `cupid lock checks` (Test), `cupid lock checks --force --approved "<their words>"` (a re-lock after a SPEC_GAP), `cupid lock verify`

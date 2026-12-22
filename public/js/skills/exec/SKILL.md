@@ -19,7 +19,7 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 `cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present.
 - Missing skills: ask the user once, here, then run the /js:install flow. No downloads later in the run.
 - Codanna or context-mode missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
-- If the user chooses to go on without a missing tool or skill: `cupid state skip <item> --reason "<their words>"`. Only that item is waived; state.md and the summary then lead with what the run lost ("Degraded guarantees"). The spec, the locks, the checks and the verdicts can never be skipped.
+- If the user chooses to go on without a missing tool or skill: run `cupid state skip <item> --reason "<their words>"` (it records the question), then on their yes the same with `--approved "<their reply>"`. Only that item is waived; state.md and the summary then lead with what the run lost ("Degraded guarantees"). The spec, the locks, the checks and the verdicts can never be skipped.
 
 ## 2. Staleness
 If preflight reports the code changed since the spec was frozen, send the spec back to Brain to re-check before going on.

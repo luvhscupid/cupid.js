@@ -24,6 +24,7 @@ from cupid_cli import (  # defined before cupid_cli imports this module
     TRIVIAL_CHECK,
     VERDICTS,
     _git,
+    log_line,
     active_run,
     check_env,
     data_dir,
@@ -285,6 +286,13 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
         die("every check is `keep`, so none has to fail before the change: a check that ignores the code would pass. "
             "Make the check for the new behaviour a `change` check (it must fail on the base tree), or, if the task "
             "really only protects behaviour, the spec must mark those criteria `(keep)`")
+    unmarked = sorted(c["id"] for c in run_checks if c["kind"] == "keep" and c["id"] not in spec_keep)
+    if want and unmarked:  # 0.4.19: a keep never has to fail first, so only the spec the user approved makes one
+        die(f"{', '.join(unmarked)} {'is' if len(unmarked) == 1 else 'are'} kind keep in checks.json, but the spec doesn't "
+            "mark that criterion `(keep)`. A keep check never has to fail before the change, so only the spec can ask "
+            "for one. Make it a `change` check that fails on the base tree, or, if the criterion only protects "
+            "behaviour that already works, Brain marks it `C2 (keep): ...` in the spec and the user approves the "
+            "spec again")
     if want and check_manual != spec_manual:
         die("manual checks must match the criteria the spec marks manual"
             + (f"; marked manual in checks.json only: {', '.join(sorted(check_manual - spec_manual))}"
@@ -344,6 +352,10 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
     if dirty:
         _git(["checkout", "--", "."], cwd=wt, check=False)  # base tree, nothing of Work's yet: safe to restore
         wrong.append("the checks changed tracked files in the worktree (restored); checks must only read and run")
+    if not bad and not wrong:
+        wrong += empty_folder_problems(rd, spec)
+    if not bad and not wrong:
+        wrong += harmless_edit_problems(root, rd, meta, spec)
     if bad or wrong:
         out({"locked": False, "problems": bad + wrong})
         return 1
@@ -361,6 +373,87 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
     out({"locked": True, "accept_lock": meta["accept_lock"], "checks": len(spec["checks"]),
          "red_first": {k: v["exit"] for k, v in base_runs.items()}})
     return 0
+
+
+def empty_folder_problems(rd: Path, spec: dict) -> list[str]:
+    """0.4.19: a keep check that also passes in an empty folder (no project files at all) doesn't read the code it
+    is meant to protect: `true || false`, `python3 -c pass`, an accept script that imports nothing of the project.
+    The folder sits beside wt/, so a check's ../accept/ paths still resolve."""
+    keep = [c for c in spec["checks"] if "run" in c and c["kind"] == "keep"]
+    if not keep:
+        return []
+    d = rd / ".emptywt"
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir()
+    out_ = []
+    try:
+        for c in keep:
+            r = run_cmd(c["run"], d, rd, spec["timeout"], rd / "evidence" / "probe" / f"{c['id']}-empty.out")
+            if r["exit"] == 0:
+                out_.append(f"{c['id']} (keep) also passes in an empty folder with none of the project's files, so it "
+                            "doesn't read the code it should protect. Point it at the project's own tests or code, for "
+                            "example `python3 -m pytest tests/test_x.py` or a ../accept/ script that imports the code")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return out_
+
+
+# A comment each kind of file takes at its end without changing what it does.
+COMMENT_ENDS = {".py": "# {}", ".sh": "# {}", ".rb": "# {}", ".pl": "# {}", ".r": "# {}", ".yml": "# {}",
+                ".yaml": "# {}", ".toml": "# {}", ".js": "// {}", ".jsx": "// {}", ".ts": "// {}", ".tsx": "// {}",
+                ".mjs": "// {}", ".cjs": "// {}", ".go": "// {}", ".rs": "// {}", ".java": "// {}", ".kt": "// {}",
+                ".c": "// {}", ".h": "// {}", ".cc": "// {}", ".cpp": "// {}", ".hpp": "// {}", ".cs": "// {}",
+                ".swift": "// {}", ".php": "// {}", ".css": "/* {} */", ".scss": "// {}", ".md": "<!-- {} -->",
+                ".html": "<!-- {} -->", ".txt": "{}"}
+PROBE_NOTE = "cupid: a harmless probe edit, a comment only"
+
+
+def harmless_edit_problems(root: Path, rd: Path, meta: dict, spec: dict) -> list[str]:
+    """0.4.19 (an outside review's F02): a change check that only notices "something changed" (a new commit, a
+    diff, a newer file) fails on the base tree and passes after any edit, so red-first alone lets it through. Run
+    the change checks once more on a throwaway checkout of the base with only a comment added to a file the touch
+    list covers, committed: they must still fail. Setup isn't run there (cheap), so a check that needs installed
+    packages simply fails there, which never refuses anything."""
+    change = [c for c in spec["checks"] if "run" in c and c["kind"] == "change"]
+    if not change or not meta.get("base"):
+        return []
+    pw = rd / ".probewt"
+    _git(["worktree", "remove", "--force", str(pw)], cwd=root, check=False)
+    shutil.rmtree(pw, ignore_errors=True)
+    _git(["worktree", "add", "--detach", str(pw), meta["base"]], cwd=root, check=False)
+    out_ = []
+    try:
+        if not (pw / ".git").exists():
+            log_line("hooks.log", "harmless-edit probe skipped: git couldn't make the throwaway checkout")
+            return []
+        globs = touch_globs(rd)
+        files = [f for f in _git(["ls-files"], cwd=pw, check=False).splitlines() if f]
+        pick = next((f for ext in COMMENT_ENDS for f in files
+                     if f.lower().endswith(ext) and in_touch_list(f, globs) and (pw / f).is_file()), None)
+        if pick:
+            body = (pw / pick).read_bytes()
+            sep = b"" if body.endswith(b"\n") or not body else b"\n"
+            (pw / pick).write_bytes(body + sep + COMMENT_ENDS[next(e for e in COMMENT_ENDS if pick.lower().endswith(e))]
+                                    .format(PROBE_NOTE).encode() + b"\n")
+            what = f"a comment added to {pick}"
+        else:
+            pick = ".cupid-probe"
+            (pw / pick).write_text(PROBE_NOTE + "\n", encoding="utf-8")
+            what = "a new file .cupid-probe"
+        _git(["add", "--", pick], cwd=pw, check=False)
+        _git(["-c", "user.name=cupid", "-c", "user.email=cupid@localhost", "-c", "commit.gpgsign=false",
+              "commit", "-q", "--no-verify", "-m", "cupid probe"], cwd=pw, check=False)
+        for c in change:
+            r = run_cmd(c["run"], pw, rd, spec["timeout"], rd / "evidence" / "probe" / f"{c['id']}-harmless.out")
+            if r["exit"] == 0:
+                out_.append(f"{c['id']} (change) also passes on the old code with only a harmless edit ({what}), so it "
+                            "notices that something changed, not the behaviour the criterion asks for. Make it check "
+                            "the behaviour itself: call the code and compare the result")
+    finally:
+        _git(["worktree", "remove", "--force", str(pw)], cwd=root, check=False)
+        shutil.rmtree(pw, ignore_errors=True)
+        _git(["worktree", "prune"], cwd=root, check=False)
+    return out_
 
 
 def run_try(rd: Path, task: str) -> int:
@@ -1062,6 +1155,8 @@ def lock_touch(root: Path, rd: Path, a) -> int:
     tf = rd / "touch.txt"
     write_text_atomic(tf, tf.read_text(encoding="utf-8").rstrip("\n") + f"\n{path}\n")
 
+    seal(rd, lambda sl: sl.__setitem__("touch", sha256_file(tf)))  # 0.4.19: run.json alone is the project's
+
     def rec(meta):
         meta["touch_sha256"] = sha256_file(tf)
         meta.setdefault("log", []).append({"at": now(), "step": f"decision: touch list + {path} (user: {a.approved})"})
@@ -1126,6 +1221,7 @@ def cmd_lock(a) -> int:
         meta = run_meta(rd)
         if meta.pop("touch_sha256", None):  # a re-freeze resets the touch list to what the spec now says
             save_meta(rd, meta)
+        seal(rd, lambda sl: sl.pop("touch", None))
         lock["approved"] = a.approved.strip()[:300]
         write_json(rd / "spec.lock", lock)
         seal_file(rd, "spec.lock", rd / "spec.lock")
