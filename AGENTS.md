@@ -7,4 +7,4 @@ Quick map:
 - `src/`: the plugin (`js`). Agents in `src/agents/`, skills and modes in `src/skills/`, guardrail hooks in `src/hooks/`, helper code in `src/lib/`, the local-model stub in `src/server/`.
 - `tools/`: `selftest.py`, `release.py`, `validate.sh`.
 
-Rules: run `tools/validate.sh` before you push, keep changes inside the spec, and never touch `site/` unless asked.
+Rules: run `tools/validate.sh` before you push, keep changes inside the spec. The explainer page isn't in this repo.

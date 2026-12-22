@@ -2,6 +2,10 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.4.15 (Dec 22, 2026), cycle 25
+- The explainer page is out of the repo and deployed to cupidjs.pages.dev directly. It now covers the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox and CI.
+- The README says which versions had live runs and which are tested in CI only, and no longer says the hooks ignore Bash.
+
 ## 0.4.14 (Dec 22, 2026), cycle 24
 - The helper is split into modules: `cupid_verdict.py` (lock, ficent code, verdict) and `cupid_hooks.py` (hook handlers) beside `cupid_cli.py`. No behaviour change; still one `cupid` command.
 - CI runs on macOS too, with a linter and a coverage floor (88%; measured at 91%).

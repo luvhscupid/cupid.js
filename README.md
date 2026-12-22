@@ -7,7 +7,7 @@ A from-scratch Claude Code plugin built so cheap models do the work properly. Yo
 - **Spec:** [docs/SPEC.md](docs/SPEC.md) (v0.4)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Design ledger:** [docs/design-evolution.md](docs/design-evolution.md): what each improvement cycle found, changed, tested and left open
-- **Explainer page:** [cupidjs.pages.dev](https://cupidjs.pages.dev), source in [site/index.html](site/index.html)
+- **Explainer page:** [cupidjs.pages.dev](https://cupidjs.pages.dev)
 
 ## Install
 
@@ -78,11 +78,11 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 - During a run a Bash command that writes the helper's files is refused, and a committed link out of the project is caught. [docs/threat-model.md](docs/threat-model.md) lists every attack the tests play and what still gets through.
 - Checks run with a short list of environment variables, not your whole environment, so a check can't read your API keys by accident (`/js:doctor` shows how to add names).
 
-The hooks watch the edit tools, not Bash, so some of this is caught after the fact rather than prevented; spec section 7 says exactly what.
+The hooks see the edit tools and, during a run, Bash commands that write the helper's files. A shell can still write in ways no guard can parse, so those are caught after the fact by the seal and the hashes rather than prevented; spec section 7 and the threat model say exactly what.
 
 ## Status
 
-Version 0.4.14. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.15. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -101,7 +101,7 @@ src/                              the plugin's source, named "js"
 tools/                            selftest.py, release.py (builds public/js), validate.sh
 bin/                              recycle bin, never on PATH
 docs/          quickstart, architecture, SPEC, design-evolution (the ledger), threat-model
-CHANGELOG.md, site/
+CHANGELOG.md
 ```
 
 ## Develop
