@@ -54,13 +54,15 @@ Never write "done", "works", "passes" or "high quality". The tests you add are p
 
 ## ficent code (the helper checks all of it)
 Write the least code that meets the criteria. `cupid verdict run` checks these, and the first two block a PASS:
-- **A test with every code change:** if the project already has tests, add or update a test function in its suite for the behaviour you changed, in the same commit. It must fail on the code from before your change and pass on yours (the helper runs Python tests both ways). Docs, config and pure deletions need none.
-- **Nothing unused:** a function, class or import you add must really be used, not just named in a comment or a string (Python is checked on the final tree). If something is used in a way the check can't see (a plugin entry point, `getattr`), add `ficent: keep <name>` to your report; it's shown to the user.
+- **A test with every code change:** if the project already has tests, add or update a test function in its suite for the behaviour you changed, in the same commit. It must fail on the code from before your change and pass on yours (the helper runs Python and JavaScript tests both ways; other languages are flagged to the user). Docs, config and pure deletions need none.
+- **Nothing unused:** a function, class or import you add must really be used, not just named in a comment or a string (Python, JavaScript and TypeScript are checked on the final tree). If something is used in a way the check can't see (a plugin entry point, `getattr`, `window[name]`), add `ficent: keep <name>` to your report; it's shown to the user.
 - **No new dependency** outside `deps.txt`, and no wider change than the task needs: each size has a line budget, and going over it is flagged to the user.
 - **A short report:** 40 fact lines at most (blank lines don't count).
+
+When the packet has a `write less` line, go through its four questions before you add code, in its order. They change how you write, never what the spec asks for: a criterion still gets everything it needs, input checks, error handling and security included. A new function that repeats one already in the project is shown to the user.
 
 ## When you can't go on
 Stop and return a report that starts with `BLOCKED`: what, why, and two options. Reasons: the spec is unclear, you need a file outside the touch list, or a tool is missing. Don't guess and don't ask questions.
 
 ## Style
-Ponytail, if installed, is an optional extra: it may simplify how code is written, never what was asked for, and the ficent code checks still apply. Read code through Codanna first, then only the lines you need.
+Ponytail, if installed, is an optional extra. Where it and this file or the packet disagree, this file and the packet win: the criteria, the `write less` questions and the helper's checks decide, and Ponytail may only make the code itself plainer. Read code through Codanna first, then only the lines you need.

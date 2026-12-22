@@ -18,7 +18,7 @@ const MODEL_CHOICES = ['auto', 'haiku:low', 'haiku:medium', 'haiku:high', 'sonne
   'sonnet:high', 'opus:medium', 'opus:high', 'opus:xhigh', 'inherit']
 // Settings the pane changes: none of them is an approval or loosens a guard. Sandbox, check env and other agents
 // are shown, not changed here (turning them needs more than a key press: Claude Code's sandbox settings, or names).
-const CHANGEABLE = new Set(['auto_adapt', 'compress', 'handoff_format'])
+const CHANGEABLE = new Set(['auto_adapt', 'compress', 'handoff_format', 'write_less'])
 const MARK = {
   ok: ['OK', 'success'], installed: ['OK', 'success'], missing: ['MISSING', 'warning'],
   broken: ['BROKEN', 'error'], 'not seen yet': ['NOT SEEN', 'inactive'], gone: ['GONE', 'error'],

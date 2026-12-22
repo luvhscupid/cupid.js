@@ -2,7 +2,14 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.5.3 (Dec 22, 2026), cycle 34
+## 0.6.0 (Dec 22, 2026), cycle 35
+- Write less: Work's task packet asks four questions before code is added (does a criterion need it, is it already in the project, does the standard library or a declared package do it, what's the smallest change that passes), keeping the input checks, error handling and security the criteria need. About 70 tokens a packet. On by default; `cupid state settings set write_less off` turns it off, and doctor's Settings tab has a switch for it.
+- The dead-code check reads JavaScript and TypeScript. It blocks only names nothing can reach (a module's own name, not exported, written once in its file, no eval) and shows you the rest instead.
+- A new function that repeats one already in the project is shown to you before the merge.
+- `cupid state compare <run> <run>` puts two runs side by side (setting, verdict, tries, lines changed, tokens), and docs/ab-write-less.md shows how to measure whether the checklist helps. It hasn't been measured yet.
+- Ponytail stays optional; where it differs, Cupid's packet and checks win. Work's role file now says JavaScript tests are run both ways too.
+
+## 0.5.3 (Dec 22, 2026), cycle 34, merge commit 0d69b0f
 - The docs match the code again: what needs your yes (the full list, as a question and your reply), the Bash guard at all times, JavaScript red-first, the doctor pane in the terminal and the desktop app, auto-update, the data folder's contents, and what's been seen live versus only in CI.
 - In the desktop app's doctor pane, a role saved as a model the list doesn't hold (such as `opus:low`) shows as itself instead of "auto".
 

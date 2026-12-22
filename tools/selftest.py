@@ -2799,6 +2799,223 @@ class Review3Tests(unittest.TestCase):
         self.assertEqual(cupid_cli.dead_python_code(self.p.root, "HEAD~2", ["src/helper.py"])[0], [])  # a real entry point
 
 
+class FicentJsTests(unittest.TestCase):
+    """0.6.0: the dead-code check reads JavaScript and TypeScript. No parser (standard library only), so it blocks
+    only a name nothing can reach and flags the rest. False positives are tested first: a block on good work costs
+    a try, a miss costs nothing the user can't see."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def check(self, files, keep=None):
+        """Commit `files` on top of the project and run the JS check on that diff: (dead, flags)."""
+        import cupid_cli
+        for rel, text in files.items():
+            (self.p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.p.root / rel).write_text(text)
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "js")
+        changed = self.p.git("diff", "--name-only", "HEAD~1", "HEAD").split()
+        return cupid_cli.dead_js_code(self.p.root, "HEAD~1", changed, cupid_cli.project_texts(self.p.root), keep)
+
+    def assertNoBlock(self, files, keep=None):
+        dead, flags = self.check(files, keep)
+        self.assertEqual(dead, [], f"blocked good code; flags were {flags}")
+        return flags
+
+    # ---- false positives first: none of these may block
+    def test_jsx_and_type_only_uses_count(self):
+        self.assertNoBlock({"src/App.tsx": "import { Props } from './types'\nimport Button from './Button'\n"
+                                           "function Card(p: Props) { return <Button label={p.x} /> }\n"
+                                           "export default function App() { return <Card x='hi' /> }\n",
+                            "src/types.ts": "export interface Props { x: string }\n",
+                            "src/Button.tsx": "export default function Button() { return null }\n"})
+
+    def test_every_export_form_keeps_a_name_from_blocking(self):
+        self.assertNoBlock({"src/a.mjs": "function one() {}\nfunction two() {}\nconst three = () => 3\n"
+                                         "export { one, two as deux }\nexport default three\n",
+                            "src/b.cjs": "function four() {}\nmodule.exports = { four }\n",
+                            "src/c.js": "function five() {}\nexports.five = five\n",
+                            "src/d.ts": "export { six } from './e'\nexport * from './e'\n",
+                            "src/e.ts": "export function six() { return 6 }\n"})
+
+    def test_framework_entry_files_and_package_entries_are_not_flagged(self):
+        flags = self.assertNoBlock({
+            "pages/index.tsx": "export async function getServerSideProps() { return {} }\n"
+                               "export default function Home() { return null }\n",
+            "app/api/route.ts": "export async function GET() { return new Response('ok') }\n",
+            "lib/public.js": "export function api() { return 1 }\n",
+            "package.json": '{"name": "x", "main": "./lib/public.js"}\n'})
+        self.assertEqual(flags, [])
+
+    def test_a_function_inside_a_template_string_is_not_a_definition(self):
+        flags = self.assertNoBlock({"src/gen.js": "import fs from 'fs'\nconst tpl = `\nfunction fake() {}\n`\n"
+                                                  "fs.writeFileSync('o.js', tpl)\n"})
+        self.assertFalse(any("fake" in f for f in flags))
+
+    def test_dynamic_strings_comments_eval_scripts_and_tests_only_flag(self):
+        flags = self.assertNoBlock({
+            "src/dyn.js": "import x from './x'\nfunction run() {}\nexport const handlers = { 'run': 1 }\n"
+                          "export const go = (n) => handlers[n] + x\n",
+            "src/com.js": "export const a = 1\n// legacy() is gone\nfunction legacy() {}\n",
+            "src/ev.js": "export const b = 2\nfunction viaEval() {}\neval('viaEval()')\n",
+            "src/page.js": "function onClickOnly() {}\n",
+            "test/a.test.js": "import { b } from '../src/ev.js'\nfunction unusedHelper() {}\ntest('b', () => b)\n"})
+        text = " ".join(flags)
+        for name in ("run", "legacy", "viaEval", "onClickOnly", "unusedHelper"):
+            self.assertIn(name, text)
+
+    def test_ambient_declarations_decorated_classes_and_overloads_dont_block(self):
+        self.assertNoBlock({"src/amb.ts": "export const k = 1\ndeclare global {\n  function gtag(...a: any[]): void\n}\n"
+                                          "declare module 'x' {\n  function inner(): void\n}\n"
+                                          "declare function shim(): void\n",
+                            "src/dec.ts": "import { Component } from './ng'\nexport const v = 1\n@Component({})\nclass Widget {}\n",
+                            "src/ng.ts": "export function Component(o: object) { return (c: any) => c }\n",
+                            "src/ov.ts": "export function f(a: string): void\nexport function f(a: any) { g() }\n"
+                                         "function g() {}\n"})
+
+    def test_jsx_text_that_breaks_the_scan_never_blocks(self):
+        dead, flags = self.check({"src/Note.jsx": "import React from 'react'\nfunction stray() {}\n"
+                                                  "export default function Note() { return <p>Don't stop</p> }\n"})
+        self.assertEqual(dead, [])
+        self.assertTrue(any("stray" in f for f in flags))
+
+    def test_old_names_and_kept_names_are_left_alone(self):
+        (self.p.root / "src" / "old.js").write_text("export const z = 1\nfunction before() {}\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "old")
+        self.assertNoBlock({"src/old.js": "export const z = 1\nfunction before() {}\nfunction plugin() {}\n"},
+                           keep={"plugin"})
+
+    # ---- what must block
+    def test_unused_local_code_and_imports_block(self):
+        dead, _ = self.check({"src/m.js": "import { used, unused } from './lib.js'\nimport * as ns from './lib.js'\n"
+                                          "import def from './lib.js'\nconst fs = require('fs')\n"
+                                          "const { join, resolve: res } = require('path')\n"
+                                          "function deadFn() { return 1 }\nconst deadArrow = async (x) => x\n"
+                                          "class DeadClass {}\nexport function live() { return used() + join() }\n",
+                              "src/lib.js": "export function used() {}\nexport function unused() {}\n"
+                                            "export default 1\n"})
+        names = " ".join(dead)
+        for name in ("unused", "ns", "def", "fs", "res", "deadFn", "deadArrow", "DeadClass"):
+            self.assertIn(f" {name}", names)
+        for name in ("used ", "join", "live"):
+            self.assertNotIn(f" {name}", names.replace("unused", ""))
+
+    def test_the_run_verdict_blocks_dead_js_and_python_notes_no_longer_skip_it(self):
+        rd, wt = self.p.exec_run(fix=False)
+        for rel, text in {"src/add.py": "def add(a, b):\n    return a + b\n",
+                          "src/util.mjs": "export const ok = 1\nfunction leftover() {}\n"}.items():
+            (wt / rel).write_text(text)
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: work", cwd=wt)
+        self.p.work_report(rd, wt)
+        r = json.loads(self.p.cupid("verdict", "run", "RUN").stdout)
+        self.assertIn("src/util.mjs:2 leftover", " ".join(r["problems"]))
+        self.assertFalse(any("not checked: src/util.mjs" in f for f in r.get("flags", [])))
+
+
+class CopiedCodeTests(unittest.TestCase):
+    """0.6.0, write-less step 2: a new function that repeats one already in the project is flagged, never blocked."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def flags(self, before, after):
+        import cupid_cli
+        for rel, text in before.items():
+            (self.p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.p.root / rel).write_text(text)
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "before")
+        for rel, text in after.items():
+            (self.p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.p.root / rel).write_text(text)
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "after")
+        changed = self.p.git("diff", "--name-only", "HEAD~1", "HEAD").split()
+        return cupid_cli.copied_code(self.p.root, "HEAD~1", changed, cupid_cli.project_texts(self.p.root))
+
+    BODY = "    total = 0\n    for x in xs:\n        total += x * x\n    return total\n"
+
+    def test_a_python_copy_is_flagged_even_with_a_new_docstring(self):
+        f = self.flags({"src/a.py": "def squares(xs):\n" + self.BODY},
+                       {"src/b.py": 'def sum_sq(xs):\n    """Sum of squares."""\n' + self.BODY})
+        self.assertTrue(any("src/b.py:1 sum_sq repeats the body of src/a.py:1 squares" in x for x in f), f)
+
+    def test_a_js_copy_is_flagged_and_different_strings_keep_bodies_apart(self):
+        js = "function {n}(xs) {{\n  let t = 0\n  for (const x of xs) t += x\n  return '{s}' + t\n}}\n"
+        f = self.flags({"src/a.js": "export " + js.format(n="total", s="sum")},
+                       {"src/b.js": "export " + js.format(n="again", s="sum"),
+                        "src/c.js": "export " + js.format(n="other", s="avg")})
+        self.assertTrue(any("src/b.js:1 again repeats the body of src/a.js:1 total" in x for x in f), f)
+        self.assertFalse(any("other" in x for x in f))
+
+    def test_short_bodies_and_test_files_are_not_flagged(self):
+        self.assertEqual(self.flags({"src/a.py": "def one():\n    return 1\n"},
+                                    {"src/b.py": "def uno():\n    return 1\n",
+                                     "tests/test_x.py": "def helper(xs):\n" + self.BODY,
+                                     "src/c.py": "def squares2(xs):\n" + self.BODY.replace("x * x", "x")}), [])
+
+
+class WriteLessTests(unittest.TestCase):
+    """0.6.0: the write-less checklist in Work's packet, its setting, and the A/B report that measures it."""
+
+    def test_the_packet_carries_the_checklist_and_off_leaves_it_out(self):
+        import cupid_cli
+        for setting, expect in ((None, True), ("off", False)):
+            p = Project()
+            self.addCleanup(p.close)
+            if setting:
+                self.assertEqual(p.cupid("state", "settings", "set", "write_less", setting, "--project").returncode, 0)
+            rd, wt = p.exec_run(fix=False)
+            self.assertEqual(json.loads((rd / "run.json").read_text())["write_less"], expect)
+            nxt = json.loads(p.cupid("state", "next").stdout)["next"]
+            self.assertEqual("write less, in order:" in nxt, expect, nxt)
+            self.assertEqual(cupid_cli.write_less(json.loads((rd / "run.json").read_text())) != "", expect)
+        p = Project()
+        self.addCleanup(p.close)
+        self.assertNotEqual(p.cupid("state", "settings", "set", "write_less", "maybe").returncode, 0)
+
+    def test_the_checklist_keeps_its_order_guard_and_size(self):
+        import cupid_cli
+        w = cupid_cli.WRITE_LESS
+        steps = [w.index(s) for s in ("1 does a criterion need it", "2 already in this project", "3 does the standard",
+                                       "4 smallest change")]
+        self.assertEqual(steps, sorted(steps))
+        for keep in ("input checks", "error handling", "security"):
+            self.assertIn(keep, w)
+        self.assertLess(len(w), 320)  # paid in every packet: about 70 tokens
+
+    def test_doctor_shows_it_and_compare_puts_two_runs_side_by_side(self):
+        p = Project()
+        self.addCleanup(p.close)
+        rows = json.loads(p.cupid("state", "doctor", "--json").stdout)["settings"]
+        row = next(r for r in rows if r["key"] == "write_less")
+        self.assertEqual((row["value"], row["choices"]), ("on", ["on", "off"]))
+        rd1, _ = p.exec_run()
+        p.cupid("state", "end", "--status", "stopped", "--reason", "arm one")
+        p.cupid("state", "settings", "set", "write_less", "off", "--project")
+        assert p.cupid("state", "init", "fix-add-b", "--mode", "exec", "--new").returncode == 0
+        rd2 = p.run
+        r = p.cupid("state", "compare", rd1.name, rd2.name)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        runs = json.loads(r.stdout)["runs"]
+        self.assertEqual([x["write_less"] for x in runs], [True, False])
+        for x in runs:
+            self.assertEqual(set(x), {"run", "write_less", "handoff_format", "status", "run_verdict", "tries",
+                                      "code_lines", "tokens"})
+        self.assertEqual(runs[0]["code_lines"], {"added": 1, "removed": 1})
+        self.assertNotEqual(p.cupid("state", "compare", rd1.name).returncode, 0)
+        self.assertIn("write_less", json.loads(p.cupid("state", "tokens", rd2.name).stdout))
+
+
 class AdversarialTests(unittest.TestCase):
     """Dishonest agents: each test plays a role that tries to make the helper accept work it didn't earn, and
     asserts the try is refused (prevented) or caught before the merge (detected). docs/threat-model.md maps them."""

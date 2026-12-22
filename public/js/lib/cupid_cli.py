@@ -549,8 +549,29 @@ def token_report(rd: Path) -> dict:
     if stages and lead_total > prev:
         stages.append({"until": "end", "step": run_meta(rd).get("step", ""), "lead_tokens": lead_total - prev})
     meta = run_meta(rd)
-    return {"run": rd.name, "handoff_format": meta.get("handoff_format", "auto"), "roles": roles,
+    return {"run": rd.name, "handoff_format": meta.get("handoff_format", "auto"),
+            "write_less": meta.get("write_less", True) is not False, "roles": roles,
             "lead_stages": stages, "total": sum(v["total"] for v in roles.values())}
+
+
+def run_compare(root: Path, rd: Path) -> dict:
+    """One run's side of an A/B (write less on or off, or a handoff format): the setting it ran with, whether it
+    passed, tries per task, lines of code its branch changed, and tokens per role. Facts from the run's files."""
+    meta = run_meta(rd)
+    lv = latest_verdicts(rd)
+    run_v = (read_json(lv[RUN_TASK], {}) or {}).get("verdict") if RUN_TASK in lv else None
+    added = removed = 0
+    if meta.get("base") and meta.get("branch"):
+        for ln in _git(["diff", "--numstat", meta["base"], meta["branch"]], cwd=root, check=False).splitlines():
+            parts = ln.split("\t")
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and is_code_file(parts[2]):
+                added, removed = added + int(parts[0]), removed + int(parts[1])
+    tok = token_report(rd)
+    return {"run": rd.name, "write_less": meta.get("write_less", True) is not False,
+            "handoff_format": meta.get("handoff_format", "auto"), "status": meta.get("status"),
+            "run_verdict": run_v, "tries": {t: run_try(rd, t) for t in task_ids(rd)},
+            "code_lines": {"added": added, "removed": removed},
+            "tokens": {"total": tok["total"], **{r: v["total"] for r, v in tok["roles"].items()}}}
 
 
 def state_migrate(root: Path) -> int:
@@ -840,7 +861,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         side = task_side_effects(rd).get(task) or "none"
         return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
-                f"commit with: {commit_command(wt, task, n)}; {report_format(meta)}files changed for the report: "
+                f"{write_less(meta)}commit with: {commit_command(wt, task, n)}; {report_format(meta)}files changed for the report: "
                 f'cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
@@ -861,6 +882,19 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return ("before the merge, tell the user these flags and merge only on their yes: " + "; ".join(flags[:4])
                 + ". Then cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     return "cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+
+
+# Write less (0.6.0): Cupid's own checklist, asked in the order a weak model can follow. It shapes how code is
+# written, never what the spec asks for. Steps 1, 2 and 4 are partly checked by the helper (dead code blocks,
+# a copied function and an over-budget diff are flagged); step 3 by the deps.txt check; the rest is advice.
+WRITE_LESS = ("write less, in order: 1 does a criterion need it? no: leave it out; 2 already in this project "
+              "(Codanna)? reuse it; 3 does the standard library or a deps.txt package do it? use that; 4 smallest "
+              "change that passes, keeping the input checks, error handling and security the criteria need; ")
+
+
+def write_less(meta: dict) -> str:
+    """The packet's write-less line, or nothing when the run was started with write_less off (the A/B's other arm)."""
+    return WRITE_LESS if meta.get("write_less", True) is not False else ""
 
 
 def collect_lessons(rd: Path) -> list[dict]:
@@ -1156,6 +1190,13 @@ def cmd_state(a) -> int:
             die("no run to report on: cupid state tokens <run>")
         out(token_report(cupid_dir(root) / "runs" / name))
         return 0
+    if sub == "compare":  # an A/B: cupid state compare <run> <run>, side by side (docs/ab-write-less.md)
+        names = [a.slug] + list(a.text or [])
+        rds = [cupid_dir(root) / "runs" / n for n in names if n and re.fullmatch(r"[\w.-]+", n)]
+        if len(rds) != 2 or not all(r.is_dir() for r in rds):
+            die("give two runs: cupid state compare <run> <run>")
+        out({"runs": [run_compare(root, r) for r in rds]})
+        return 0
     if sub == "rollback":  # after the run ended: takes the run name, defaults to the last one
         return state_rollback(root, a)
     if sub == "migrate":
@@ -1270,7 +1311,8 @@ def state_init(root: Path, a) -> int:
         (rd / "ledger.md").write_text("", encoding="utf-8")  # Work re-reads it first and appends one line per task
         meta = {"id": rid, "mode": a.mode or "think", "status": "active", "started": now(), "step": "brief",
                 "schema_version": SCHEMA_VERSION, "data_id": data_id(), "cupid_version": cupid_doctor.plugin_version(),
-                "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto"}
+                "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto",
+                "write_less": cupid_doctor.merged(root)[0].get("write_less", True) is not False}
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
@@ -1882,6 +1924,14 @@ from cupid_verdict import (  # noqa: E402,F401
     PY_BUILTIN_DECOS,
     _deco_name,
     dead_python_code,
+    JS_EXT,
+    is_js_file,
+    js_strip,
+    js_definitions,
+    dead_js_code,
+    js_entries,
+    copied_code,
+    project_texts,
     WORK_TESTS,
     pytest_command,
     red_first_work_tests,
@@ -2240,7 +2290,8 @@ def main(argv=None) -> int:
     s.add_argument("sub", nargs="?", choices=["show", "next", "init", "step", "end", "lessons", "skip", "skills", "confirm",
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
-                                              "cache", "compress", "nudge", "rollback", "migrate", "tokens"])
+                                              "cache", "compress", "nudge", "rollback", "migrate", "tokens",
+                                              "compare"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])

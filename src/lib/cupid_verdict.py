@@ -794,8 +794,8 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
 
     for f in files:
         if not f.endswith(".py"):
-            if is_code_file(f):
-                notes.append(f"dead-code check covers Python only; not checked: {f}")
+            if is_code_file(f) and not is_js_file(f):
+                notes.append(f"dead-code check covers Python, JavaScript and TypeScript; not checked: {f}")
             continue
         if f not in py_trees:
             continue
@@ -821,6 +821,334 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
             if uses <= 0:
                 dead.append(f"{f}:{node.lineno} {name}")
     return dead, notes
+
+
+# ---------------------------------------------------------------- ficent code for JavaScript and TypeScript (0.6.0)
+# The helper is standard library only, so there is no real parser. The rule is the other way round from Python:
+# a name blocks a PASS only where it can't be used at all (module scope, not exported, written once in its whole
+# file, comments and strings included, no eval). Everything less certain is a flag the user sees, never a block.
+JS_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts")
+JS_SKIP_DIRS = {"node_modules", "dist", "build", "out", "coverage", "vendor", ".next", ".nuxt", ".svelte-kit"}
+JS_ID = r"[A-Za-z_$][\w$]*"
+JS_FUNC = re.compile(rf"^[ \t]*(export[ \t]+(?:default[ \t]+)?)?(?:async[ \t]+)?function\b[ \t]*\*?[ \t]*({JS_ID})"
+                     r"\s*[<(]", re.M)
+JS_CLASS = re.compile(rf"^[ \t]*(export[ \t]+(?:default[ \t]+)?)?(?:abstract[ \t]+)?class[ \t]+({JS_ID})", re.M)
+JS_VARFN = re.compile(rf"^[ \t]*(export[ \t]+)?(?:const|let|var)[ \t]+({JS_ID})[ \t]*(?::[^=\n]+)?=[ \t]*"
+                      rf"(?:async[ \t]+)?(?:function\b|\([^)\n]*\)[ \t]*(?::[^=\n]+)?=>|{JS_ID}[ \t]*=>)", re.M)
+JS_REQUIRE = re.compile(rf"^[ \t]*(?:const|let|var)[ \t]+({JS_ID}|\{{[^}}]*\}})[ \t]*=[ \t]*require\(", re.M)
+JS_IMPORT = re.compile(r"^[ \t]*import[ \t]+(?:type[ \t]+)?([^;'\"`]*?)[ \t]*from[ \t]*['\"]", re.M)
+JS_MODULE = re.compile(r"^[ \t]*(import\b[^(]|export\b)|\brequire\(|\bmodule\.exports\b|^[ \t]*exports\.", re.M)
+JS_SPECIFIER = re.compile(r"""(\bfrom\s*|\brequire\(\s*|\bimport\(\s*|^[ \t]*import\s+)(['"])[^'"\n]*\2""", re.M)
+JS_DYNAMIC = re.compile(r"\beval\(|\bnew[ \t]+Function\b|\bwith[ \t]*\(")
+JS_PRAGMA = {"React", "h", "Fragment", "jsx"}  # used by JSX itself, without being written by name
+JS_ENTRY_NAMES = {"getServerSideProps", "getStaticProps", "getStaticPaths", "generateMetadata",
+                  "generateStaticParams", "metadata", "loader", "action", "meta", "links", "headers", "handler",
+                  "middleware", "config", "revalidate", "dynamic", "runtime", "GET", "POST", "PUT", "PATCH",
+                  "DELETE", "HEAD", "OPTIONS", "load", "prerender", "setup", "default"}
+JS_ENTRY_PATH = re.compile(r"(^|/)(pages|app|routes|api)/|(^|/)index\.[cm]?[jt]sx?$|\.config\.[cm]?[jt]s$|"
+                           r"(^|/)(main|server|cli|bin)\.[cm]?[jt]sx?$|\.stories\.[cm]?[jt]sx?$")
+JS_DECLARE = re.compile(r"\bdeclare\s+(?:module|global|namespace)\b[^{;]*\{")
+
+
+def is_js_file(rel: str) -> bool:
+    return rel.lower().endswith(JS_EXT) and not rel.lower().endswith((".d.ts", ".d.mts", ".d.cts", ".min.js"))
+
+
+def _js_count(name: str, text: str) -> int:
+    return len(re.findall(rf"(?<![\w$]){re.escape(name)}(?![\w$])", text))
+
+
+def js_strip(src: str) -> tuple[str, bool]:
+    """The code with comments, strings and template text blanked (newlines kept), and whether it's trustworthy:
+    False when the scan ends inside a string or comment (JSX text with an apostrophe does that). Only flags use it."""
+    out, i, n = list(src), 0, len(src)
+    stack: list[int] = []  # brace depth of each ${...} we're inside
+    depth, state, prev = 0, "code", ""
+
+    def blank(a: int, b: int) -> None:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+    while i < n:
+        c = src[i]
+        if state == "code":
+            if src.startswith("//", i):
+                j = src.find("\n", i)
+                j = n if j < 0 else j
+                blank(i, j)
+                i = j
+                continue
+            if src.startswith("/*", i):
+                j = src.find("*/", i + 2)
+                if j < 0:
+                    blank(i, n)
+                    return "".join(out), False
+                blank(i, j + 2)
+                i = j + 2
+                continue
+            if c in "'\"":
+                j = i + 1
+                while j < n and src[j] != c and src[j] != "\n":
+                    j += 2 if src[j] == "\\" else 1
+                if j >= n or src[j] != c:
+                    return "".join(out), False
+                blank(i + 1, j)
+                i, prev = j + 1, "a"
+                continue
+            if c == "`":
+                state, i = "tpl", i + 1
+                continue
+            if c == "/" and (prev == "" or prev in "(,=:[!&|?{};+-*%<>~^"):  # a regex literal
+                j = i + 1
+                cls = False
+                while j < n and src[j] != "\n" and (cls or src[j] != "/"):
+                    cls = (cls and src[j] != "]") or (not cls and src[j] == "[")
+                    j += 2 if src[j] == "\\" else 1
+                if j < n and src[j] == "/":
+                    blank(i + 1, j)
+                    i, prev = j + 1, "a"
+                    continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                if stack and depth == stack[-1]:
+                    stack.pop()
+                    state, i = "tpl", i + 1
+                    continue
+                depth -= 1
+            if not c.isspace():
+                prev = c if c in "(,=:[!&|?{};+-*%<>~^" else "a"
+            i += 1
+        else:  # template text
+            if c == "\\":
+                blank(i, min(i + 2, n))
+                i += 2
+            elif c == "`":
+                state, i, prev = "code", i + 1, "a"
+            elif src.startswith("${", i):
+                stack.append(depth)
+                state, i, prev = "code", i + 2, "{"
+            else:
+                blank(i, i + 1)
+                i += 1
+    return "".join(out), state == "code" and not stack
+
+
+def js_definitions(src: str) -> list[tuple[str, int, str, bool]]:
+    """(name, line, kind, written with `export`) for each function, class, function-valued variable and import
+    binding in a JS/TS file. TypeScript `declare` lines and decorated classes are left out (registered, not called)."""
+    found: list[tuple[str, int, str, bool]] = []
+    lines = src.splitlines()
+    ambient = []  # `declare module/global/namespace { ... }`: type declarations, nothing there runs
+    for m in JS_DECLARE.finditer(src):
+        depth, j = 0, m.end() - 1
+        while j < len(src):
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        ambient.append((m.start(), j))
+
+    def line_of(pos: int) -> int:
+        return src.count("\n", 0, pos) + 1
+
+    def decorated(ln: int) -> bool:
+        k = ln - 2
+        while k >= 0 and not lines[k].strip():
+            k -= 1
+        return k >= 0 and lines[k].lstrip().startswith("@") or "@" in lines[ln - 1].split("class")[0]
+    for rx, kind in ((JS_FUNC, "function"), (JS_CLASS, "class"), (JS_VARFN, "function")):
+        for m in rx.finditer(src):
+            ln = line_of(m.start())
+            if lines[ln - 1].lstrip().startswith("declare") or (kind == "class" and decorated(ln)) or \
+                    any(a <= m.start() <= b for a, b in ambient):
+                continue
+            found.append((m.group(2), ln, kind, bool(m.group(1))))
+    for m in JS_REQUIRE.finditer(src):
+        names = m.group(1)
+        for nm in (re.findall(rf"(?:\b{JS_ID}\s*:\s*)?({JS_ID})", names.strip("{}")) if names.startswith("{")
+                   else [names]):
+            found.append((nm, line_of(m.start()), "import", False))
+    for m in JS_IMPORT.finditer(src):
+        clause, ln = m.group(1).strip(), line_of(m.start())
+        brace = re.search(r"\{([^}]*)\}", clause, re.S)
+        rest = clause[:brace.start()] + clause[brace.end():] if brace else clause
+        for part in (brace.group(1).split(",") if brace else []):
+            part = re.sub(r"^\s*type\s+", "", part.strip())
+            if part:
+                found.append((re.split(r"\s+as\s+", part)[-1].strip(), ln, "import", False))
+        star = re.search(rf"\*\s*as\s+({JS_ID})", rest)
+        if star:
+            found.append((star.group(1), ln, "import", False))
+        default = re.match(rf"\s*({JS_ID})\s*(,|$)", rest)
+        if default and default.group(1) != "type":
+            found.append((default.group(1), ln, "import", False))
+    return [f for f in found if re.fullmatch(JS_ID, f[0])]
+
+
+def js_entries(texts: dict[str, str]) -> set[str]:
+    """Files a package.json names as its entry points (main, module, browser, bin, exports): their exports are
+    the package's API, so an export nothing in the project uses isn't flagged there."""
+    out: set[str] = set()
+
+    def walk(v, base: str) -> None:
+        if isinstance(v, str) and is_js_file(v):
+            out.add(str(Path(base, v)).replace("\\", "/").lstrip("./") if base else v.lstrip("./"))
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x, base)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, base)
+    for f, t in texts.items():
+        if Path(f).name == "package.json":
+            try:
+                d = json.loads(t)
+            except ValueError:
+                continue
+            for k in ("main", "module", "browser", "bin", "exports"):
+                walk(d.get(k) if isinstance(d, dict) else None, str(Path(f).parent) if "/" in f else "")
+    return out
+
+
+def _js_exported(name: str, src: str) -> bool:
+    return bool(re.search(rf"\bexport\s+default\s+{re.escape(name)}\b|\bmodule\.exports\b|\bexports\.{re.escape(name)}\b|"
+                          rf"\bexport\s*\{{[^}}]*(?<![\w$]){re.escape(name)}(?![\w$])", src))
+
+
+def dead_js_code(wt: Path, since: str, files: list[str], texts: dict[str, str],
+                 keep: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """Functions, classes and imports a JS/TS diff adds that nothing can use (dead: blocks a PASS) and ones that
+    look unused but might be reached in a way plain text can't show (flags). `texts` holds the project's other
+    files and the acceptance checks. Only names new in this diff are looked at."""
+    dead, flags = [], []
+    keep = keep or set()
+    entries = js_entries(texts)
+    for f in files:
+        if not is_js_file(f) or set(Path(f).parts) & JS_SKIP_DIRS:
+            continue
+        pth = wt / f
+        try:
+            src = pth.read_text(encoding="utf-8", errors="ignore") if pth.is_file() else ""
+        except OSError:
+            continue
+        if not src or GENERATED.search("\n".join(src.splitlines()[:5])):
+            continue
+        old = _git(["show", f"{since}:{f}"], cwd=wt, check=False) if since else ""
+        module = bool(JS_MODULE.search(src))
+        src = JS_SPECIFIER.sub(lambda m: m.group(1) + "''", src)  # `import fs from 'fs'`: the path isn't a use
+        dynamic = bool(JS_DYNAMIC.search(src))
+        test = is_test_file(f)
+        stripped, clean = js_strip(src)
+        elsewhere = {g: t for g, t in texts.items() if g != f}
+        seen = set()
+        # Definitions are read from the stripped code, so a `function x()` inside a template string isn't one.
+        # When the scan isn't trustworthy (JSX text with an apostrophe), they're read from the raw text and only
+        # flagged: nothing in that file can block.
+        for name, ln, kind, export_kw in js_definitions(stripped if clean else src):
+            if name in seen or name in keep or (old and _js_count(name, old)):
+                continue
+            seen.add(name)
+            here = _js_count(name, src)
+            where = f"{f}:{ln} {name}"
+            if export_kw or _js_exported(name, src):
+                if kind == "import" or here > 1 or name in JS_ENTRY_NAMES or JS_ENTRY_PATH.search(f) or \
+                        f in entries or \
+                        re.search(rf"export\s+default\s+(?:async\s+)?(?:function|class)\s*\*?\s*{re.escape(name)}\b", src):
+                    continue
+                if not any(_js_count(name, t) for t in elsewhere.values()):
+                    flags.append(f"exported but nothing in the project uses it (fine for a public API): {where}")
+                continue
+            if here == 1:
+                if kind == "import" and name in JS_PRAGMA:
+                    flags.append(f"imported, maybe for JSX only: {where}")
+                elif module and not dynamic and not test and clean:
+                    dead.append(where + (" (an import: drop the name, and keep a bare import or require if it's "
+                                         "there for a side effect)" if kind == "import" else ""))
+                else:
+                    why = ("test file" if test else "eval in the file" if dynamic else
+                           "not a module, so it may be global" if not module else "the file couldn't be read cleanly")
+                    flags.append(f"never used in its file ({why}): {where}")
+            elif clean and _js_count(name, stripped) == 1:
+                flags.append(f"named only in a comment or string (dynamic use?): {where}")
+    return dead, flags
+
+
+def _js_bodies(src: str) -> list[tuple[str, int, str]]:
+    """(name, line, whitespace-free body) of each function declaration, found on the stripped code so braces in
+    strings don't count, and cut from the real text so two bodies that differ only in a string stay different."""
+    stripped, clean = js_strip(src)
+    if not clean:
+        return []
+    out = []
+    for m in JS_FUNC.finditer(stripped):
+        open_at = stripped.find("{", m.end())
+        if open_at < 0:
+            continue
+        depth, j = 0, open_at
+        while j < len(stripped):
+            depth += {"{": 1, "}": -1}.get(stripped[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        body = src[open_at + 1:j]
+        if body.count("\n") >= 3:
+            out.append((m.group(2), src.count("\n", 0, m.start()) + 1, re.sub(r"\s+", "", body)))
+    return out
+
+
+def copied_code(wt: Path, since: str, files: list[str], texts: dict[str, str]) -> list[str]:
+    """Flags for a function a diff adds whose body is already a function elsewhere in the project (write-less step
+    2: reuse what's there). Python compares the parsed body (docstring aside); JS/TS the text without whitespace.
+    Bodies under 3 lines are left out. A flag, never a block: a copy can be on purpose."""
+    import ast
+    flags = []
+
+    def py_bodies(text: str):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return []
+        out = []
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = node.body[1:] if (node.body and isinstance(node.body[0], ast.Expr) and
+                                         isinstance(getattr(node.body[0], "value", None), ast.Constant)) else node.body
+                if body and (body[-1].end_lineno or 0) - body[0].lineno >= 2:
+                    out.append((node.name, node.lineno, ast.dump(ast.Module(body=body, type_ignores=[]))))
+        return out
+    index: dict[str, list[str]] = {}
+    for g, t in texts.items():
+        if g.startswith("accept:"):
+            continue
+        for name, ln, key in (py_bodies(t) if g.endswith(".py") else _js_bodies(t) if is_js_file(g) else []):
+            index.setdefault(key, []).append(f"{g}:{ln} {name}")
+    for f in files:
+        if f not in texts or is_test_file(f) or not (f.endswith(".py") or is_js_file(f)):
+            continue
+        old = _git(["show", f"{since}:{f}"], cwd=wt, check=False) if since else ""
+        for name, ln, key in (py_bodies(texts[f]) if f.endswith(".py") else _js_bodies(texts[f])):
+            if old and re.search(rf"\b{re.escape(name)}\b", old):
+                continue
+            twins = [x for x in index.get(key, []) if x != f"{f}:{ln} {name}"]
+            if twins:
+                flags.append(f"{f}:{ln} {name} repeats the body of {twins[0]}: reuse it unless the copy is on purpose")
+    return flags
+
+
+def project_texts(wt: Path) -> dict[str, str]:
+    """Every tracked file under 1 MB that code or config could name a function in (prose left out)."""
+    out = {}
+    for f in _git(["ls-files"], cwd=wt, check=False).splitlines():
+        if not f or Path(f).suffix.lower() in (".md", ".txt", ".rst") or set(Path(f).parts) & JS_SKIP_DIRS:
+            continue
+        pth = wt / f
+        try:
+            if pth.is_file() and pth.stat().st_size < 1_000_000:
+                out[f] = pth.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+    return out
 
 
 WORK_TESTS: dict = {}  # what red_first_work_tests did this call; evidence_run records it, so a run shows it happened
@@ -1122,12 +1450,15 @@ def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
               if f.is_file() and f.stat().st_size < 1_000_000}
     keep = kept_names(rd)
     dead, notes = dead_python_code(wt, base, files, accept, keep)
+    texts = project_texts(wt)
+    js_dead, js_flags = dead_js_code(wt, base, files, {**texts, **{"accept:" + k: v for k, v in accept.items()}}, keep)
+    dead += js_dead
     if dead:
         problems.append("code added but never used (delete it, use it, or if it's used in a way the check can't see, "
                         "write `ficent: keep <name>` in Work's report): " + ", ".join(dead[:6]))
     if keep:
         flags.append("kept on Work's word, not checked as used: " + ", ".join(sorted(keep)[:6]))
-    flags += notes[:3]
+    flags += notes[:3] + js_flags[:4] + copied_code(wt, base, files, texts)[:3]
     budget = sum(DIFF_BUDGET.get(sz, 0) for sz in task_sizes(rd).values())
     total = code_line_count(wt, base) if base else 0
     if budget and total > budget:
