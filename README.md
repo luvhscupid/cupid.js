@@ -33,6 +33,8 @@ So the recommended /js:exec setup is all Haiku: start Claude Code with `claude -
 
 To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
 
+To compare report formats, run the same task once per format: `cupid state settings set handoff_format yaml --project` (or `english`, `json`, `auto`), run it, then `cupid state tokens`. Each report names its format, so the runs line up side by side.
+
 Models are set per project in `/js:doctor` (`model:effort` per role, or `auto`). Every step the helper gives Lead names the model your settings resolve to, so a Haiku setting really runs on Haiku.
 
 ## ficent code: lean code the helper checks

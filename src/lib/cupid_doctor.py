@@ -22,7 +22,8 @@ AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medi
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
-            "allow_agents": [], "check_env": [], "sandbox": False}
+            "allow_agents": [], "check_env": [], "sandbox": False,
+            "handoff_format": "auto"}
 GLOBAL_ONLY = ("trusted", "home")
 OFFER_AFTER, OFFER_EVERY, OFFER_GAP_HOURS, MAX_DECLINES = 3, 10, 12, 2
 # A preference may shape how Lead talks and Brain plans. It may never touch a protection.
@@ -114,6 +115,10 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         if value not in ("on", "off", "true", "false"):
             C.die("sandbox is on or off")
         C.update_json(path, lambda d: d.__setitem__("sandbox", value in ("on", "true")))
+    elif key == "handoff_format":  # how roles write reports to each other; Lead always talks to the user in English
+        if value not in C.HANDOFF_FORMATS:
+            C.die(f"handoff_format is one of: {', '.join(C.HANDOFF_FORMATS)}")
+        C.update_json(path, lambda d: d.__setitem__("handoff_format", value))
     elif key == "compress":  # opt-in (spec 9.5): Work gets a cut view of failing output, full copy kept
         if value not in ("on", "off", "true", "false"):
             C.die("compress is on or off")
@@ -462,6 +467,10 @@ def health(root: Path) -> list[dict]:
                                                   '"<their words>". ' + C.trust_hint(root)))
     allow = merged(root)[0].get("allow_agents") or []
     rows.append(sandbox_row(root))
+    fmt = merged(root)[0].get("handoff_format") or "auto"
+    rows.append(_line("handoff format", "ok", f"{fmt}: how Work reports to the helper and Test"
+                      + (" (auto: the role file's key: value lines)" if fmt == "auto" else "")
+                      + "; Lead always talks to you in English", ""))
     env = merged(root)[0].get("check_env") or []
     rows.append(_line("check env", "ok", ("checks also see: " + ", ".join(env)) if env else
                       "checks see a short allowlist of variables, not your whole environment "

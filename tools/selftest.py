@@ -3021,5 +3021,49 @@ class TokenAndSandboxTests(unittest.TestCase):
         self.assertNotEqual(self.p.cupid("state", "settings", "set", "sandbox", "maybe", "--project").returncode, 0)
 
 
+class HandoffFormatTests(unittest.TestCase):
+    """0.4.13: Work may report in English, YAML or JSON; the helper reads all three the same way."""
+
+    REPORTS = {
+        "english": "commit: {h}\nfiles changed: {f}\ncommands run:\n- pytest -> exit 0\nnot done: none\n",
+        "yaml": "commit: '{h}'\nfiles_changed:\n{fy}\ncommands_run:\n  - pytest -> exit 0\nnot_done: none\n",
+        "json": '```json\n{{"commit": "{h}", "files_changed": {fj}, "commands_run": ["pytest -> exit 0"], '
+                '"not_done": "none"}}\n```\n',
+    }
+
+    def test_every_format_reads_the_same(self):
+        import cupid_cli as C
+        h, files = "abc1234", ["src/a.py", "tests/t.py"]
+        got = {k: C.canonical_report(v.format(h=h, f=", ".join(files), fy="\n".join(f"  - {x}" for x in files),
+                                              fj=json.dumps(files)))
+               for k, v in self.REPORTS.items()}
+        self.assertEqual(got["english"], got["yaml"])
+        self.assertEqual(got["english"], got["json"])
+        self.assertIn("files changed: src/a.py, tests/t.py", got["json"])
+        self.assertEqual(C.canonical_report("BLOCKED: commit refused\nran: git commit\n"),
+                         "BLOCKED: commit refused\nran: git commit\n")  # unknown keys stay as written
+        y = C.canonical_report("evidence:\n  ui_shot: work/s.png\nissues:\n  - a | b | c\n")
+        self.assertIn("evidence ui_shot: work/s.png", y)  # an evidence key keeps its own name
+        self.assertIn("issue: a | b | c", y)
+        self.assertIn("evidence ui_shot: w.png", C.canonical_report('{"evidence": {"ui_shot": "w.png"}}'))
+
+    def test_a_json_report_passes_the_real_check(self):
+        p = Project()
+        self.addCleanup(p.close)
+        self.assertEqual(p.cupid("state", "settings", "set", "handoff_format", "json", "--project").returncode, 0)
+        self.assertNotEqual(p.cupid("state", "settings", "set", "handoff_format", "klingon", "--project").returncode, 0)
+        rd, wt = p.exec_run()
+        self.assertEqual(json.loads((rd / "run.json").read_text())["handoff_format"], "json")
+        import cupid_cli
+        head = p.git("rev-parse", "HEAD", cwd=wt)
+        files = p.git("diff", "--name-only", json.loads((rd / "run.json").read_text())["base"], "HEAD", cwd=wt).split()
+        (rd / "work" / "T1-1.md").write_text(json.dumps({"commit": head, "files_changed": files, "not_done": "none"}))
+        self.assertEqual(p.evidence()["problems"], [])
+        (rd / "work" / "T1-1.md").write_text(json.dumps({"commit": head, "files_changed": ["other.py"]}))
+        self.assertIn("disagree on the files changed", " ".join(p.evidence()["problems"]))
+        self.assertIn("report format: json", cupid_cli.report_format(json.loads((rd / "run.json").read_text())))
+        self.assertEqual(cupid_cli.report_format({"handoff_format": "auto"}), "")  # auto: today's packet, unchanged
+
+
 if __name__ == "__main__":
     unittest.main()
