@@ -2106,25 +2106,51 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
     return dead, notes
 
 
+WORK_TESTS: dict = {}  # what red_first_work_tests did this call; evidence_run records it, so a run shows it happened
+
+
+def pytest_command(wt: Path) -> list[str] | None:
+    """pytest for the project: this Python's, else the `pytest` on PATH (on Windows it often belongs to another
+    Python than the one the launcher found)."""
+    if subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=str(wt), capture_output=True).returncode == 0:
+        return [sys.executable, "-m", "pytest"]
+    exe = shutil.which("pytest")
+    if exe and subprocess.run([exe, "--version"], cwd=str(wt), capture_output=True).returncode == 0:
+        return [exe]
+    return None
+
+
 def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tuple[list[str], list[str]]:
     """Work's new or changed Python tests must fail on the code before the task and pass on Work's commit: the same
-    red-first rule as the locked checks, so an empty test can't count. Needs pytest in the project; else a flag."""
+    red-first rule as the locked checks, so an empty test can't count. Needs pytest in the project; else a flag.
+    What happened is kept in WORK_TESTS for the evidence: files, exit codes, counts, or why it was skipped."""
+    WORK_TESTS.clear()
+    WORK_TESTS.update({"files": tests, "since": since})
     py = [t for t in tests if t.endswith(".py")]
     if not py:
+        WORK_TESTS["skipped"] = "not Python"
         return [], ["Work's tests aren't Python, so they weren't run on the old code: " + ", ".join(tests[:3])]
-    if subprocess.run([sys.executable, "-m", "pytest", "--version"], cwd=str(wt), capture_output=True).returncode != 0:
-        return [], ["pytest isn't installed, so Work's tests weren't run on the old code"]
+    cmd = pytest_command(wt)
+    if not cmd:
+        WORK_TESTS["skipped"] = "pytest not installed"
+        return [], ["pytest isn't installed for the helper's Python or on PATH, so Work's tests weren't run on the "
+                    "old code (pip install pytest)"]
     timeout = float(load_checks(rd).get("timeout", 300))
     env = {**check_env(), "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}  # the same allowlist as checks
 
-    def pytest(cwd: Path) -> int | str:
+    def pytest(cwd: Path, key: str) -> int | str:
         try:
-            return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *py], cwd=str(cwd),
-                                  env=env, capture_output=True, timeout=timeout).returncode
+            r = subprocess.run([*cmd, "-q", "-p", "no:cacheprovider", *py], cwd=str(cwd), env=env,
+                               capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
+            WORK_TESTS[key] = {"exit": "timeout"}
             return "timeout"
+        text = r.stdout.decode("utf-8", errors="replace")
+        summary = next((ln.strip(" =") for ln in reversed(text.splitlines()) if re.search(r"\d+ (passed|failed|error)", ln)), "")
+        WORK_TESTS[key] = {"exit": r.returncode, "summary": summary[:200]}
+        return r.returncode
     problems = []
-    now_code = pytest(wt)
+    now_code = pytest(wt, "on_work_commit")
     if now_code != 0:
         problems.append(f"Work's tests fail on Work's own commit ({', '.join(py[:3])}, pytest exit {now_code})")
     tmp = rd / ".testbase"
@@ -2134,12 +2160,13 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
         for t in py:  # Work's tests, on the code from before the task
             (tmp / t).parent.mkdir(parents=True, exist_ok=True)
             (tmp / t).write_bytes((wt / t).read_bytes())
-        before = pytest(tmp)
+        before = pytest(tmp, "on_old_code")
     finally:
         _git(["worktree", "remove", "--force", str(tmp)], cwd=wt, check=False)
     if before == 0:
         problems.append(f"Work's tests ({', '.join(py[:3])}) also pass on the code before the change, so they don't "
                         "test it: write a test that fails without the change")
+    WORK_TESTS["red_first"] = "ok" if before != 0 and now_code == 0 else "failed"
     return problems, []
 
 
@@ -2324,6 +2351,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
                             "`side effects: done` or `side effects: not-done`")
     flags = []
     if task != RUN_TASK:
+        WORK_TESTS.clear()
         fp, flags = ficent_code(rd, wt, task, head, text if report else "")
         problems += fp
     elif base:
@@ -2347,12 +2375,15 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         problems.append("running the checks changed the locked checks")
     ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
-          "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now()}
+          "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),
+          **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {})}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
     seal_file(rd, "evidence", f)
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
          "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems,
+         **({"work_tests": {k: WORK_TESTS[k] for k in ("on_old_code", "on_work_commit", "red_first", "skipped")
+                            if k in WORK_TESTS}} if WORK_TESTS else {}),
          **({"flags": flags} if flags else {})})
     return 0
 
