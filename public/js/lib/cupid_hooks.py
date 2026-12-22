@@ -159,6 +159,11 @@ def data_paths(p: Path) -> list[str]:
     return out
 
 
+def real_redirects(cmd: str) -> list[str]:
+    """Where a command's > and >> point, leaving out /dev/null and 2>&1: those read, they don't write a file."""
+    return [t for t in re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd) if t not in ("/dev/null", "nul", "NUL")]
+
+
 def bash_guard(event: dict, root: Path) -> int:
     """During a run, no role and not Lead writes the helper's files from Bash; the helper's own command is fine."""
     cmd = str((event.get("tool_input") or {}).get("command") or "")
@@ -170,9 +175,10 @@ def bash_guard(event: dict, root: Path) -> int:
     if not rd:  # no run: still, nobody writes the seal or the record of the user's messages (F04)
         sealed = data_paths(data_dir() / "seals") + data_paths(data_dir() / "prompts")  # full paths only
         names = any(p_ in cmd for p_ in sealed)
-        tgts = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
+        tgts = real_redirects(cmd)
         into = any(t.startswith(tuple(sealed)) for t in tgts)
-        if into or (names and BASH_WRITES.search(cmd)):
+        # naming the folder and redirecting anywhere covers `cd <folder> && echo >> x` and `P=<folder>; ... >> $P/x`
+        if into or (names and (tgts or BASH_WRITES.search(cmd))):
             return block("this Bash command would write the seal or the record of the user's messages in Cupid's data "
                          "folder, which only the helper writes (I3).")
         return 0
@@ -181,7 +187,7 @@ def bash_guard(event: dict, root: Path) -> int:
     names_run = (".cupid" in cmd or str(rd) in cmd) and any(p in cmd for p in GUARDED_RUN_PARTS)
     # a redirect counts when it points at a guarded place (2>/dev/null while reading evidence is fine)
     targets = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
-    redirect = any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or data in tgt
+    redirect = (names_data and bool(real_redirects(cmd))) or any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or data in tgt
                    or tgt.startswith(tuple(data_paths(data_dir())))
                    or ((names_run or names_data or ".cupid" in cmd) and
                        (Path(tgt).name in HELPER_FILES or re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))

@@ -2,16 +2,21 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.4.16 (Dec 22, 2026), cycle 26
+## 0.4.17 (Dec 22, 2026), cycle 27
+- Approvals are a question and its answer. A command that needs your yes, run without one, records the question; only a message you send after that can answer it, once, for that action only. The quote must be whole words, and your whole message must read as a yes: "do not ship it" no longer approves "ship it", "look" no longer approves "ok", and one "yes" no longer works twice. English and Indonesian yes and no words.
+- The record of your messages is hash-chained, with its newest hash in the run's seal, so a line added or dropped by hand stops every approval until you write again.
+- The Bash guard also refuses a command that names the seal or message folders and redirects anywhere (`cd` into the folder, or a variable that holds it). The known ways still round it are self-tests and listed in the threat model.
+
+## 0.4.16 (Dec 22, 2026), cycle 26, merge commit b4a2e2a
 - Every subagent, Cupid's or not, is kept off the seal and the record of your messages (F04 from an outside review: unknown agents skipped the check, so one could plant words for `--approved`). During a run, the whole data folder is off limits to them.
 - Brain and Test can no longer write the project's `.cupid/settings.json` or `state.json`.
 - The Bash guard protects the seal and the messages outside runs too, by full path.
 
-## 0.4.15 (Dec 22, 2026), cycle 25
+## 0.4.15 (Dec 22, 2026), cycle 25, merge commit c583173
 - The explainer page is out of the repo and deployed to cupidjs.pages.dev directly. It now covers the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox and CI.
 - The README says which versions had live runs and which are tested in CI only, and no longer says the hooks ignore Bash.
 
-## 0.4.14 (Dec 22, 2026), cycle 24
+## 0.4.14 (Dec 22, 2026), cycle 24, merge commit 6516e48
 - The helper is split into modules: `cupid_verdict.py` (lock, ficent code, verdict) and `cupid_hooks.py` (hook handlers) beside `cupid_cli.py`. No behaviour change; still one `cupid` command.
 - CI runs on macOS too, with a linter and a coverage floor (88%; measured at 91%).
 - A quickstart, an architecture page and this changelog.

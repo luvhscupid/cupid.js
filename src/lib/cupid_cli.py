@@ -1860,6 +1860,7 @@ from cupid_hooks import (  # noqa: E402,F401
     BASH_WRITES,
     GUARDED_RUN_PARTS,
     bash_guard,
+    real_redirects,
     hook_role_scope,
     hook_folders,
     transcript_usage,
@@ -1870,71 +1871,245 @@ from cupid_hooks import (  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------- approvals the user really gave
-# --approved "<their words>" used to be taken on trust. The user-prompt hook keeps the user's recent messages in
-# the data folder (never the project), and the words must appear in one of them. Trust add is the exception: it is
-# often run in a terminal before the project has a .cupid/ folder.
-PROMPT_KEEP, PROMPT_HOURS = 100, 24
+# --approved "<their words>" used to be taken on trust, then (0.4.12) checked as a substring of anything the user
+# said in a day, so "do not ship it" approved "ship it" and one "yes" worked any number of times. Since 0.4.17 an
+# approval is a question and its answer: the helper records the question (the action, its target, the run) when a
+# command that needs a yes runs without one, and only a message the user sent after that, which as a whole reads as
+# a yes, can answer it, once. The user-prompt hook keeps the user's messages in the data folder (never the project),
+# each line chained to the one before by a hash, and the newest hash goes into the run's seal, so a hand edit shows.
+# Trust add is the exception: it is often run in a terminal before the project has a .cupid/ folder.
+PROMPT_KEEP, PROMPT_HOURS, ANSWER_WORDS = 100, 24, 25
+
+# Whole words, after _norm (lower case, no quote marks or apostrophes). English and Indonesian. "Later" is no
+# "no": "Save for later" is how the user answers /js:think's last question, and both answers freeze the spec.
+YES_WORDS = {"yes", "y", "yep", "yeah", "yup", "ya", "yea", "ok", "okay", "oke", "okey", "okie", "k", "kk", "sure",
+             "approve", "approved", "lgtm", "confirm", "confirmed", "proceed", "agree", "agreed", "fine", "correct",
+             "go", "do", "ship", "merge", "freeze", "build", "start", "continue", "resume", "install", "trust",
+             "rollback", "retry", "save", "execute", "exec", "iya", "iyaa", "iyap", "yoi", "boleh", "setuju", "lanjut", "lanjutkan", "gas", "gass",
+             "sip", "siap", "betul", "benar", "bener", "mantap", "acc", "jalan", "jalankan", "simpan", "eksekusi", "👍", "✅", "👌"}
+NO_WORDS = {"no", "nope", "nah", "not", "never", "stop", "wait", "cancel", "hold", "but", "except", "instead",
+            "unless", "without", "dont", "doesnt", "didnt", "isnt", "wont", "cant", "cannot", "shouldnt", "wouldnt",
+            "arent", "aint", "tidak", "tdk", "nggak", "ngga", "gak", "ga", "enggak", "engga", "jangan", "belum",
+            "batal", "tunggu", "tapi", "kecuali", "bukan", "stop", "👎", "❌", "✋"}
 
 
 def prompts_path(root: Path) -> Path:
     return data_dir() / "prompts" / (sha256_bytes(str(root.resolve()).encode())[:16] + ".jsonl")
 
 
+def asks_path(root: Path) -> Path:
+    """The questions waiting for an answer and the answers already used, beside the record of messages."""
+    return prompts_path(root).with_suffix(".asks.json")
+
+
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[\"'`“”‘’]", "", s)).strip().strip(".,!;:").lower()
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+|[^\w\s.,!;:()\-]", text)
+
+
+def answer_problem(text: str) -> str | None:
+    """None when a whole message reads as a yes: a yes word, no no-word, no question, not an essay. Strict on
+    purpose: a message that only half reads as a yes is refused and Lead asks again in one line."""
+    w = _words(text)
+    if "?" in text:
+        return "it's a question, not an answer"
+    if len(w) > ANSWER_WORDS:
+        return f"it's longer than {ANSWER_WORDS} words, so it isn't a plain yes"
+    no = [x for x in w if x in NO_WORDS]
+    if no:
+        return f"it says \"{no[0]}\""
+    if not any(x in YES_WORDS for x in w):
+        return "it has no yes in it"
+    return None
+
+
+def _entry_hash(prev: str, at: str, text: str) -> str:
+    return sha256_bytes(f"{prev}\n{at}\n{text}".encode())[:32]
+
+
+def read_prompts(root: Path) -> tuple[list[dict], bool]:
+    """The record's lines and whether its hash chain holds. Lines from before 0.4.17 (no hash) are kept out of
+    approvals: they can't be tracked as used."""
+    p = prompts_path(root)
+    entries, ok, prev = [], True, None
+    for ln in (p.read_text(encoding="utf-8").splitlines() if p.exists() else []):
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            ok = False
+            continue
+        if not isinstance(e, dict):
+            ok = False
+            continue
+        if "h" in e:
+            if (prev is not None and e.get("p") != prev) or e["h"] != _entry_hash(str(e.get("p", "")), str(e.get("at")),
+                                                                                str(e.get("text", ""))):
+                ok = False
+            prev = e["h"]
+        elif prev is not None:  # an unhashed line after the chain started was added by hand
+            ok = False
+        entries.append(e)
+    return entries, ok
+
+
 def hook_user_prompt(event: dict, root: Path) -> int:
-    """UserPromptSubmit: keep the user's message, so an --approved quote can be checked against what they said."""
+    """UserPromptSubmit: keep the user's message, so an approval can be checked against what they said."""
     text = str(event.get("prompt") or "")
     if not text.strip() or not cupid_dir(root).is_dir():
         return 0
     p = prompts_path(root)
     try:
         with locked(p):
-            lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
-            lines.append(json.dumps({"at": now(), "text": _norm(text)[:4000]}))
-            write_text_atomic(p, "\n".join(lines[-PROMPT_KEEP:]) + "\n")
+            entries, ok = read_prompts(root)
+            if not ok:  # changed outside Cupid: start over, so the user's next yes counts and nothing old does
+                log_line("hooks.log", "the record of the user's messages was changed outside Cupid; started a new one")
+                entries = []
+            hashed = [e for e in entries if "h" in e]
+            prev = hashed[-1]["h"] if hashed else ""
+            at, t = now(), _norm(text)[:4000]
+            entries.append({"at": at, "text": t, "p": prev, "h": _entry_hash(prev, at, t)})
+            head = entries[-1]["h"]
+            write_text_atomic(p, "\n".join(json.dumps(e) for e in entries[-PROMPT_KEEP:]) + "\n")
         rd = active_run(root)
         if rd:
-            seal(rd, lambda s: s.__setitem__("prompts_seen", True))
+            seal(rd, lambda s: s.update({"prompts_seen": True, "prompts_head": head}))
     except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"user prompt not recorded: {e}")
     return 0
 
 
-def approval_problem(root: Path, words: str) -> str | None:
-    """None when the words are in a message the user sent in the last day; else why not. With no record at all
-    (the hook never ran here: an older Claude Code, a terminal) it can't check, so it allows and logs that, unless
-    this run was already seeing the user's messages: then a missing record is refused."""
-    want = _norm(words)
-    p = prompts_path(root)
-    entries = []
-    for ln in (p.read_text(encoding="utf-8").splitlines() if p.exists() else []):
-        try:
-            entries.append(json.loads(ln))
-        except ValueError:
-            continue
+def approval_action(a) -> str | None:
+    """The question a command asks the user, or None when it needs no yes. Trust add is left out (see above)."""
+    cmd, sub = a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)
+    if cmd == "lock" and sub == "spec" and not getattr(a, "verify", False):
+        return "lock spec"
+    if cmd == "lock" and sub == "checks" and getattr(a, "force", False):
+        return "lock checks --force"
+    if cmd == "lock" and sub == "touch" and a.path:
+        return "lock touch " + a.path.strip().replace("\\", "/")
+    if cmd == "verdict" and sub == "run" and getattr(a, "extra_try", False):
+        return f"verdict run {a.file} --extra-try"
+    if cmd == "state" and sub == "init" and a.resume:
+        return f"state init --resume {a.resume}"
+    if cmd == "state" and sub == "rollback" and a.slug:
+        return f"state rollback {a.slug}"
+    if cmd == "state" and sub == "doctor" and a.slug == "install" and a.text:
+        return f"state doctor install {a.text[0]}"
+    return None
+
+
+def _ts(at) -> float:
+    try:
+        return _dt.datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _run_name(root: Path) -> str:
     rd = active_run(root)
-    sealed = bool(rd and (read_json(seal_path(rd), {}) or {}).get("prompts_seen"))
+    return rd.name if rd else ""
+
+
+def record_ask(root: Path, action: str) -> bool:
+    """Remember that this question is being put to the user now. A question already waiting keeps its time, so
+    running the command again without a yes doesn't push the user's answer to before the question."""
+    p, run, cutoff = asks_path(root), _run_name(root), time.time() - PROMPT_HOURS * 3600
+    new = [False]
+
+    def ch(d):
+        asks = [x for x in d.get("asks", []) if _ts(x.get("at")) >= cutoff]
+        if not any(x.get("action") == action and x.get("run") == run for x in asks):
+            # "after": the user's newest message when the question is put; only messages after it can answer.
+            # Order in the record, not clock time, which is only to the second.
+            hashed = [e for e in read_prompts(root)[0] if "h" in e]
+            asks.append({"action": action, "run": run, "at": now(), "after": hashed[-1]["h"] if hashed else ""})
+            new[0] = True
+        d["asks"] = asks
+    try:
+        update_json(p, ch)
+    except (OSError, LockTimeout) as e:
+        log_line("hooks.log", f"question not recorded: {e}")
+    return new[0]
+
+
+def drop_ask(root: Path, action: str) -> None:
+    run = _run_name(root)
+    try:
+        update_json(asks_path(root), lambda d: d.__setitem__(
+            "asks", [x for x in d.get("asks", []) if not (x.get("action") == action and x.get("run") == run)]))
+    except (OSError, LockTimeout):
+        pass
+
+
+def approval_problem(root: Path, words: str, action: str | None = None) -> tuple[str | None, str | None]:
+    """(problem, answer hash). Problem None and a hash: the words are part of a message the user sent after this
+    question was recorded, the message as a whole reads as a yes, and it hasn't answered anything yet; the caller
+    marks it used once the command succeeds. With no record at all (the hook never ran here: an older Claude Code,
+    a terminal) it can't check, so it allows and logs that, unless this run was already seeing the user's messages:
+    then a missing record is refused."""
+    want = _norm(words)
+    entries, chain_ok = read_prompts(root)
+    rd = active_run(root)
+    sl = (read_json(seal_path(rd), {}) or {}) if rd else {}
     if not entries:
-        if sealed:
+        if sl.get("prompts_seen"):
             return ("the record of the user's messages for this run is missing, so this approval can't be checked; "
-                    "ask the user again")
+                    "ask the user again", None)
         log_line("hooks.log", f"approval not checked (no record of the user's messages yet): {words[:80]}")
-        return None
-    if len(want) < 2:
-        return "--approved needs the user's own words, quoted exactly"
-    cutoff = time.time() - PROMPT_HOURS * 3600
-    for e in reversed(entries):
-        try:
-            at = _dt.datetime.fromisoformat(str(e.get("at")).replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            continue
-        if at >= cutoff and want in str(e.get("text", "")):
-            return None
-    return (f"--approved \"{words[:80]}\" isn't in any message the user sent in the last {PROMPT_HOURS} hours. "
-            "Quote their words exactly as they wrote them (or ask them first).")
+        return None, None
+    hashed = [e for e in entries if "h" in e]
+    if not chain_ok or (sl.get("prompts_head") and hashed and sl["prompts_head"] != hashed[-1]["h"]):
+        return ("the record of the user's messages was changed outside Cupid, so no approval in it counts. Ask the "
+                "user again; their next message starts a new record.", None)
+    if len(want) < 1:
+        return "--approved needs the user's own words, quoted exactly", None
+    if action is None:  # only a command that asks something takes --approved
+        return None, None
+    asks = read_json(asks_path(root), {}) or {}
+    run, cutoff = _run_name(root), time.time() - PROMPT_HOURS * 3600
+    ask = next((x for x in asks.get("asks", []) if x.get("action") == action and x.get("run") == run
+                and _ts(x.get("at")) >= cutoff), None)
+    if not ask:
+        record_ask(root, action)
+        return (f"Cupid hadn't asked the user about \"{action}\" yet, so earlier words can't answer it. The question is "
+                "recorded now: ask the user in one line, then run this again with their reply quoted exactly.", None)
+    used = set(asks.get("used", []))
+    pat = re.compile(r"(?<!\w)" + re.escape(want) + r"(?!\w)")
+    hs = [e["h"] for e in hashed]
+    since = hashed[hs.index(ask["after"]) + 1:] if ask.get("after") in hs else hashed  # gone: the record is newer
+    found = [e for e in since if pat.search(str(e.get("text", "")))]
+    if not found:
+        before = any(pat.search(str(e.get("text", ""))) for e in hashed)
+        return ((f"\"{words[:80]}\" came before Cupid asked about \"{action}\". Ask the user in one line, then run "
+                 "this again with their reply." if before else
+                 f"\"{words[:80]}\" isn't in any message the user sent since Cupid asked about \"{action}\". Quote "
+                 "their reply exactly, as whole words (or ask them first)."), None)
+    fresh = [e for e in found if e["h"] not in used]
+    if not fresh:
+        return (f"that reply already answered an earlier question; each yes counts once. Ask the user about "
+                f"\"{action}\" in one line.", None)
+    e = fresh[-1]
+    why = answer_problem(str(e.get("text", "")))
+    if why:
+        return (f"the user's message \"{str(e.get('text', ''))[:80]}\" doesn't read as a yes to \"{action}\" ({why}). "
+                "Ask them for a plain yes or no.", None)
+    return None, e["h"]
+
+
+def use_answer(root: Path, action: str, h: str) -> None:
+    """The command went through: the answer is spent and the question closed."""
+    run = _run_name(root)
+
+    def ch(d):
+        d["used"] = (d.get("used", []) + [h])[-PROMPT_KEEP * 2:]
+        d["asks"] = [x for x in d.get("asks", []) if not (x.get("action") == action and x.get("run") == run)]
+    try:
+        update_json(asks_path(root), ch)
+    except (OSError, LockTimeout) as e:
+        log_line("hooks.log", f"approval not marked used: {e}")
 
 
 HOOKS = {
@@ -2053,11 +2228,26 @@ def main(argv=None) -> int:
     _ARGS = a
     if a.cmd == "state" and a.sub == "step":
         a.text = [x for x in [a.slug, *a.text] if x]
+    action, answer, asked = approval_action(a), None, False
     if (getattr(a, "approved", None) or "").strip() and not (a.cmd == "state" and a.sub == "trust"):
-        why = approval_problem(project_root(), a.approved)
+        why, answer = approval_problem(project_root(), a.approved, action)
         if why:
             die(why, 2)
-    code = a.fn(a)
+    elif action:  # a command that needs a yes, run without one: this is the moment the question is put
+        record_ask(project_root(), action)
+        asked = True
+    try:
+        code = a.fn(a)
+    except SystemExit as e:
+        if asked and e.code not in (0, None):
+            print(f'cupid: Cupid recorded the question "{action}". Ask the user in one line; when they answer, run '
+                  'this again with --approved "<their reply, exactly>". Only a reply sent after now counts.',
+                  file=sys.stderr)
+        raise
+    if answer and code == 0:
+        use_answer(project_root(), action, answer)
+    elif asked and code == 0 and not action.startswith("state doctor install"):
+        drop_ask(project_root(), action)  # it went through without a yes (nothing needed one): no open question
     if code == 0 and _leads_next(a):
         _print_next()
     return code
