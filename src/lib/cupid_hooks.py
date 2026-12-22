@@ -148,22 +148,41 @@ GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "toke
                      "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
 
 
+def data_paths(p: Path) -> list[str]:
+    """The ways a command can spell a path in Cupid's data folder: as is, with forward slashes, from ~ or $HOME.
+    Full paths only, so a project's own prompts/ or seals/ folder is never mistaken for Cupid's."""
+    s_, home = str(p), str(Path.home())
+    out = [s_, s_.replace("\\", "/")]
+    if s_.startswith(home):
+        rest = s_[len(home):]
+        out += ["~" + rest, "~" + rest.replace("\\", "/"), "$HOME" + rest, "$HOME" + rest.replace("\\", "/")]
+    return out
+
+
 def bash_guard(event: dict, root: Path) -> int:
     """During a run, no role and not Lead writes the helper's files from Bash; the helper's own command is fine."""
     cmd = str((event.get("tool_input") or {}).get("command") or "")
     rd = active_run(root)
-    if not rd or not cmd.strip():
+    if not cmd.strip():
         return 0
     if re.match(r"^\s*(\S*/)?cupid(\.cmd)?\s", cmd) and not re.search(r"[;&|`$]|>", cmd):
         return 0  # one plain helper call
+    if not rd:  # no run: still, nobody writes the seal or the record of the user's messages (F04)
+        sealed = data_paths(data_dir() / "seals") + data_paths(data_dir() / "prompts")  # full paths only
+        names = any(p_ in cmd for p_ in sealed)
+        tgts = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
+        into = any(t.startswith(tuple(sealed)) for t in tgts)
+        if into or (names and BASH_WRITES.search(cmd)):
+            return block("this Bash command would write the seal or the record of the user's messages in Cupid's data "
+                         "folder, which only the helper writes (I3).")
+        return 0
     data = str(data_dir())
-    names_data = (data in cmd or data.replace("\\", "/") in cmd or "/seals/" in cmd or "\\seals\\" in cmd
-                  or "/prompts/" in cmd or "\\prompts\\" in cmd)
+    names_data = data in cmd or data.replace("\\", "/") in cmd or any(p_ in cmd for p_ in data_paths(data_dir()))
     names_run = (".cupid" in cmd or str(rd) in cmd) and any(p in cmd for p in GUARDED_RUN_PARTS)
     # a redirect counts when it points at a guarded place (2>/dev/null while reading evidence is fine)
     targets = re.findall(r">>?\s*['\"]?([^\s'\";|&]+)", cmd)
-    redirect = any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or "seals" in tgt or data in tgt
-                   or "prompts" in tgt
+    redirect = any((".cupid" in tgt and any(p in tgt for p in GUARDED_RUN_PARTS)) or data in tgt
+                   or tgt.startswith(tuple(data_paths(data_dir())))
                    or ((names_run or names_data or ".cupid" in cmd) and
                        (Path(tgt).name in HELPER_FILES or re.match(r"(\./)?(evidence|verdict|accept)[/\\]", tgt)))
                    for tgt in targets)
@@ -187,14 +206,20 @@ def hook_role_scope(event: dict, root: Path) -> int:
     if not target:
         return 0
     rd = active_run(root)
+    # Every subagent, a Cupid role or not (F04): the seal and the record of the user's messages are the helper's at
+    # all times, and during a run so is the whole data folder (settings, trusted folders), as it is for Lead.
+    if event.get("agent_id") or role:
+        if is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts"):
+            return block("the seal and the record of the user's messages are written only by the helper (I3).")
+        if (rd or role) and is_inside(target, data_dir()):
+            return block(f"{target.name} is in Cupid's data folder, which only the helper writes (the seal and your "
+                         "settings live there). Use the cupid command for it instead (I3).")
     if not role:
         if event.get("agent_id") and rd and is_inside(target, root) and \
                 str(event.get("agent_type") or "") not in allowed_agents(root):
             return block(f"a Cupid.js run is active, so other agents ({event.get('agent_type') or 'unknown'}) don't write "
                          "in this project. Allow one with: cupid state settings set allow_agents <type> --project")
         return 0
-    if is_inside(target, data_dir() / "seals") or is_inside(target, data_dir() / "prompts"):  # even if moved inside
-        return block("the seal of the run's locks and evidence is written only by the helper (I3).")
     if rd and is_inside(target, rd / "evidence"):
         return block("evidence is written only by `cupid verdict run` and `cupid lock checks`, never by hand (I3).")
     if rd and is_inside(target, rd / "verdict") and run_meta(rd).get("locked", {}).get(target.stem) == "FAIL":
@@ -205,7 +230,11 @@ def hook_role_scope(event: dict, root: Path) -> int:
                 why = run_write_allowed(role, target, rd)
                 if why:
                     return block(why + ".")
-            return 0
+                return 0
+            if role == "test" and is_inside(target, cupid_dir(root) / "reads"):
+                return 0  # /js:read reports
+            return block(f"{role} writes only its own files in the run folder (or a /js:read report), not "
+                         f"{target.name}: the project's settings, state and other runs are the helper's and Lead's (I3).")
         return block(f"{role} writes only inside .cupid/ (I2: it never edits code). Blocked: {target}")
     if not rd:
         return block("Work only runs inside an active /js:exec run.")
