@@ -2,7 +2,11 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.5.2 (Dec 22, 2026), cycle 33
+## 0.5.3 (Dec 22, 2026), cycle 34
+- The docs match the code again: what needs your yes (the full list, as a question and your reply), the Bash guard at all times, JavaScript red-first, the doctor pane in the terminal and the desktop app, auto-update, the data folder's contents, and what's been seen live versus only in CI.
+- In the desktop app's doctor pane, a role saved as a model the list doesn't hold (such as `opus:low`) shows as itself instead of "auto".
+
+## 0.5.2 (Dec 22, 2026), cycle 33, merge commit 93c2db0
 - The /js:doctor pane works in the Claude desktop app (and VS Code and the phone), not only the terminal. There, no key reaches a pane, so tabs and rows are buttons, an on/off setting is a button, and a model or the handoff format is a list. The terminal looks and works as before.
 - The hint line names keys only in the terminal.
 - The new controls reach the same few settings as the keys; none trusts, installs, moves the home or skips.

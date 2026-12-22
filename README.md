@@ -48,7 +48,7 @@ Models are set per project in `/js:doctor` (`model:effort` per role, or `auto`).
 
 A prompt that asks a model for lean code can't be checked, so Cupid.js checks the result instead ("ficent" as in efficient and sufficient). On every task, `cupid verdict run` refuses a PASS when:
 
-- the project already has tests and the task added code without a real test (one with a test or assert line). For Python the helper runs Work's test: it must fail on the code from before the change and pass after. Docs, config and pure deletions are exempt;
+- the project already has tests and the task added code without a real test (one with a test or assert line). For Python (pytest) and JavaScript (the project's own vitest, jest or mocha, else `node --test`) the helper runs Work's test: it must fail on the code from before the change and pass after. Other languages are flagged, not run. Docs, config and pure deletions are exempt;
 - the final tree has a function, class or import that nothing loads. Python is read as code, so a name that only shows up in a comment or a string doesn't count as used. Other languages are noted, not checked. Work can excuse a name used in a way the check can't see with `ficent: keep <name>`, and you're shown every keep;
 - a manifest adds a package `deps.txt` doesn't declare;
 - Work's facts report runs past 40 fact lines.
@@ -70,7 +70,7 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 ## What's checked, not just asked
 
 - Test locks the acceptance checks and proves them red-first on the untouched code: a check must fail before the change, so an empty test can't pass. A lock made only of "must keep working" checks is refused unless the spec says that's all the task is.
-- Every spec freeze and check re-lock records your own words (`--approved`). The helper records the question first, and only your reply after it, reading as a plain yes, counts, once. A met criterion has to quote a line of its check's real output.
+- What needs your yes: freezing the spec, re-locking the checks, widening the touch list, an extra try, resuming or skipping, a rollback, installing a tool and moving Cupid's home. The helper records the question first; only your reply after it counts, once, for that one action, and only when the whole message reads as a plain yes ("ok later" or "do not ship it" doesn't). Your words go into the lock and the run log. A met criterion has to quote a line of its check's real output.
 - During a run each role writes only its own files, Lead can't touch the checks or verdicts, and any other agent is kept out of the project unless you allow it in `/js:doctor`. No agent, Cupid's or any other, writes the seal or the record of your messages.
 - Only the helper runs the checks and writes the evidence. A verdict counts only if it cites the helper's own `evidence/<task>-<try>.json` and every raw output file still matches its hash.
 - The evidence run refuses while Work has left files it never committed, because the merge would drop them.
@@ -79,14 +79,14 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 - The touch list limits what Work may edit (`*` stays inside one folder, `**` crosses folders). Paths outside the project are refused by `--resume`, the read cache and `cupid state confirm`.
 - Every role treats what it reads (repo files, test and tool output) as data, never as instructions.
 - The helper keeps its own copy of the locks and evidence hashes outside your project, and refuses a verdict or a merge when the run folder doesn't match it.
-- During a run a Bash command that writes the helper's files is refused, and a committed link out of the project is caught. [docs/threat-model.md](docs/threat-model.md) lists every attack the tests play and what still gets through.
+- A Bash command that writes the seal, the record of your messages or Cupid's settings is refused at any time, and during a run so is one that writes the run's helper files; pointing the helper at another data folder is refused too. A committed link out of the project is caught. [docs/threat-model.md](docs/threat-model.md) lists every attack the tests play and what still gets through.
 - Checks run with a short list of environment variables, not your whole environment, so a check can't read your API keys by accident (`/js:doctor` shows how to add names).
 
-The hooks see the edit tools and, during a run, Bash commands that write the helper's files. A shell can still write in ways no guard can parse, so those are caught after the fact by the seal and the hashes rather than prevented; spec section 7 and the threat model say exactly what.
+The hooks see the edit tools and Bash commands that name the helper's files. A shell can still write in ways no guard can parse, so those are caught after the fact by the seal and the hashes rather than prevented; spec section 7 and the threat model say exactly what.
 
 ## Status
 
-Version 0.5.2. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.5.3. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux, Windows and macOS. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -97,12 +97,13 @@ src/                              the plugin's source, named "js"
   .claude-plugin/plugin.json
   agents/   brain, work, test, digger
   skills/   think, exec, read, install, doctor, evo (modes) + lead, dig, ficent
-  hooks/    hooks.json: six hook commands on four events (three on PreToolUse, SubagentStop, SessionEnd, UserPromptSubmit)
+  hooks/    hooks.json: six hook commands on four events (three on PreToolUse, SubagentStop, SessionEnd, UserPromptSubmit),
+            and doctor-pane.js, the mod that draws /js:doctor
   bin/      cupid: the five helpers (lock, verdict, state, tidy, local)
   lib/      the helper's Python code (standard library only)
   server/   stub server for a future local model (no model wired in yet)
   .mcp.json Codanna
-tools/                            selftest.py, release.py (builds public/js), validate.sh
+tools/                            selftest.py, doctor_pane_test.mjs, release.py (builds public/js), validate.sh
 bin/                              recycle bin, never on PATH
 docs/          quickstart, architecture, SPEC, design-evolution (the ledger), threat-model
 CHANGELOG.md
