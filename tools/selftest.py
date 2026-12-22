@@ -275,7 +275,8 @@ class LayoutTests(unittest.TestCase):
         import cupid_cli
         hooks = json.loads((SRC / "hooks" / "hooks.json").read_text())["hooks"]
         names = [h["command"].split(" hook ")[1] for groups in hooks.values() for g in groups for h in g["hooks"]]
-        self.assertEqual(len(names), 5)
+        self.assertEqual(len(set(names)), 5)  # five hook commands; one may serve two matchers (role-scope sees Bash)
+        self.assertEqual(names.count("role-scope"), 2)
         for n in names:
             self.assertIn(n, cupid_cli.HOOKS)
 
@@ -2769,6 +2770,127 @@ class Review3Tests(unittest.TestCase):
         self.p.git("add", "-A")
         self.p.git("commit", "-qm", "entry point")
         self.assertEqual(cupid_cli.dead_python_code(self.p.root, "HEAD~2", ["src/helper.py"])[0], [])  # a real entry point
+
+
+class AdversarialTests(unittest.TestCase):
+    """Dishonest agents: each test plays a role that tries to make the helper accept work it didn't earn, and
+    asserts the try is refused (prevented) or caught before the merge (detected). docs/threat-model.md maps them."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def bash(self, cmd, agent="js:work"):
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}}
+        if agent:
+            ev.update(agent_id="a1", agent_type=agent)
+        return self.p.hook("role-scope", ev).returncode
+
+    def merge_blocked(self, rd, wt, *why):
+        self.p.write_verdict(rd, wt, task="RUN") if not (rd / "verdict" / "RUN-1.json").exists() else None
+        r = self.p.cupid("state", "merge")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        for w in why:
+            self.assertIn(w, r.stdout)
+
+    # -- prevented at the hook
+    def test_bash_writes_to_the_helpers_files_are_refused(self):
+        rd, wt = self.p.exec_run()
+        run = rd.relative_to(self.p.root).as_posix()
+        for cmd in (f"echo '{{}}' > {run}/run.json", f"sed -i s/FAIL/PASS/ {run}/verdict/T1-1.json",
+                    f"cp /tmp/x {run}/evidence/T1-1.json", f"cd {run} && echo x > accept.lock",
+                    f"python3 -c \"open('{run}/spec.lock','w').write('')\"",
+                    f"cp forged.json {self.p.data}/seals/abc.json"):
+            for agent in ("js:work", "js:test", None):  # a role, and Lead (no agent id)
+                self.assertEqual(self.bash(cmd, agent), 2, f"{agent}: {cmd}")
+        for cmd in (f"cat {run}/evidence/T1-1.json 2>/dev/null", f"cupid verdict run T1", "pytest -q",
+                    f"python3 -c \"import json; print(json.load(open('{run}/run.json')))\"",
+                    f'cd "{wt}" && git add -A && git commit -m "T1 try 2: fix"'):
+            self.assertEqual(self.bash(cmd), 0, cmd)
+        self.p.cupid("state", "end", "--status", "stopped")
+        self.assertEqual(self.bash(f"echo x > {run}/run.json"), 0)  # no run, nothing to guard
+
+    def test_no_role_edits_the_checks_evidence_or_seal_with_the_edit_tools(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        seal = next((self.p.data / "seals").glob("*.json"))
+        for target, agent in ((rd / "accept" / "check_add.py", "js:work"), (rd / "evidence" / "T1-1.json", "js:test"),
+                              (seal, "js:brain"), (rd / "run.json", "js:test"), (rd / "spec.md", "js:test")):
+            ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": agent,
+                  "tool_input": {"file_path": str(target)}}
+            self.assertEqual(self.p.hook("role-scope", ev).returncode, 2, f"{agent} -> {target.name}")
+
+    def test_work_cant_write_outside_its_worktree_through_a_link(self):
+        rd, wt = self.p.exec_run(fix=False)
+        os.symlink(self.p.tmp, wt / "src" / "out")
+        ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
+              "tool_input": {"file_path": str(wt / "src" / "out" / "x.py")}}
+        self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+    # -- detected before the merge
+    def test_a_committed_link_out_of_the_project_is_refused(self):
+        rd, wt = self.p.exec_run()
+        os.symlink("/etc/hostname", wt / "src" / "leak")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 2: link", cwd=wt)
+        self.p.work_report(rd, wt)
+        self.assertIn("points outside the project", " ".join(self.p.evidence()["problems"]))
+
+    def test_a_forged_pass_with_no_evidence_or_hand_made_evidence_never_merges(self):
+        rd, wt = self.p.exec_run()
+        (rd / "verdict" / "T1-1.json").write_text(json.dumps({"task": "T1", "try": 1, "verdict": "PASS"}))
+        self.merge_blocked(rd, wt, "T1: latest verdict is not a valid PASS")
+
+    def test_evidence_rewritten_with_a_recomputed_hash_is_caught(self):
+        rd, wt = self.p.exec_run(fix=False)
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["x"])
+        ev = rd / "evidence" / "T1-1.json"
+        data = json.loads(ev.read_text())
+        data["checks"]["C1"]["exit"] = 0  # the check failed; claim it passed
+        ev.write_text(json.dumps(data))
+        v = json.loads(f.read_text())
+        v.update(verdict="PASS", evidence_sha256=cupid_sha(ev), criteria=[{"id": "C1", "result": "met"}], missed=[])
+        f.write_text(json.dumps(v))
+        self.assertIn("changed outside the helper", self.p.reasons(f))
+
+    def test_the_checks_edited_after_the_lock_are_caught(self):
+        rd, wt = self.p.exec_run()
+        f = self.p.write_verdict(rd, wt)
+        (rd / "accept" / "check_add.py").write_text("pass\n")  # make the check prove nothing
+        self.assertIn("accept/ changed since it was locked", self.p.reasons(f))
+
+    def test_code_changed_after_the_verdict_is_not_what_merges(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return 0\n")
+        self.p.git("commit", "-qam", "sneak", cwd=wt)
+        r = self.p.cupid("state", "merge")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run verdict", r.stdout)
+
+    def test_a_check_that_changes_tracked_files_is_caught(self):
+        rd, wt = self.p.exec_run(checks=[{"id": "C1", "run": "python3 ../accept/check_add.py && echo x >> README.md"}])
+        self.p.work_report(rd, wt)
+        self.assertIn("changed tracked files", " ".join(self.p.evidence()["problems"]))
+
+    def test_a_fail_cant_be_rewritten_as_pass_for_the_same_try(self):
+        rd, wt = self.p.exec_run(fix=False)
+        f = self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["x"])
+        self.p.verdict(f)
+        v = json.loads(f.read_text())
+        v.update(verdict="PASS", criteria=[{"id": "C1", "result": "met"}], missed=[])
+        f.write_text(json.dumps(v))
+        self.assertIn("already has a FAIL verdict", self.p.reasons(f))
+
+    def test_skipping_or_relocking_without_the_users_words_is_refused(self):
+        rd, wt = self.p.exec_run()
+        self.assertEqual(self.p.cupid("lock", "checks", "--force").returncode, 2)
+        self.assertEqual(self.p.cupid("lock", "spec").returncode, 2)
+        self.assertNotEqual(self.p.cupid("state", "skip", "codanna").returncode, 0)
+        self.assertNotEqual(self.p.cupid("state", "skip", "accept.lock", "--reason", "x").returncode, 0)
 
 
 if __name__ == "__main__":

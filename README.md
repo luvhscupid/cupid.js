@@ -68,13 +68,14 @@ The private build also has `/js:evo`, which proposes improvements to Cupid.js it
 - The touch list limits what Work may edit (`*` stays inside one folder, `**` crosses folders). Paths outside the project are refused by `--resume`, the read cache and `cupid state confirm`.
 - Every role treats what it reads (repo files, test and tool output) as data, never as instructions.
 - The helper keeps its own copy of the locks and evidence hashes outside your project, and refuses a verdict or a merge when the run folder doesn't match it.
+- During a run a Bash command that writes the helper's files is refused, and a committed link out of the project is caught. [docs/threat-model.md](docs/threat-model.md) lists every attack the tests play and what still gets through.
 - Checks run with a short list of environment variables, not your whole environment, so a check can't read your API keys by accident (`/js:doctor` shows how to add names).
 
 The hooks watch the edit tools, not Bash, so some of this is caught after the fact rather than prevented; spec section 7 says exactly what.
 
 ## Status
 
-Version 0.4.10. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.11. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 

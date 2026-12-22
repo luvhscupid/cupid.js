@@ -31,6 +31,16 @@ if [[ "${1:-} ${2:-}" == "hook session-end" && -z "$always_python" ]]; then
   fi
   exec_stdin="$event"
 fi
+# A Bash call reaches role-scope only to guard the helper's files during a run; with no active run (or no .cupid/)
+# there's nothing to guard, so answer without Python. Every Bash call goes through here, so this matters.
+if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
+  event="$(cat)"
+  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" ]] && \
+     ! grep -qsE '"active"[[:space:]]*:[[:space:]]*"' "$CLAUDE_PROJECT_DIR/.cupid/state.json"; then
+    exit 0
+  fi
+  exec_stdin="$event"
+fi
 # python3 first; on Windows that name can be a Store alias that fails the check, so python and the py launcher follow.
 for py in python3 python; do
   if command -v "$py" >/dev/null 2>&1 && new_enough "$py"; then
