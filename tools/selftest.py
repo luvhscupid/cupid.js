@@ -1491,7 +1491,7 @@ class LiveRun3Tests(unittest.TestCase):
     def test_doctor_shows_brain_per_command(self):
         brain = json.loads(self.p.cupid("state", "models").stdout)["roles"]["brain"]
         self.assertEqual(brain["by_command"], {"/js:think": "opus:high", "/js:exec micro-spec": "haiku:medium"})
-        self.assertIn("haiku:medium in /js:exec micro-spec", self.p.cupid("state", "doctor").stdout)
+        self.assertIn("/js:exec micro-spec haiku:medium", self.p.cupid("state", "doctor").stdout)
 
     def test_lead_helpers_print_the_next_step(self):
         r = self.p.cupid("state", "init", "x", "--mode", "exec")
@@ -2239,9 +2239,10 @@ class DoctorTests(unittest.TestCase):
     def test_doctor_reports_health_skills_and_tools(self):
         r = self.p.cupid("state", "doctor")
         self.assertEqual(r.returncode, 0, r.stderr)
-        for head in ("0. Health", "1. Models", "2. Installed skills", "3. Recommended tools", "4. Auto-Adapt",
-                     "5. Trusted folders", "6. Home"):
-            self.assertIn(head, r.stdout)
+        for head in ("Health", "Models", "Tools", "Folders", "Settings"):  # the pane's five tabs, as text (0.5.0)
+            self.assertIn(f"\n{head}\n", r.stdout)
+        for bit in ("skills ", "auto-adapt ", "trusted ", "home "):
+            self.assertIn(bit, r.stdout)
         d = self.j("doctor", "--json")
         hooks = next(x for x in d["health"] if x["name"] == "hooks")
         self.assertEqual(hooks["status"], "not seen yet")
@@ -3489,6 +3490,60 @@ class JsRedFirstTests(unittest.TestCase):
         (wt / "package.json").write_text(json.dumps({"scripts": {"test": "node --test"}}))
         self.assertEqual(cupid_cli.js_test_command(wt, ["a.test.js"])[1], "node --test")
         self.assertIsNone(cupid_cli.js_test_command(wt, ["a.test.ts"])[0])  # TypeScript needs vitest or jest here
+
+
+class DoctorLookTests(unittest.TestCase):
+    """0.5.0: /js:doctor reads like Claude Code's /config: problems first, one short aligned row each, the long fixes
+    in one place. A parent folder of projects isn't offered for trust, and every hook shows, seen or not."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def doctor(self, cwd=None, json_=False, env=None):
+        args = ["state", "doctor"] + (["--json"] if json_ else [])
+        r = subprocess.run([*CUPID_CMD, *args], cwd=cwd or self.p.root, env=env or self.p.env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout) if json_ else r.stdout
+
+    def test_problems_come_first_and_rows_stay_short(self):
+        out = self.doctor()
+        lines = out.splitlines()
+        start = lines.index("Health") + 1
+        health = lines[start:lines.index("", start)]
+        statuses = [ln.split()[0] for ln in health]
+        first_ok = statuses.index("OK")
+        self.assertGreater(first_ok, 0)  # this project misses at least the commit permission rule
+        self.assertTrue(all(s != "OK" for s in statuses[:first_ok]))
+        self.assertTrue(all(s == "OK" for s in statuses[first_ok:]))
+        table = out.split("\nFixes\n")[0]
+        self.assertTrue(all(len(ln) <= 100 for ln in table.splitlines()), max(table.splitlines(), key=len))
+        self.assertIn("\nFixes\n", out)  # the long fixes, in one place
+        self.assertTrue(lines[0].startswith("Cupid.js "))
+        self.assertTrue(any(ln.startswith("Next: ") for ln in lines[:4]))
+
+    def test_every_hook_shows_seen_or_not(self):
+        row = next(r for r in self.doctor(json_=True)["health"] if r["name"] == "hooks")
+        self.assertIn("user-prompt", row["detail"])
+        self.assertIn("not seen yet", row["detail"])
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
+        row = next(r for r in self.doctor(json_=True)["health"] if r["name"] == "hooks")
+        self.assertNotIn("user-prompt not seen yet", row["detail"])
+
+    def test_a_parent_folder_of_projects_isnt_offered_for_trust(self):
+        parent = self.p.tmp  # holds proj/ (trusted, a git repo) and data/
+        env = dict(self.p.env, CLAUDE_PROJECT_DIR=str(parent))
+        row = next(r for r in self.doctor(cwd=parent, json_=True, env=env)["health"] if r["name"] == "trusted folder")
+        self.assertEqual(row["status"], "missing")
+        self.assertIn("doesn't look like a project", row["detail"])
+        self.assertIn(self.p.root.name, row["fix"])
+        self.assertNotIn("trust add", row["fix"])
+        text = self.doctor(cwd=parent, env=env)
+        self.assertNotIn(f'trust add "{parent}"', text)
 
 
 class HomeMoveTests(unittest.TestCase):
