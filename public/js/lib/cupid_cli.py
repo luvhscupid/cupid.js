@@ -1867,6 +1867,10 @@ from cupid_verdict import (  # noqa: E402,F401
     WORK_TESTS,
     pytest_command,
     red_first_work_tests,
+    red_first_js,
+    js_test_command,
+    empty_folder_problems,
+    harmless_edit_problems,
     ficent_code,
     ficent_run,
     evidence_run,
@@ -2044,6 +2048,9 @@ def approval_action(a) -> str | None:
         return f"verdict run {a.file} --extra-try"
     if cmd == "state" and sub == "init" and a.resume:
         return f"state init --resume {a.resume}"
+    if cmd == "state" and sub == "settings" and a.slug == "set" and len(a.text) == 2 and a.text[0] == "home" \
+            and not getattr(a, "project", False):
+        return "state settings set home " + a.text[1].replace("\\", "/")
     if cmd == "state" and sub == "skip" and a.slug:
         return f"state skip {a.slug}"
     if cmd == "state" and sub == "rollback" and a.slug:

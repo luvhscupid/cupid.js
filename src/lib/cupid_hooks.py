@@ -173,7 +173,7 @@ def helper_only_paths() -> list[Path]:
 
 def data_paths(p, home: str | None = None) -> list[str]:
     """The ways a command can spell a path in Cupid's data folder, lower case: as is, with either slash, from ~,
-    $HOME, %USERPROFILE% or $USERPROFILE, and Git Bash's /c/... for C:\... Full paths only, so a project's own
+    $HOME, %USERPROFILE% or $USERPROFILE, and Git Bash's /c/... for C:/... Full paths only, so a project's own
     prompts/ or seals/ folder is never mistaken for Cupid's."""
     s_ = str(p)
     h = str(Path.home()) if home is None else home

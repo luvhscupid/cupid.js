@@ -844,9 +844,12 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
     WORK_TESTS.clear()
     WORK_TESTS.update({"files": tests, "since": since})
     py = [t for t in tests if t.endswith(".py")]
+    js = [t for t in tests if t.lower().endswith(JS_TEST_EXT)]
+    if not py and js:
+        return red_first_js(rd, wt, since, js)
     if not py:
-        WORK_TESTS["skipped"] = "not Python"
-        return [], ["Work's tests aren't Python, so they weren't run on the old code: " + ", ".join(tests[:3])]
+        WORK_TESTS["skipped"] = "not Python or JavaScript"
+        return [], ["Work's tests aren't Python or JavaScript, so they weren't run on the old code: " + ", ".join(tests[:3])]
     cmd = pytest_command(wt)
     if not cmd:
         WORK_TESTS["skipped"] = "pytest not installed"
@@ -911,7 +914,162 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
                         f"Work's tests couldn't run on the code before the change (pytest exit {before}), so red-first "
                         "wasn't proven: make them runnable on their own")
     WORK_TESTS["red_first"] = "ok" if red and now_code == 0 else "failed"
-    return problems, []
+    return problems, ([f"Work's JavaScript tests weren't run on the old code, only its Python ones: {', '.join(js[:3])}"]
+                      if js else [])
+
+
+# ---------------------------------------------------------------- red-first for Work's JavaScript tests (0.4.20)
+JS_TEST_EXT = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+# A module the run couldn't find. A bare name ("left-pad") is a package that isn't installed here: the environment,
+# not the change, so never "red". A relative or absolute path is a project file the old code doesn't have yet: red,
+# like pytest's collection error.
+JS_MISSING = re.compile(r"Cannot find (?:module|package) ['\"]([^'\"]+)['\"]|Failed to (?:load url|resolve import) "
+                        r"['\"]?([^\s'\"]+)")
+JS_NO_TESTS = re.compile(r"No tests found|No test files found|# tests 0\b|0 passing", re.I)
+
+
+def js_test_command(wt: Path, files: list[str]) -> tuple[list[str] | None, str]:
+    """The project's own JS test runner, never installed by Cupid: vitest, jest or mocha from the worktree's
+    node_modules when package.json names it, else Node's built-in `node --test` for plain JavaScript.
+    (None, why) when there's nothing to run them with."""
+    pkg = read_json(wt / "package.json", {}) or {}
+    pkg = pkg if isinstance(pkg, dict) else {}
+    deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+    script = str((pkg.get("scripts") or {}).get("test", ""))
+    bindir = wt / "node_modules" / ".bin"
+    for name, args in (("vitest", ["run"]), ("jest", []), ("mocha", [])):
+        if name in deps or re.search(rf"\b{name}\b", script):
+            exe = next((str(bindir / n) for n in (name, name + ".cmd") if (bindir / n).is_file()), None)
+            if not exe:
+                return None, f"{name} isn't installed in the worktree (no node_modules/.bin/{name}; Cupid never installs it)"
+            return [exe, *args], name
+    if any(f.lower().endswith((".ts", ".tsx", ".jsx")) for f in files):
+        return None, "TypeScript or JSX tests need vitest or jest in the project; node --test can't run them here"
+    node = shutil.which("node")
+    if not node:
+        return None, "node isn't on PATH"
+    return [node, "--test"], "node --test"
+
+
+def _js_missing_package(text: str) -> str | None:
+    for m in JS_MISSING.finditer(text):
+        spec = m.group(1) or m.group(2) or ""
+        if spec and not spec.startswith((".", "/", "\\", "file:")) and not re.match(r"^[A-Za-z]:[\\/]", spec):
+            return spec
+    return None
+
+
+def _link_node_modules(src: Path, dest: Path) -> Path | None:
+    """The old-code checkout has no node_modules (it isn't in git): borrow the worktree's, read only, by a link.
+    Returns the link, to be removed before the checkout is (never a recursive delete through it)."""
+    if not (src / "node_modules").is_dir() or (dest / "node_modules").exists():
+        return None
+    link = dest / "node_modules"
+    try:
+        os.symlink(src / "node_modules", link, target_is_directory=True)
+        return link
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":  # no symlink right on Windows: a directory junction needs none
+        try:
+            import _winapi
+            _winapi.CreateJunction(str(src / "node_modules"), str(link))
+            return link
+        except (OSError, ImportError, AttributeError):
+            pass
+    return None
+
+
+def _unlink_dir_link(link: Path | None) -> None:
+    if link is None:
+        return
+    try:
+        if link.is_symlink():
+            link.unlink()
+        else:
+            os.rmdir(link)  # a junction: rmdir removes the link, never what it points to
+    except OSError:
+        pass
+
+
+def red_first_js(rd: Path, wt: Path, since: str, js: list[str]) -> tuple[list[str], list[str]]:
+    """Work's new or changed JS tests, red-first: they must fail on the code before the task and pass on Work's
+    commit, with the project's own runner. A missing runner or package is a flag, never a false red."""
+    cmd, runner = js_test_command(wt, js)
+    WORK_TESTS["runner"] = runner
+    if not cmd:
+        WORK_TESTS["skipped"] = runner
+        WORK_TESTS["red_first"] = "skipped"
+        return [], [f"Work's JavaScript tests weren't run on the old code: {runner}"]
+    timeout = float(load_checks(rd).get("timeout", 300))
+    env = {**check_env(), "CUPID_NESTED": "1", "CI": "1"}  # CI=1: runners don't wait for a key or start watching
+
+    def run(cwd: Path, key: str) -> tuple[int | str, str]:
+        try:
+            r = subprocess.run([*cmd, *js], cwd=str(cwd), env=env, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            WORK_TESTS[key] = {"exit": "timeout"}
+            return "timeout", ""
+        except OSError as e:
+            WORK_TESTS[key] = {"exit": "not run", "error": str(e)[:200]}
+            return "not run", str(e)
+        text = r.stdout.decode("utf-8", errors="replace") + "\n" + r.stderr.decode("utf-8", errors="replace")
+        WORK_TESTS[key] = {"exit": r.returncode, "tail": text.strip()[-300:]}
+        return r.returncode, text
+    problems, flags = [], []
+    now_code, now_text = run(wt, "on_work_commit")
+    missing = _js_missing_package(now_text) if now_code != 0 else None
+    if missing or now_code == "not run":
+        WORK_TESTS["red_first"] = "skipped"
+        return [], [f"Work's JavaScript tests couldn't run on Work's commit ({missing or now_text[:80]} isn't "
+                    "available here, and Cupid never installs packages), so red-first wasn't proven"]
+    if now_code != 0:
+        problems.append(f"Work's tests fail on Work's own commit ({', '.join(js[:3])}, {runner} exit {now_code})")
+    tmp = rd / f".testbase-{os.getpid()}"
+    _git(["worktree", "remove", "--force", str(tmp)], cwd=wt, check=False)
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+    _git(["worktree", "prune"], cwd=wt, check=False)
+    added = subprocess.run(["git", "worktree", "add", "--detach", str(tmp), since], cwd=str(wt),
+                           capture_output=True, text=True)
+    at = _git(["rev-parse", "HEAD"], cwd=tmp, check=False) if tmp.is_dir() else ""
+    want = _git(["rev-parse", since], cwd=wt, check=False)
+    link = None
+    try:
+        if added.returncode != 0 or not at or at != want:
+            WORK_TESTS["red_first"] = "blocked"
+            WORK_TESTS["baseline_error"] = (added.stderr.strip() or f"checkout is at {at[:8] or 'nothing'}")[:300]
+            return [f"BLOCKED: the helper couldn't check out the code from before the task ({since[:8]}) to run "
+                    "Work's tests on it, so red-first wasn't proven (not Work's fault; run `cupid verdict run` again, "
+                    "or tell the user if it repeats)"], []
+        support = [f for f in changed_files(wt, since) if (wt / f).is_file() and (f in js or is_test_file(f))]
+        WORK_TESTS["overlaid"] = sorted(set(support))
+        for t in sorted(set(support)):
+            (tmp / t).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / t).write_bytes((wt / t).read_bytes())
+        link = _link_node_modules(wt, tmp)
+        before, before_text = run(tmp, "on_old_code")
+    finally:
+        _unlink_dir_link(link)
+        _git(["worktree", "remove", "--force", str(tmp)], cwd=wt, check=False)
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+    missing = _js_missing_package(before_text) if before not in (0, "timeout") else None
+    if missing or before == "not run":
+        WORK_TESTS["red_first"] = "skipped"
+        flags.append(f"Work's JavaScript tests couldn't run on the old code ({missing or 'not run'} isn't available "
+                     "there), so red-first wasn't proven")
+        return problems, flags
+    if before == 0:
+        problems.append(f"Work's tests ({', '.join(js[:3])}) also pass on the code before the change, so they don't "
+                        "test it: write a test that fails without the change")
+    elif before == "timeout" or JS_NO_TESTS.search(before_text):
+        problems.append(f"Work's tests couldn't run on the code before the change ({runner}: "
+                        f"{'timed out' if before == 'timeout' else 'no tests found'}), so red-first wasn't proven: make "
+                        "them runnable on their own")
+    red = before not in (0, "timeout") and not JS_NO_TESTS.search(before_text)
+    WORK_TESTS["red_first"] = "ok" if red and now_code == 0 else "failed"
+    return problems, flags
 
 
 def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> tuple[list[str], list[str]]:
@@ -1130,7 +1288,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     seal_file(rd, "evidence", f)
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
          "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems,
-         **({"work_tests": {k: WORK_TESTS[k] for k in ("on_old_code", "on_work_commit", "red_first", "skipped")
+         **({"work_tests": {k: WORK_TESTS[k] for k in ("on_old_code", "on_work_commit", "red_first", "skipped", "runner")
                             if k in WORK_TESTS}} if WORK_TESTS else {}),
          **({"flags": flags} if flags else {})})
     return 0

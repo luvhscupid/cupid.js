@@ -82,7 +82,7 @@ The hooks see the edit tools and, during a run, Bash commands that write the hel
 
 ## Status
 
-Version 0.4.19. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.20. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, the approval check, the Bash guard, tokens per stage, report formats, the opt-in sandbox, the module split) passes the self-tests in CI on Linux, Windows and macOS but hasn't had a live run yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
