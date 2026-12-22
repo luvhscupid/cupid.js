@@ -502,3 +502,15 @@ The user asked for all of it, built in two releases; this is the second. 18 regr
 - **Python 3.9:** runners no longer offer it, so CI runs vermin, which fails on anything newer than 3.9 in the helper; it reports 3.8 as the minimum today.
 - **Still skipped:** merging the hooks (five-hook limit), a Codanna MCP wrapper (needs bash or a fixed Python name to start on Windows), `claude.cmd` quoting (needs the PC).
 - **Loosenings:** none.
+
+---
+
+## Cycle 20 (Dec 22, 2026): GPT's review of 0.4.9, integrity hardening (0.4.10)
+
+GPT scored 0.4.9 at 7.5 and traced three holes in the code without running them. Each was reproduced here by script before the fix, and each has a regression test that fails on 0.4.9 (5 in `Review3Tests`).
+
+- **F01, the seal writable by the edit tools:** half real. Brain, Test and Work were already blocked (their hook allows only `.cupid/` or the worktree, and the data folder is neither), so the trace misread that branch. Lead wasn't: its hook counted the whole data folder as Cupid's own, so Lead could rewrite a seal with Write. Now nobody edits `seals/` with the edit tools, run or no run, and during a run Lead edits nothing in the data folder.
+- **F02, red-first failing open:** real. The old-code checkout's result was ignored, so when git couldn't make it (a leftover folder was enough), Work's test failed to import, and that failure counted as "red": a vacuous test passed. Now a checkout that fails or isn't at the start commit is a BLOCKED problem, the temp folder is unique per run of the helper and cleaned first, every changed test-support file (`conftest.py`, fixtures, data under the test folders) goes onto the old code too, and only pytest's exit 1 or 2 counts as red (3 to 5 mean pytest itself had trouble or found nothing).
+- **F03, a README mention as a use:** real. `.md` and `.txt` counted in the dead-code word search. Documentation no longer counts; config and entry points (toml, cfg, ini, json, yaml, sh) still do.
+- **Approvals:** GPT's point stands and is now in the spec in plain words: the helper records the user's words, it can't prove a person typed them. Not new; it's the known Bash limit.
+- **Loosenings:** none.
