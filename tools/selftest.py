@@ -49,9 +49,10 @@ Path.read_text = lambda self, encoding="utf-8", errors=None, **kw: _read_text(se
 Path.write_text = lambda self, data, encoding="utf-8", errors=None, newline=None: _write_text(
     self, data, encoding, errors, newline)
 
-def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5", touch="src/\n"):
+def spec_text(what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5", touch="src/\n",
+              setup="none\n"):
     return (f"Requires /js:exec\n\n# Demo\n## Why\n> make add() add\n## What\n{what}\n## Acceptance\n{acceptance}\n"
-            f"## Touch list\n{touch}## Out of scope\nnothing else\n## Risks\nnone\n")
+            f"## Touch list\n{touch}## Out of scope\nnothing else\n## Risks\nnone\n## Setup\n{setup}")
 
 
 SPEC_OK = spec_text()
@@ -152,8 +153,8 @@ class Project:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write_spec(self, rd, what="- [core, build] add() returns the sum", acceptance="C1: add(2, 3) == 5",
-                   tasks="## T1 fix add (medium)\nCriteria: C1\n", touch="src/\n"):
-        (rd / "spec.md").write_text(spec_text(what, acceptance, touch))
+                   tasks="## T1 fix add (medium)\nCriteria: C1\n", touch="src/\n", setup="none\n"):
+        (rd / "spec.md").write_text(spec_text(what, acceptance, touch, setup))
         (rd / "tasks.md").write_text(tasks)
         (rd / "touch.txt").write_text(touch)
         for f in ("skills.txt", "deps.txt"):
@@ -162,10 +163,10 @@ class Project:
 
     # A full exec run up to Work's commit, used by the verdict and hook tests.
     def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None,
-                 acceptance="C1: add(2, 3) == 5", touch="src/\n"):
+                 acceptance="C1: add(2, 3) == 5", touch="src/\n", setup="none\n"):
         assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
         rd = self.run
-        self.write_spec(rd, tasks=tasks, acceptance=acceptance, touch=touch)
+        self.write_spec(rd, tasks=tasks, acceptance=acceptance, touch=touch, setup=setup)
         r = self.cupid("lock", "spec", "--approved", "yes freeze it")
         assert r.returncode == 0, r.stderr
         wt = Path(self.cupid("state", "worktree").stdout.strip())
@@ -3329,6 +3330,165 @@ class WindowsPcTests(unittest.TestCase):
         ev = {"hook_event_name": "PreToolUse", "tool_name": "Write", "agent_id": "a", "agent_type": "js:work",
               "tool_input": {"file_path": str(wt / "src" / "out" / "x.py")}}
         self.assertEqual(self.p.hook("role-scope", ev).returncode, 2)
+
+
+class SetupStageTests(unittest.TestCase):
+    """0.7.0: the setup the user would do by hand, shown before the spec is frozen and done with them after the merge.
+    Built is never called set up until a real try has worked."""
+
+    STEPS = ("- [claude] write the page address into the app's config folder (files: docs/config.txt)\n"
+             "- [you] sign in to the cloud console and create the project\n"
+             "- [you, try] press the hotkey once and paste the link\n"
+             "Simpler: save clips to a local folder instead\n")
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def merged(self, setup):
+        (self.p.root / "docs").mkdir(exist_ok=True)
+        rd, wt = self.p.exec_run(setup=setup)
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.p.cupid("state", "finalize", "--skip").returncode, 0)
+        return rd
+
+    def lock_problems(self, setup):
+        self.p.cupid("state", "init", "x", "--mode", "exec", "--new", "--force")
+        rd = self.p.run
+        self.p.write_spec(rd, setup=setup)
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        return r.returncode, r.stdout + r.stderr
+
+    def test_the_lock_refuses_a_spec_that_leaves_setup_out(self):
+        code, msg = self.lock_problems("")
+        self.assertNotEqual(code, 0)
+        self.assertIn("`## Setup` is empty", msg)
+        spec = (self.p.run / "spec.md").read_text().replace("## Setup\n", "")
+        (self.p.run / "spec.md").write_text(spec)
+        msg = self.p.cupid("lock", "spec", "--approved", "yes freeze it").stderr
+        self.assertIn("no `## Setup` section", msg)
+        self.assertIn("by hand", msg)
+
+    def test_setup_steps_have_a_shape_a_weak_model_can_be_held_to(self):
+        bad = {
+            "isn't a step": "sign in somewhere\n",
+            "has no real try": "- [you] sign in\n",
+            "it's the last step": "- [you, try] use it\n- [you] sign in\n",
+            "needs `(check: <command>)`": "- [claude, try] the page loads\n",
+            "only a `[claude]` step edits files": "- [you] edit it (files: a.txt)\n- [you, try] use it\n",
+            "relative paths inside the repo": "- [claude] x (files: /etc/hosts)\n- [you, try] use it\n",
+            "holds a secret": "- [claude] put password: hunter2hunter in the file\n- [you, try] use it\n",
+        }
+        for why, setup in bad.items():
+            code, msg = self.lock_problems(setup)
+            self.assertNotEqual(code, 0, why)
+            self.assertIn(why, msg, why)
+        for good in ("none\n", self.STEPS, "- [claude, try] the page loads (check: python3 -c 'print(1)')\n"):
+            code, msg = self.lock_problems(good)
+            self.assertEqual(code, 0, msg)
+
+    def test_the_freeze_question_shows_the_setup(self):
+        self.p.cupid("state", "init", "x", "--mode", "think")
+        self.p.write_spec(self.p.run, setup=self.STEPS)
+        self.assertIn("## Setup", self.nxt())
+
+    def test_nothing_to_set_up_goes_straight_to_the_summary(self):
+        rd = self.merged("none\n")
+        n = self.nxt()
+        self.assertTrue(n.startswith("write summary.md"), n)
+        self.assertNotIn("setup", n.lower())
+        self.assertNotEqual(self.p.cupid("state", "setup", "start").returncode, 0)
+        self.assertIsNone(json.loads(self.p.cupid("state", "setup").stdout)["line"])
+        self.assertNotIn("set up", (rd / "recap.md").read_text() if (rd / "recap.md").exists() else "")
+
+    def test_setup_one_step_at_a_time_and_set_up_only_after_the_real_try(self):
+        rd = self.merged(self.STEPS)
+        self.assertIn("set it up now?", self.nxt())
+        self.assertNotEqual(self.p.cupid("state", "setup", "done", "1", "--note", "x").returncode, 0)  # not started
+        r = self.p.cupid("state", "setup", "start")  # asks
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("haven't answered", json.loads(self.p.cupid("state", "setup").stdout)["line"])
+        self.say("yes, set it up")
+        self.assertEqual(self.p.cupid("state", "setup", "start", "--approved", "yes, set it up").returncode, 0)
+        n = self.nxt()
+        self.assertIn("setup step 1 of 3 (Claude's)", n)
+        self.assertIn("docs/config.txt", n)
+        ev = lambda f: {"hook_event_name": "PreToolUse", "tool_name": "Write",  # noqa: E731
+                        "tool_input": {"file_path": str(self.p.root / f), "content": "x"}}
+        self.assertEqual(self.p.hook("main-edit", ev("docs/config.txt")).returncode, 0)  # the step's own file
+        self.assertEqual(self.p.hook("main-edit", ev("src/add.py")).returncode, 2)  # code stays Work's
+        self.assertNotEqual(self.p.cupid("state", "setup", "done", "2").returncode, 0)  # in order
+        self.assertNotEqual(self.p.cupid("state", "setup", "done", "1").returncode, 0)  # says what it did
+        r = self.p.cupid("state", "setup", "done", "1", "--note", "token = abcdef123456 in config")
+        self.assertIn("secret", r.stderr)
+        self.assertEqual(self.p.cupid("state", "setup", "done", "1", "--note", "wrote the address").returncode, 0)
+        self.assertEqual(self.p.hook("main-edit", ev("docs/config.txt")).returncode, 2)  # that step is over
+        self.assertIn("(the user's)", self.nxt())
+        self.assertNotEqual(self.p.cupid("state", "setup", "done", "2").returncode, 0)  # records the question
+        self.say("done")
+        self.assertEqual(self.p.cupid("state", "setup", "done", "2", "--approved", "done").returncode, 0)
+        line = json.loads(self.p.cupid("state", "setup").stdout)["line"]
+        self.assertIn("Built, not set up yet: 2 of 3", line)
+        self.assertIn("docs/config.txt (not judged by Test)", line)
+        self.assertIn("use it once for real", self.nxt())
+        self.p.cupid("state", "setup", "done", "3")
+        self.say("it didn't work")  # a no is never read as the try working
+        self.assertNotEqual(self.p.cupid("state", "setup", "done", "3", "--approved", "it didn't work").returncode, 0)
+        self.p.cupid("state", "setup", "done", "3")
+        self.say("it works")
+        self.assertEqual(self.p.cupid("state", "setup", "done", "3", "--approved", "it works").returncode, 0)
+        out = json.loads(self.p.cupid("state", "setup").stdout)
+        self.assertEqual(out["setup"], "done")
+        self.assertIn("worked for real (you said: \"it works\")", out["line"])
+        self.assertTrue(self.nxt().startswith("write summary.md"))
+        self.p.cupid("state", "end", "--status", "passed")
+        self.assertIn("worked for real", (rd / "recap.md").read_text())
+
+    def test_the_ending_stays_honest_when_the_user_never_answers_or_says_later(self):
+        rd = self.merged(self.STEPS)
+        self.p.cupid("state", "end", "--status", "passed")  # Lead ends without ever asking
+        self.assertIn("nobody has asked you", (rd / "recap.md").read_text())
+        self.assertIn("Built, not set up yet", (rd / "recap.md").read_text())
+        self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec")  # records the question
+        self.say("yes resume it")
+        self.assertEqual(self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec", "--approved",
+                                      "yes resume it").returncode, 0)
+        self.assertIn("set it up now?", self.nxt())  # a resumed run picks the setup back up
+        self.p.cupid("state", "setup", "start")
+        self.p.cupid("state", "end", "--status", "passed")  # asked, then the user went quiet
+        self.assertIn("haven't answered", (rd / "recap.md").read_text())
+        self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec")
+        self.say("ok resume")
+        self.p.cupid("state", "init", "--resume", rd.name, "--mode", "exec", "--approved", "ok resume")
+        self.assertEqual(self.p.cupid("state", "setup", "later", "--reason", "not tonight").returncode, 0)
+        self.assertTrue(self.nxt().startswith("write summary.md"))
+        self.assertIn("set it up later (3 of 3 steps left)", self.nxt())
+
+    def test_claudes_real_try_counts_only_when_its_check_passes(self):
+        flag = self.p.tmp / "it-works"
+        check = f"python3 -c \"import os,sys; sys.exit(0 if os.path.exists(r'{flag}') else 1)\""
+        self.merged(f"- [claude, try] the page loads (check: {check})\n")
+        self.p.cupid("state", "setup", "start")
+        self.say("yes")
+        self.assertEqual(self.p.cupid("state", "setup", "start", "--approved", "yes").returncode, 0)
+        r = self.p.cupid("state", "setup", "done", "1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the real try failed", r.stderr)
+        self.assertEqual(json.loads(self.p.cupid("state", "setup").stdout)["setup"], "on")
+        flag.write_text("x")
+        self.assertEqual(self.p.cupid("state", "setup", "done", "1").returncode, 0)
+        self.assertIn("its check passed", json.loads(self.p.cupid("state", "setup").stdout)["line"])
 
 
 class AdversarialTests(unittest.TestCase):

@@ -49,6 +49,7 @@ What happens, in order:
 4. Work makes the change in a separate worktree and commits it, with a test of its own. For Python and JavaScript the helper checks that test fails on the old code.
 5. The helper runs the checks and records the evidence. Test judges it.
 6. A run verdict on the final tree. If it's valid, the helper merges.
+7. If the spec lists setup you'd do by hand (a fix like this one has `none`), Claude asks whether to set it up now and does it with you, one step at a time. You only do the sign-ins, terms and Allow buttons.
 
 At the end Lead says "checks passed", lists what wasn't tested for real (anything that needs your eyes, and changed code nothing ran), and shows tokens per role. Start the next run in a new chat, so Lead begins with an empty context.
 

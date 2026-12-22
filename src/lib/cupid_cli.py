@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -788,13 +789,16 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
                     + alerts, r("brief.md", "notes.md"))
         if not (rd / "spec.lock").exists():
-            return ("show the user the criteria, touch list and new dependencies, then ask: save for later, or execute "
-                    f"now? Either way, with their words: {LOCK_SPEC}" + alerts, r("spec.md", "tasks.md", "touch.txt", "deps.txt"))
+            return ("show the user the criteria, touch list, new dependencies and the setup they'd still do by hand "
+                    "(`## Setup`: how many steps, which are Claude's and which are theirs, and a simpler option if it "
+                    "names one), then ask: save for later, or execute now? Either way, with their words: "
+                    f"{LOCK_SPEC}" + alerts, r("spec.md", "tasks.md", "touch.txt", "deps.txt"))
         return ("the spec is frozen: save (cupid state end --status saved) or, on the user's yes to execute, "
                 "continue in /js:exec with this run" + alerts, r("spec.md"))
     if not (rd / "spec.lock").exists():
         return (f"freeze the spec: start Brain ({role_pick(root, 'brain', micro=True)}); it writes the spec (a 3-line micro-spec needs one yes from "
-                f"the user), then {LOCK_SPEC} with that yes" + alerts, r("spec.md", "touch.txt"))
+                "the user; show them its criteria and its `## Setup` steps, if any, with the question), then "
+                f"{LOCK_SPEC} with that yes" + alerts, r("spec.md", "touch.txt"))
     if meta.get("merged") and not meta.get("finalized"):
         sizes = task_sizes(rd)
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
@@ -802,7 +806,25 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     + alerts, [])
         return FINALIZE_STEPS + alerts, r("verdict/")
     if meta.get("merged"):
-        return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens), tell "
+        st = setup_status(rd, meta)
+        steps = st["total"]
+        mine = len([x for x in st["steps"] if x["who"] == "claude"])
+        if st["kind"] == "not asked":
+            return (f"the code is merged, and setting it up is left: {steps} steps from `## Setup`, {mine} Claude's and "
+                    f"{steps - mine} the user's. Show the user the list in a few lines and ask once: set it up now? On "
+                    'their yes: cupid state setup start --approved "<their reply>" (run it once without --approved '
+                    "first, so the question is recorded). If they say later: cupid state setup later" + alerts,
+                    r("spec.md"))
+        if st["kind"] == "asked":
+            return ("you asked the user whether to set it up now: wait for their answer. Yes: cupid state setup start "
+                    '--approved "<their reply>". Later: cupid state setup later. If you have to stop before they '
+                    "answer, write summary.md with the line from `cupid state setup` and end the run: it says built, "
+                    "not set up yet" + alerts, r("spec.md"))
+        if st["kind"] == "on" and st["next"]:
+            return setup_step_text(rd, st) + alerts, r("spec.md")
+        line = setup_line(rd, meta)
+        return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens"
+                + (f", and this setup line word for word: {line}" if line else "") + "), tell "
                 "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
     wt = rd / "wt"
     if not wt.exists():
@@ -1257,6 +1279,8 @@ def cmd_state(a) -> int:
         return state_skip(root, rd, a)
     elif sub == "skills":
         return state_skills(rd)
+    elif sub == "setup":
+        return state_setup(root, rd, a)
     elif sub == "finalize":
         return state_finalize(root, rd, a)
     elif sub == "preflight":
@@ -1472,6 +1496,163 @@ def state_skills(rd: Path) -> int:
 FINALIZE_STEPS = ("finalize (report only, never edit code): re-index (codanna index), have Brain run the architecture "
                   "review read-only into a file, then cupid state finalize --review <file> [--backlog <file>] "
                   "--reindexed done|unavailable; or cupid state finalize --skip")
+
+
+# ---------------------------------------------------------------- the setup stage (0.7.0)
+# After the merge, what `## Setup` lists is done one step at a time: Claude's steps by Lead, the user's steps by the
+# user (their word that it's done is recorded like any yes), and the real try last. Until the try has worked the run
+# is "built, not set up yet", whatever else happened: the user said later, never answered, or stopped half way.
+SETUP_DONE_WORDS = {"done", "worked", "works", "working", "finished", "selesai", "beres", "udah", "sudah", "berhasil",
+                    "bisa", "kelar"}  # only an answer to a setup step's question
+
+
+def setup_status(rd: Path, meta: dict | None = None) -> dict:
+    meta = meta if meta is not None else run_meta(rd)
+    spec = rd / "spec.md"
+    plan = setup_plan(spec.read_text(encoding="utf-8")) if spec.exists() else {"present": False, "none": False,
+                                                                                 "steps": []}
+    rec = meta.get("setup") or {}
+    done = rec.get("steps") or {}
+    steps = plan["steps"]
+    nxt = next((st for st in steps if str(st["n"]) not in done), None)
+    if not plan["present"]:
+        kind = "unstated"  # a spec frozen before 0.7.0
+    elif plan["none"] or not steps:
+        kind = "none"
+    elif rec.get("worked"):
+        kind = "done"
+    else:
+        kind = rec.get("state") or "not asked"
+    return {"kind": kind, "total": len(steps), "done": len([st for st in steps if str(st["n"]) in done]),
+            "next": nxt, "steps": steps, "simpler": plan.get("simpler"), "worked": rec.get("worked"),
+            "changed": sorted({f for st in steps if str(st["n"]) in done for f in st.get("files", [])})}
+
+
+def setup_line(rd: Path, meta: dict | None = None) -> str | None:
+    """One honest sentence for the summary and the recap; None when there was nothing to set up."""
+    st = setup_status(rd, meta)
+    k, n, d = st["kind"], st["total"], st["done"]
+    if k in ("none", "unstated"):
+        return None
+    if k == "done":
+        w = st["worked"] or {}
+        how = f"you said: \"{w.get('words')}\"" if w.get("words") else "its check passed"
+        line = f"Set up, and it worked for real ({how})."
+    elif k == "on":
+        line = f"Built, not set up yet: {d} of {n} setup steps done, and the real try hasn't happened."
+    elif k == "later":
+        line = (f"Built, not set up yet: you chose to set it up later ({n - d} of {n} steps left). "
+                f"/js:exec can resume run {rd.name} for it.")
+    elif k == "asked":
+        line = f"Built, not set up yet: you were asked whether to set it up ({n} steps) and haven't answered."
+    else:
+        line = f"Built, not set up yet: it has {n} setup steps, and nobody has asked you about them yet."
+    if st["changed"]:
+        line += " Setup changed " + ", ".join(st["changed"][:5]) + " (not judged by Test)."
+    return line
+
+
+def setup_step_text(rd: Path, st: dict) -> str:
+    step, n = st["next"], st["total"]
+    head = f"setup step {step['n']} of {n} ({'Claude' if step['who'] == 'claude' else 'the user'}'s): {step['text']}. "
+    secrets = ("Keys, tokens and passwords go only into the user's own config folders, never into the repo, the run "
+               "folder, a note or a report. ")
+    if step["who"] == "claude":
+        if step["try"]:
+            return (head + f"This is the real try: run cupid state setup done {step['n']}. The helper runs its check "
+                    f"(`{step['check']}`); only a pass marks the run set up. If it fails, tell the user what it said.")
+        files = (f"For it you may edit {', '.join(step['files'])} in the project, nothing else. "
+                 if step["files"] else "It changes no file in the project. ")
+        return (head + "Do just this step now. " + files + secrets +
+                f'Then: cupid state setup done {step["n"]} --note "<what you did, no secret in it>"')
+    ask = ("ask them to use it once for real and tell you whether it worked" if step["try"] else
+           "tell them just this step in plain words, exactly where to click or what to type, and wait for them to say "
+           "it's done")
+    return (head + f"It's the user's: {ask}. Then run cupid state setup done {step['n']} (it records the question) "
+            'and again with --approved "<their reply, exactly>". Never do a sign-in, terms, an Allow button or a '
+            "payment for them.")
+
+
+def setup_edit_allowed(rd: Path, root: Path, target: Path) -> bool:
+    """During the setup stage, the files Claude's current step names (and only those) may be edited by Lead."""
+    meta = run_meta(rd)
+    st = setup_status(rd, meta)
+    step = st["next"]
+    if not meta.get("merged") or st["kind"] != "on" or not step or step["who"] != "claude" or not step["files"]:
+        return False
+    try:
+        rel = Path(os.path.abspath(target)).relative_to(Path(os.path.abspath(root))).as_posix()
+    except ValueError:
+        return False
+    return any(rel == f.strip("/") or fnmatch.fnmatch(rel, f) for f in step["files"])
+
+
+def state_setup(root: Path, rd: Path, a) -> int:
+    meta = run_meta(rd)
+    st = setup_status(rd, meta)
+    action = a.slug or "show"
+    if action == "show":
+        out({"setup": st["kind"], "steps": st["steps"], "done": st["done"], "simpler": st["simpler"],
+             "line": setup_line(rd, meta), "next": setup_step_text(rd, st) if st["kind"] == "on" and st["next"]
+             else None})
+        return 0
+    if st["kind"] in ("none", "unstated"):
+        die("this run has nothing to set up by hand (`## Setup` says none, or the spec is from before 0.7.0)")
+    if not meta.get("merged"):
+        die("setup comes after the merge: what isn't built yet can't be set up")
+    rec = meta.setdefault("setup", {})
+    if st["kind"] == "done":
+        die("already set up: the real try worked")
+    if action == "start":
+        if not (a.approved or "").strip():
+            rec.update(state="asked", asked=rec.get("asked") or now())
+            save_meta(rd, meta)
+            die("setting it up needs the user's yes: show them the steps, ask once, then run this again with "
+                '--approved "<their reply>"', 2)
+        rec.update(state="on", started=now(), approved=a.approved.strip())
+        meta.setdefault("log", []).append({"at": now(), "step": f"setup started (user: {a.approved.strip()})"})
+    elif action == "later":
+        rec.update(state="later", later=now())
+        meta.setdefault("log", []).append({"at": now(), "step": "setup left for later" +
+                                           (f" (user: {a.reason})" if a.reason else "")})
+    elif action == "done":
+        if st["kind"] != "on":
+            die("setup hasn't started: ask the user first, then cupid state setup start --approved \"<their reply>\"")
+        step = st["next"]
+        want = (a.text or [None])[0]
+        if not step or want != str(step["n"]):
+            die(f"setup steps go in order: the next one is {step['n'] if step else 'none'}")
+        entry = {"at": now(), "by": step["who"]}
+        if step["who"] == "you":
+            if not (a.approved or "").strip():
+                die(f"step {step['n']} is the user's: run this again with --approved \"<their reply, exactly>\"", 2)
+            entry["words"] = a.approved.strip()
+        elif step["try"]:
+            res = run_cmd(step["check"], root, rd, 120, rd / "setup" / f"try-{step['n']}.out")
+            entry["check"] = {k: res[k] for k in ("run", "exit", "output", "output_sha256")}
+            if res["exit"] != 0:
+                meta.setdefault("log", []).append({"at": now(), "step": f"setup try {step['n']} failed (exit "
+                                                   f"{res['exit']})"})
+                save_meta(rd, meta)
+                die(f"the real try failed (exit {res['exit']}): " + " | ".join(res["tail"][-4:]) +
+                    ". Tell the user what it said; fix what setup can, or leave it for later")
+        else:
+            note = (getattr(a, "note", None) or "").strip()
+            if not note:
+                die(f'say what you did: cupid state setup done {step["n"]} --note "<what you did, no secret in it>"', 2)
+            if SECRET_LIKE.search(note):
+                die("that note looks like it holds a secret. Say what you did and where it went, never the value")
+            entry["note"] = note[:300]
+        rec.setdefault("steps", {})[str(step["n"])] = entry
+        if step["try"]:
+            rec["worked"] = {"at": now(), **({"words": entry["words"]} if "words" in entry else {"check": True})}
+    else:
+        die("cupid state setup [show|start|later|done <n>]", 2)
+    save_meta(rd, meta)
+    st = setup_status(rd, meta)
+    out({"setup": st["kind"], "done": st["done"], "total": st["total"], "line": setup_line(rd, meta),
+         "next": setup_step_text(rd, st) if st["kind"] == "on" and st["next"] else None})
+    return 0
 
 
 def state_finalize(root: Path, rd: Path, a) -> int:
@@ -1916,6 +2097,9 @@ from cupid_verdict import (  # noqa: E402,F401
     SPEC_SECTIONS,
     SIZES,
     spec_section,
+    setup_plan,
+    setup_problems,
+    SECRET_LIKE,
     acceptance_ids,
     spec_shape_problems,
     accept_entries,
@@ -2079,7 +2263,8 @@ def answer_problem(text: str, action: str | None = None) -> str | None:
     no = [x for x in w if x in NO_WORDS or x in LATER_WORDS]
     if no:
         return f"it says \"{no[0]}\""
-    if not any(x in YES_WORDS or (spec and x in SPEC_YES_WORDS) for x in w):
+    step = bool(action and action.startswith("state setup done "))
+    if not any(x in YES_WORDS or (spec and x in SPEC_YES_WORDS) or (step and x in SETUP_DONE_WORDS) for x in w):
         return "it has no yes in it"
     return None
 
@@ -2157,6 +2342,16 @@ def approval_action(a) -> str | None:
     if cmd == "state" and sub == "settings" and a.slug == "set" and len(a.text) == 2 and a.text[0] == "home" \
             and not getattr(a, "project", False):
         return "state settings set home " + a.text[1].replace("\\", "/")
+    if cmd == "state" and sub == "setup" and a.slug == "start":
+        return "state setup start"
+    if cmd == "state" and sub == "setup" and a.slug == "done" and a.text:
+        try:
+            rd = active_run(project_root())
+            step = next((x for x in setup_status(rd)["steps"] if str(x["n"]) == a.text[0]), None) if rd else None
+        except Exception:
+            step = None
+        if step and step["who"] == "you":
+            return f"state setup done {a.text[0]}"
     if cmd == "state" and sub == "skip" and a.slug:
         return f"state skip {a.slug}"
     if cmd == "state" and sub == "rollback" and a.slug:
@@ -2346,13 +2541,14 @@ def main(argv=None) -> int:
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
-                                              "compare"])
+                                              "compare", "setup"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
     s.add_argument("--resume")
     s.add_argument("--status", default="stopped")
     s.add_argument("--reason")
+    s.add_argument("--note", help="setup done: what Claude did for its step, no secret in it")
     s.add_argument("--review")
     s.add_argument("--backlog")
     s.add_argument("--reindexed")
@@ -2442,7 +2638,7 @@ def main(argv=None) -> int:
 # Every Lead turn re-reads its whole context, so a turn saved is the biggest saving there is.
 LEAD_NEXT = {("lock", "verify"), ("verdict", "reuse"), ("state", "init"), ("state", "worktree"), ("state", "preflight"), ("state", "step"),
              ("state", "finalize"), ("state", "merge"), ("state", "rebase"), ("state", "skip"),
-             ("state", "trust"), ("lock", "spec"), ("lock", "touch")}
+             ("state", "trust"), ("lock", "spec"), ("lock", "touch"), ("state", "setup")}
 
 
 def _leads_next(a) -> bool:

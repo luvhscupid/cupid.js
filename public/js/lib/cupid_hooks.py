@@ -10,6 +10,7 @@ import sys
 
 from cupid_cli import (  # defined before cupid_cli imports this module
     CUPID_FILE_NAMES,
+    setup_edit_allowed,
     EDIT_TOOLS,
     LOG_PATTERNS,
     LockTimeout,
@@ -128,6 +129,8 @@ def hook_main_edit(event: dict, root: Path) -> int:
         return block(f"{target.name}: the checks are Test's, verdicts are Test's and {', '.join(sorted(HELPER_FILES))} "
                      "are the helper's. Lead never edits them by hand (I5).")
     if target and in_cupid_folders(target, root):
+        return 0
+    if target and setup_edit_allowed(rd, root, target):  # 0.7.0: the file the current setup step names, after the merge
         return 0
     if idle_hours(rd) >= stale_hours():  # a run left behind by a closed session must not lock the project forever
         print(json.dumps({"systemMessage": f"Cupid.js: run {rd.name} looks abandoned (idle {idle_hours(rd):.0f}h), so "
