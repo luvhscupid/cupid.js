@@ -587,5 +587,12 @@ An outside review of 0.4.16 (8.5/10, F04 confirmed closed) advised no new featur
 - **The record's hash:** each line carries a hash of itself and the line before; the newest goes into the run's seal. A hand-added or dropped line stops every approval; the hook starts a fresh record at the user's next message, so the fix is asking again. Lines from before 0.4.17 carry no hash and never answer a question.
 - **Bash:** a command that names the seal or message folders and redirects anywhere is now refused, which closes `cd <folder> && echo >> x` and a variable that holds the folder (both got through on 0.4.16). The gaps that remain (a computed path, a script file, a base64-decoded command, a path assembled inside Python) are self-tests that pass while open, plus one that forges the record, its chain and the seal's hash together and gets through. Only a seal kept out of the agents' reach closes that, and the user chose not to build one.
 - **Not done:** trust add stays unchecked (it often runs in a terminal before `.cupid/` exists); a yes can't be tied to one of two questions asked at once; word lists can't read every way of saying yes.
-- **Loosenings:** none. The approval rule is stricter; the one new allowance ("later" isn't a no-word) is bounded by needing a recorded question and a yes word.
+- **Loosenings:** none. The approval rule is stricter; the one new allowance ("later" isn't a no-word) is bounded by needing a recorded question and a yes word. (Closed in cycle 28.)
+
+## Cycle 28 (Dec 22, 2026): a deferral never approves (0.4.18)
+
+Checking 0.4.17 showed the one allowance it made: with "later" out of the no-words so "Save for later" could answer /js:think, "ok later", "do it later", "ok nanti" and "ok nanti saja ya" all read as a yes. Reproduced: the new tests fail on 0.4.17.
+
+- **The fix:** deferral words (later, tomorrow, tonight, soon, nanti, besok, lusa, ntar) make a message not a yes, for every action. For the spec freeze alone, the option's own wording ("save for later", "save it for later", "simpan untuk nanti") reads as a yes, and "save" or "simpan" count as yes words there and nowhere else. So "save for later" no longer approves a touch-list widening, and "save for later, do it tomorrow" is still refused.
+- **Loosenings:** none.
 
