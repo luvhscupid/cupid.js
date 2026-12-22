@@ -208,6 +208,9 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(m["plugins"][0]["source"], "./public/js")  # never the private src/ tree
         pub = ROOT / "public" / "js"
         self.assertFalse((pub / "skills" / "evo").exists())
+        named = [str(p.relative_to(pub)) for p in pub.rglob("*") if p.is_file() and "__pycache__" not in p.parts
+                 and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
+        self.assertEqual(named, [])  # the private part's name appears in no public file, the launcher included
         fresh = release.build(Path(tempfile.mkdtemp(prefix="cupid-pub-")) / "js")
         try:
             stale = []

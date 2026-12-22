@@ -42,6 +42,10 @@ def build(out: Path) -> Path:
             shutil.rmtree(p)
         elif p.exists():
             p.unlink()
+    launcher = out / "bin" / "cupid"  # same markers, at the start of a line in the bash launcher
+    lt = launcher.read_text(encoding="utf-8")
+    ls_, le = lt.index("# evo:begin"), lt.index("# evo:end\n") + len("# evo:end\n")
+    launcher.write_text(lt[:ls_] + lt[le:], encoding="utf-8", newline="\n")
     cli = out / "lib" / "cupid_cli.py"
     text = cli.read_text(encoding="utf-8")
     start, end = text.index("    # evo:begin"), text.index("    # evo:end\n") + len("    # evo:end\n")
@@ -70,8 +74,9 @@ def build(out: Path) -> Path:
         "The local-model option is a stub for now: its jobs fall back to Haiku.\n\n"
         "Details: https://github.com/luvhscupid/cupid.js\n\nLicense: MIT (see LICENSE).\n",
         encoding="utf-8", newline="\n")
-    leftovers = [str(p) for p in out.rglob("*") if p.is_file() and p.suffix in (".py", ".json", ".md")
-                 and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
+    # every text file, the launcher (no suffix) included
+    leftovers = [str(p) for p in out.rglob("*") if p.is_file() and (p.suffix in (".py", ".json", ".md", ".sh", "")
+                 or p.parent.name == "bin") and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
     if leftovers:
         sys.exit(f"release: evo code still present in {leftovers}")
     return out
