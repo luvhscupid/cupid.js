@@ -39,7 +39,7 @@ Models do the thinking and the writing, and a small standard-library helper deci
 
 - **Roles** are Claude Code subagents (`src/agents/`): Brain plans, Test locks the checks and judges, Work builds, digger looks things up. Lead is the main session, guided by the `lead` skill.
 - **Modes** are skills the user types (`src/skills/`): `/js:think`, `/js:exec`, `/js:read`, `/js:install`, `/js:doctor`.
-- **The helper** is `src/bin/cupid`, a bash launcher for `src/lib/cupid_cli.py` (with `cupid_doctor.py` for settings and health, `cupid_cache.py` for the read cache and compressor). Standard library only, five commands: `lock`, `verdict`, `state`, `tidy`, `local`.
+- **The helper** is `src/bin/cupid`, a bash launcher for `src/lib/cupid_cli.py`, the entry point (paths, run state, `cupid state`, the seal, approvals). Beside it: `cupid_verdict.py` (`cupid lock`, the ficent code checks, `cupid verdict`), `cupid_hooks.py` (the hook handlers), `cupid_doctor.py` (settings and health) and `cupid_cache.py` (the read cache and compressor). Standard library only, five commands: `lock`, `verdict`, `state`, `tidy`, `local`.
 - **Hooks** (`src/hooks/hooks.json`): `main-edit`, `role-scope` and `folders` on PreToolUse (role-scope also sees Bash), `subagent-stop`, `session-end` and `user-prompt`.
 
 ## Who decides what

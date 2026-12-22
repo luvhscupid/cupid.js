@@ -82,7 +82,7 @@ The hooks watch the edit tools, not Bash, so some of this is caught after the fa
 
 ## Status
 
-Version 0.4.13. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.4.14. All planned stages are built and the self-tests pass (`tools/validate.sh`). Live runs on a real Windows install have reached a verified pass. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 

@@ -2,6 +2,11 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.4.14 (Dec 22, 2026), cycle 24
+- The helper is split into modules: `cupid_verdict.py` (lock, ficent code, verdict) and `cupid_hooks.py` (hook handlers) beside `cupid_cli.py`. No behaviour change; still one `cupid` command.
+- CI runs on macOS too, with a linter and a coverage floor (88%; measured at 91%).
+- A quickstart, an architecture page and this changelog.
+
 ## 0.4.13 (Dec 22, 2026), cycle 23, merge commit cc59ba9
 - `cupid state tokens [run]`: tokens per role, and Lead's tokens per stage from a new timeline written at every role stop. It's the measurement taken before deciding on a fresh Lead per step.
 - `handoff_format` setting (auto, english, yaml, json) for Work's report. The helper reads every format the same way. Auto keeps the current report.

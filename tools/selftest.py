@@ -1420,7 +1420,8 @@ class LiveRun2Tests(unittest.TestCase):
     def test_hooks_and_bash_share_one_data_folder_when_installed(self):
         inst = self.p.tmp / "home" / ".claude" / "plugins" / "cache" / "cupid" / "js" / "9.9.9" / "lib"
         inst.mkdir(parents=True)
-        shutil.copy(SRC / "lib" / "cupid_cli.py", inst / "cupid_cli.py")
+        for f in (SRC / "lib").glob("*.py"):  # the helper is several modules since 0.4.14
+            shutil.copy(f, inst / f.name)
         old = self.p.tmp / "home" / ".claude" / "plugins" / "data" / "js"
         old.mkdir(parents=True)
         (old / "settings.json").write_text('{"trusted": ["/x"]}')
