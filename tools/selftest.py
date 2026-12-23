@@ -526,6 +526,10 @@ class NextAndHandoffTests(unittest.TestCase):
         self.assertIn("the task packet: Task T1 try 1", self.nxt())
         (wt / "src" / "add.py").write_text("def add(a, b):\n    return a * b\n")
         self.p.git("commit", "-qam", "T1 try 1", cwd=wt)
+        self.assertIn("this try already has a commit", self.nxt())  # 0.8.2: no report yet: Work finishes the try
+        (rd / "work").mkdir(exist_ok=True)
+        (rd / "work" / "T1-1.md").write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=wt)}\n"
+                                             "files changed: src/add.py\n")
         self.assertIn("cupid verdict run T1", self.nxt())
         self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["multiplies"])
         self.assertIn("Task T1 try 2", self.nxt())
@@ -557,7 +561,7 @@ class NextAndHandoffTests(unittest.TestCase):
             self.p.git("add", "-A", cwd=wt)
             self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=wt)
             self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
-        self.assertIn("failed 3 tries", self.nxt())
+        self.assertIn("3 tries (D5)", self.nxt())
 
     def test_lessons_collect_what_went_wrong_once_per_run(self):
         rd, wt = self.p.exec_run(fix=False)
@@ -1725,6 +1729,9 @@ class ReviewFixTests(unittest.TestCase):
         (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
         self.assertIn("fresh Work (model haiku, effort low)", nxt())  # uncommitted edits left behind
         self.p.git("commit", "-qam", "T1 try 1: fix add", cwd=wt)
+        (rd2 / "work").mkdir(exist_ok=True)
+        (rd2 / "work" / "T1-1.md").write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=wt)}\n"
+                                              "files changed: src/add.py\n")
         self.assertIn("fresh Test (model opus, effort high)", nxt())
         self.p.cupid("state", "init", "idea", "--mode", "think", "--new", "--force")
         fill_brief(self.p.run)
@@ -5607,6 +5614,24 @@ sys.exit(cupid_cli.main())
         self.assertEqual(end, "merged", steps)
         self.assertFalse([x for x in steps if x.startswith("work")], steps)
 
+    def test_a_deleted_worktree_folder_comes_back_and_an_old_branch_is_named(self):
+        self.start(2)
+        self.work(self.nxt(), {}, {}, {}, {})
+        head = self.p.git("rev-parse", "HEAD", cwd=self.wt)
+        shutil.rmtree(self.wt)
+        self.assertIn("state worktree", self.nxt())
+        r = self.p.cupid("state", "worktree")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.p.git("rev-parse", "HEAD", cwd=self.wt), head)  # Work's commit is still there
+        # a new run that gets an old run's branch name: a clear step, not a Python error
+        self.p.git("worktree", "remove", "--force", str(self.wt))
+        meta = json.loads((self.rd / "run.json").read_text())
+        self.p.edit_meta(self.rd, lambda m: m.pop("branch", None))
+        r = self.p.cupid("state", "worktree")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"the branch {meta['branch']} already exists", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_a_mistake_work_can_fix_goes_back_to_work_even_when_test_says_pass(self):
         """0.8.2: an unused import or a file outside the touch list refused the PASS, and `next` sent a fresh Test for
         ever. Now Work gets its evidence, whatever Test wrote, and the run lands once Work fixes it."""
@@ -5646,7 +5671,8 @@ sys.exit(cupid_cli.main())
         self.start(2)
         end, steps = self.walk(sloppy=99, limit=12)
         self.assertEqual(end, "stopped", steps)
-        self.assertLessEqual(sum(s.startswith("test RUN") for s in steps), 3, steps)
+        # the first run verdict, then three tries at the refused one, then the user
+        self.assertLessEqual(sum(s.startswith("test RUN") for s in steps), 4, steps)
         r = self.p.cupid("state", "step", "decision: go on, one more try (user: go on)")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.sloppy = 0
@@ -6351,6 +6377,23 @@ class PairedReadTests(IntegrityCase):
         self.assertEqual((m["extra_tries"], self.C.fail_locks(m)), ({"T1": 9}, {"T1-8", "T1-9"}))
         self.assertEqual(sum(x["step"] == "note" for x in m["log"]), 9)
 
+
+
+
+class RandomWalkTests(unittest.TestCase):
+    """0.8.2: a fixed handful of the random walks in tools/random_walk.py (roles that pick at random between honest
+    work and the known mistakes). Each must end within its cap of paid steps, land right code once the roles turn
+    honest in time, and never land wrong code. Hundreds more run with `python3 tools/random_walk.py --seeds 0-399`."""
+
+    SEEDS = (0, 6, 17, 25, 29, 32, 37, 58)  # found faults in the first runs; together they cover 1 to 5 tasks, both
+                                           # judging modes, honest and never-right roles, kills and a user's commit
+
+    def test_fixed_seeds(self):
+        import random_walk
+        for seed in self.SEEDS:
+            with self.subTest(seed=seed):
+                _, ok, msg, log = random_walk.one(seed)
+                self.assertTrue(ok, msg + "\n" + " | ".join(log[-10:]))
 
 
 class RefusalOwnerTests(unittest.TestCase):

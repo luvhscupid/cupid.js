@@ -37,8 +37,9 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | a FAIL over unused code in task 2 of a small run | goes to task 2 (0.8.2) |
 | the record lost after the run verdict, recovered with a yes | keeps judging once, no Work, merge (0.8.2) |
 | the helper stopped between its two writes (re-lock, touch, step), after git's worktree, rebase or merge | `next` says to run the same command again, which finishes it with no question (0.8.2) |
+| random walks (`tools/random_walk.py`): 1 to 5 tasks, both modes, roles that pick at random between honest work and every known mistake, a user's commit and stops in the middle | ends within a cap of paid steps; lands right code when the roles turn honest in time; never lands wrong code. Eight seeds in the suite, hundreds by hand (0.8.2) |
 | every walk | fails if `state next` gives the same step twice with nothing changed |
-| replays | 34 bug replays and 25 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
+| replays | 39 bug replays and 25 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
 
 ## Modes
 

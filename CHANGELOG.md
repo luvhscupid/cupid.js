@@ -23,8 +23,18 @@ Integrity and concurrency repairs. No new command, and no change to how a run go
   - A stop during `state rebase`, `state worktree` or `state merge`, right after git's own step: `cupid state next` now says to run it again, and that finishes it.
   - A stop between the helper's two writes (its record, then run.json) asked you to settle it, though running the same command again would do. `cupid state next` now names that command, so an unattended run doesn't stop for it.
   - Smaller: a small run's FAIL over unused code in task 2 sent Work to task 1; a rebase before a task was built sent Test to judge that task, costing it a try; `state merge` run directly didn't refuse a tasks.md edited after the freeze; after a rebase at the end of a run judged task by task, `next` gave no command.
-- `cupid state next` stops and asks you when it would give the same step a third time for the same reason with the code, the plan, the locks and the tries unchanged, whatever else changed. No paid step can repeat for ever. Its repeat warning now compares those, not the files a step writes itself.
-- Known limit: a stop in the middle of `state end` can leave the run ended without its recap.
+- Fixed (the same check, second round on de6eff3, and a new random walk of whole runs):
+  - Two wrong reports in a small run: both fixed, then the repeat limit stopped the healthy run. A changed report now counts as progress.
+  - A commit reworded on the third try: its report fix counted as a fourth try and blocked right code. A report fix is never a try.
+  - Task by task: a fixed report sent Work to build the task again instead of sending Test; "one more try" did nothing after three refused PASSes; a run verdict FAIL stopped for you instead of going to the task it names, within that task's tries.
+  - A new run with an old run's name was called merged with nothing built.
+  - A Test that stopped after running the checks, before its verdict, left the run stuck or sent Work. `next` now asks for a fresh Test.
+  - `next` and `cupid verdict run` counted tries differently, so `next` could send Test to a command that refused. Both count the same now. A report fix is offered only when the code passes, so a failing try isn't charged twice.
+  - Caps for the two loops a budget alone would stop: Work answering BLOCKED again and again (three times, then you're asked, whatever Lead decided), and Work committing without ever writing its report (three times, then you're asked).
+  - A deleted worktree folder comes back on the run's branch, commits and all; a branch left by an earlier run of the same name gets a clear step instead of a Python error; an edited touch or dependency list gets its own next step instead of re-proving the checks.
+- New: `tools/random_walk.py` drives whole runs with roles that pick at random between honest work and the known mistakes (wrong code, wrong report, reworded commit, nothing changed, BLOCKED, no report, a file outside the touch list, unused code, a bad or lenient verdict, your own commit, a stop and rerun), for 1 to 5 tasks in both judging modes, each walk a seed you can replay. Every walk must end within a cap of paid steps, land right code when the roles turn honest in time, and never land wrong code. Eight fixed seeds run in the self-tests.
+- `cupid state next` stops and asks you when a step has been done three times to no effect, with the code, the plan, the locks, Work's reports and the tries unchanged, whatever else changed. Asking `next` again without doing the step doesn't count. No paid step can repeat for ever. Its repeat warning now compares those, not the files a step writes itself.
+- Known limits: a stop in the middle of `state end` can leave the run ended without its recap; a stop during `lock spec` before its first write asks for your yes again; two `lock checks` or two `state worktree` at the same moment end one of them in an error (nothing is damaged).
 
 ## 0.8.1 (Dec 23, 2026), cycle 42
 - A run that went wrong can be replaced without losing its work: `cupid state init <slug> --mode exec --from <run>` starts from that run's commits, and Test judges them again.

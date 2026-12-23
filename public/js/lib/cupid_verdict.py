@@ -894,7 +894,7 @@ def counted_fail(rd: Path, f: Path) -> bool:
         return False
     ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
     probs = ev.get("problems") or []
-    checks_ok = bool(ev.get("checks")) and all(c.get("exit", 0) == 0 for c in ev["checks"].values())
+    checks_ok = C.own_checks_pass(rd, ev, v.get("task"))  # 0.8.2: its own checks; unbuilt tasks' checks fail anyway
     return not (checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM) for x in probs))
 
 
@@ -1991,10 +1991,11 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if task != RUN_TASK:
         fails = counted_fails(rd, task)
         allowed = 3 + extra_tries(meta, sealed, task)
-        if fails >= allowed and not getattr(C._ARGS, "extra_try", False):
+        used = C.task_tries(rd, task)  # 0.8.2: refused PASSes use tries too, with no FAIL verdict to count
+        if (fails >= allowed or used > allowed) and not getattr(C._ARGS, "extra_try", False):
             die(f"{task} has used its {allowed} tries (D5). Ask the user; on their yes: "
                 f"cupid verdict run {task} --extra-try --approved \"<their words>\"")
-        if fails >= allowed:
+        if fails >= allowed or (used >= allowed and getattr(C._ARGS, "extra_try", False)):
             if not getattr(C._ARGS, "approved", None):
                 die("--extra-try needs --approved \"<the user's words>\"", 2)
             grant_try(rd, [task], C._ARGS.approved)
