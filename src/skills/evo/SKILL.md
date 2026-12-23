@@ -15,3 +15,4 @@ A SessionEnd hook records every finished run without a model call, into Cupid's 
 3. Write each proposal to `evo/proposals/<NNN>.md`: the problem, the evidence (run ids), the patch as a diff to Cupid.js, the risk, and whether it touches an invariant. Invariant changes are flagged **RED**.
 4. Evo may never loosen a guardrail or lower the bar because something keeps failing. Find another allowed way.
 5. Ask the user GO or NO per proposal. GO runs the patch through /js:exec on a branch of the Cupid.js repo. Nothing changes otherwise.
+6. When the proposals are written, run `cupid state evo done <run ids you covered>` (no ids: every due run). It clears them from `evo/due.json`, so `cupid state next` stops saying an analysis is due. `cupid state evo due` lists what's due.

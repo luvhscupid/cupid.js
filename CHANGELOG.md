@@ -2,7 +2,10 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.7.2 (Dec 23, 2026), cycle 39
+## 0.7.3 (Dec 23, 2026), cycle 40
+- Auto-Adapt now does something: with it on, your saved preferences reach Lead at the start of a run and of each session, and Brain when it plans (newest first, ten at most). Before, they were saved and never read. With it off, they're kept but not applied. A preference still can't touch a check, verdict, lock or approval, and a line edited by hand that tries to is dropped.
+
+## 0.7.2 (Dec 23, 2026), cycle 39, merge commit 57b8b87
 Cupid.js asks you less often.
 - The yes that freezes a revised plan also covers re-locking its checks: one change, one question. A re-lock with no new plan still asks.
 - A clear yes with a side remark counts ("keep everything, the hotkey can change later, freeze then start"). "No", "wait", "don't", "except", anything after "but" that isn't a side remark, and a yes that is itself put off ("ok later") still don't.

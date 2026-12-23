@@ -729,3 +729,14 @@ The user asked why Cupid.js keeps asking for input. Reading parts of two real ru
 - **Weaker:** a side remark can quietly narrow a yes (a later-word clause is taken as a remark, not a condition), and one plain yes answers every question asked together even if the user meant one. Both are in the threat model. Everything that needs a yes still needs one.
 - **Tested:** 5 new self-tests, each failing with its rule reverted (relock cover, questions together, the spent-answer rule, side remarks, deferred yes).
 
+## Cycle 40 (Dec 23, 2026): what Cupid learns has to reach the run (0.7.3)
+
+The user asked whether /js:evo and Auto-Adapt really work. Reading the code at 57b8b87: both stored data and nothing used it. The existing tests only checked storage, so they passed.
+
+- **Auto-Adapt:** `cupid state adapt add` wrote preferences that no skill, agent file or helper output ever read; a preference added in a test appeared in none of `cupid state next`, `cupid state`, state.md or a hook's output. Now, with Auto-Adapt on, `active_prefs` (project then global, newest first, at most 10 and 800 characters, filtered again by the protections pattern so a hand-edited line can't slip one in) goes to Lead in `cupid state init` and `cupid state next`, and to Brain as the run's `prefs.md`, which the Brain steps list in their paths. Lead's and Brain's files say to follow them in how they talk and plan, never in what a check, verdict, lock, approval or step does. Off: nothing is applied and a resumed run's `prefs.md` is removed.
+- **Evo (private build):** records were written and `evo/due.json` was marked, but nothing told the user, and nothing cleared it after an analysis. Now `cupid state next` adds one line to its `note` while runs are due (the lead skill already passes a note on once), and `cupid state evo done [<run> ...]` clears what an analysis covered, logged in `evo/analysed.json`. /js:evo stays typed only and proposals still need GO.
+- **Release:** the private parts now sit in three `# evo:begin` blocks in `cupid_cli.py`, so `tools/release.py` strips every block as whole lines and refuses to build if a marker is left. The public build has no `state evo` command (a test runs it and gets "invalid choice").
+- **Tested:** 4 new self-tests check delivery, not storage: the preference text reaches Lead's init line, `cupid state next` and Brain's `prefs.md`, a protection added by hand doesn't, the cap holds, Auto-Adapt off applies nothing, a due analysis shows in Lead's note and clears after `evo done`, and the public build has no evo command. Mutating the filter or the clearing makes them fail.
+- **Not proven without a real run:** that Lead and Brain actually change how they talk or plan when they read a preference (a model's behaviour, not checkable here), and that a real /js:evo analysis then runs `evo done`.
+- **Loosenings:** none.
+

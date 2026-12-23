@@ -2,7 +2,7 @@
 """Build the public Cupid.js plugin from src/ (decision D7: the public build has no evo code).
 
 Usage: python3 tools/release.py [out_dir]   (default: public/js, which the marketplace serves)
-Removes skills/evo/, lib/cupid_evo.py and the evo block in cupid_cli.py. The SessionEnd hook stays:
+Removes skills/evo/, lib/cupid_evo.py and every evo block in cupid_cli.py. The SessionEnd hook stays:
 in the public build it only records Lead's token use.
 """
 import json
@@ -48,8 +48,13 @@ def build(out: Path) -> Path:
     launcher.write_text(lt[:ls_] + lt[le:], encoding="utf-8", newline="\n")
     cli = out / "lib" / "cupid_cli.py"
     text = cli.read_text(encoding="utf-8")
-    start, end = text.index("    # evo:begin"), text.index("    # evo:end\n") + len("    # evo:end\n")
-    cli.write_text(text[:start] + text[end:], encoding="utf-8", newline="\n")
+    blocks = re.compile(r"^[ \t]*# evo:begin\b.*?^[ \t]*# evo:end[^\n]*\n", re.M | re.S)  # every block, whole lines
+    if not blocks.search(text):
+        sys.exit("release: no evo block found in cupid_cli.py")
+    text = blocks.sub("", text)
+    if "evo:begin" in text or "evo:end" in text:
+        sys.exit("release: an evo marker is left in cupid_cli.py")
+    cli.write_text(text, encoding="utf-8", newline="\n")
     plugin_file = out / ".claude-plugin" / "plugin.json"
     plugin = json.loads(plugin_file.read_text(encoding="utf-8"))
     plugin["description"] = plugin["description"].replace(", /js:evo", "")
