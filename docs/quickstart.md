@@ -44,7 +44,7 @@ Leave the other roles on `auto` in `/js:doctor`. If Codanna is installed, give t
 What happens, in order:
 
 1. Lead writes your words into the brief, and Brain turns them into a short spec with checkable criteria.
-2. Lead asks you to freeze the spec, and you say yes in your own words. Only a reply to that question counts, and only a plain yes ("yes", "ok freeze it"; not "ok later"). Lead copies your words into the lock.
+2. Lead asks you to freeze the spec, and you say yes in your own words. Only a reply to that question counts, and only a yes ("yes", "ok freeze it", "freeze it, the hotkey can change later"; not "ok later" or "wait"). Lead copies your words into the lock.
 3. Test writes the acceptance checks and proves they fail on the code as it is now (red first).
 4. Work makes the change in a separate worktree and commits it, with a test of its own. For Python and JavaScript the helper checks that test fails on the old code.
 5. The helper runs the checks and records the evidence. Test judges it.

@@ -344,6 +344,19 @@ def lock_checks(root: Path, rd: Path, force: bool) -> int:
     return _lock_checks(root, rd, force)
 
 
+def relock_covered(rd: Path) -> str | None:
+    """The user's words that froze the spec again after the checks were locked (0.7.2). Re-locking the checks for
+    the spec the user has just approved needs no second yes for the same change; a re-lock with no new freeze still
+    asks. Runs from before 0.7.2 compare the two locks' times."""
+    lockf, specf = rd / "accept.lock", rd / "spec.lock"
+    sl = read_json(specf, {}) or {}
+    if not lockf.exists() or not specf.exists() or not str(sl.get("approved", "")).strip():
+        return None
+    under = run_meta(rd).get("accept_spec_at")
+    newer = (under != sl.get("at")) if under else specf.stat().st_mtime > lockf.stat().st_mtime
+    return str(sl["approved"]) if newer else None
+
+
 def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     """Lock Test's checks, after proving them red-first on the base tree (spec 6)."""
     lockf = rd / "accept.lock"
@@ -451,6 +464,7 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
                                                "head": meta.get("base"), "checks": base_runs, "at": now()})
     lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
     meta["accept_lock"] = sha256_file(lockf)
+    meta["accept_spec_at"] = (read_json(rd / "spec.lock", {}) or {}).get("at")  # which freeze these checks serve
     save_meta(rd, meta)
     seal_file(rd, "accept.lock", lockf)
     seal_file(rd, "evidence", rd / "evidence" / "base.json")
@@ -1954,11 +1968,14 @@ def cmd_lock(a) -> int:
         out(lock)
         return 0
     if a.what == "checks":
-        if a.force and not (a.approved or "").strip():  # replacing the oracle after Work started is the user's call
-            die('re-locking the checks needs the user\'s yes: cupid lock checks --force --approved "<their words>"',
-                code=2)
+        covered = relock_covered(rd) if a.force else None
+        if a.force and not (a.approved or "").strip() and not covered:  # replacing the oracle is the user's call
+            die('re-locking the checks needs the user\'s yes: cupid lock checks --force --approved "<their words>" '
+                "(no second yes is needed right after the user froze a revised spec)", code=2)
         if a.force:
-            log_step(rd, f"decision: checks re-locked (user: {a.approved.strip()[:120]})")
+            words = (a.approved or "").strip() or covered
+            log_step(rd, f"decision: checks re-locked (user: {words[:120]}"
+                     + ("; the yes that froze the revised spec" if not (a.approved or "").strip() else "") + ")")
         return lock_checks(root, rd, a.force)
     if a.what == "touch":
         return lock_touch(root, rd, a)

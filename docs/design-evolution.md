@@ -717,3 +717,15 @@ The user said yes to letting Claude start /js:read and /js:doctor after their ye
 - **Tested:** the skills test now holds read and doctor to the startable rules, install and evo to typed only, and doctor to the look-only rule.
 - **Loosenings:** none to any gate. Who may start two read-only modes widened, on the user's yes.
 
+## Cycle 39 (Dec 23, 2026): asking less (0.7.2)
+
+The user asked why Cupid.js keeps asking for input. Reading parts of two real runs (win-picker, clip-drop) against the code found three causes, and the user added that Lead itself should handle this better.
+
+- **One change, two yeses:** a mid-run spec revision needed a yes for `cupid lock spec` and another for `cupid lock checks --force`, for the same change. Now the re-lock needs no second yes when the spec was frozen again after the checks were locked: `run.json` records which freeze the checks serve (`accept_spec_at`), and the re-lock logs the yes that froze the revised spec. A re-lock with no new freeze still asks.
+- **Normal answers refused:** any "later" or "but" anywhere refused a yes ("keep everything, hotkey can be change later, freeze then start" was refused for "later"; reproduced on 0.7.1). The check now reads clauses: a later-word counts as a side remark only in a clause of its own with no yes word and at least two other words. Still refused: every no-word ("no", "wait", "don't", "jangan", "tunggu"), a condition ("except", "unless", "instead", "without", "kecuali"), anything after "but"/"tapi" that isn't such a side remark ("yes but rename it first"), a deferred yes ("ok later", "yes, later", "gas lusa", "ship it tomorrow"). The 0.4.17 and 0.4.18 tests pass unchanged.
+- **Questions one at a time:** a spent answer was spent for everything. Now one reply can answer every question put to the user together (no message of theirs between the questions being recorded), never the same question twice, never a question asked after one it answered. Lead's skill says to put waiting questions in one numbered message.
+- **Asking before a clean merge:** the skill only asks when flags are listed, but nothing said plainly not to ask otherwise. `cupid state next` now says "no question for the user" for a clean merge, and the lead and exec skills say a clean run merges without asking.
+- **Lead stopping for mechanical steps:** a new "Asking less" section lists what Lead does itself (steps and fixes the helper names, retries inside the budget, a lost role started again, the covered re-lock) and what is the user's (what a helper says needs a yes, a real choice).
+- **Weaker:** a side remark can quietly narrow a yes (a later-word clause is taken as a remark, not a condition), and one plain yes answers every question asked together even if the user meant one. Both are in the threat model. Everything that needs a yes still needs one.
+- **Tested:** 5 new self-tests, each failing with its rule reverted (relock cover, questions together, the spent-answer rule, side remarks, deferred yes).
+

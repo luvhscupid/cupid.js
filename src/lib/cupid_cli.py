@@ -834,7 +834,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if gap is not None:
         return ("Test's spec check found a SPEC_GAP (verdict/spec-check.json): " + (gap or "see the file") + ". "
                 f"Brain ({role_pick(root, 'brain', micro=meta.get('mode') == 'exec')}) revises the spec, you show the user what changed and get a yes, "
-                f"then {LOCK_SPEC}, then a fresh Test ({role_pick(root, 'test', size=run_size(rd))})" + alerts, r("verdict/spec-check.json", "spec.md"))
+                f"then {LOCK_SPEC}, then a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) (a re-lock of the checks after that freeze needs no second yes)" + alerts, r("verdict/spec-check.json", "spec.md"))
     if not (rd / "accept.lock").exists():
         return (f"start a Test ({role_pick(root, 'test', size=run_size(rd))}): pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
@@ -910,7 +910,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if flags:
         return ("before the merge, tell the user these flags and merge only on their yes: " + "; ".join(flags[:4])
                 + ". Then cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
-    return "cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
+    return ("cupid state merge (no question for the user: the checks passed and nothing is flagged)" + alerts,
+            r(f"verdict/{lv[RUN_TASK].name}"))
 
 
 # Write less (0.6.0): Cupid's own checklist, asked in the order a weak model can follow. It shapes how code is
@@ -2097,6 +2098,7 @@ from cupid_verdict import (  # noqa: E402,F401
     SPEC_SECTIONS,
     SIZES,
     spec_section,
+    relock_covered,
     setup_plan,
     setup_problems,
     SECRET_LIKE,
@@ -2232,6 +2234,10 @@ NO_WORDS = {"no", "nope", "nah", "not", "never", "stop", "wait", "cancel", "hold
 LATER_WORDS = {"later", "tomorrow", "tonight", "soon", "nanti", "besok", "lusa", "ntar", "entar", "nantinya"}
 SAVE_FOR_LATER = re.compile(r"\b(save|simpan)( it| aja| saja| dulu)? (for|untuk|buat) (later|nanti)\b")
 SPEC_YES_WORDS = {"save", "simpan"}  # only an answer to the spec question
+SOFT_JOINS = {"but", "tapi"}  # 0.7.2: not a no by itself; what follows must be a side remark
+CONDITION_WORDS = {"except", "unless", "instead", "without", "kecuali"}  # a yes with these approves something else
+FILLER_WORDS = {"it", "aja", "saja", "dulu", "ya", "yah", "deh", "dong", "just", "maybe", "the", "a", "an", "can",
+                "be", "is", "will", "bisa"}
 
 
 def prompts_path(root: Path) -> Path:
@@ -2252,21 +2258,58 @@ def _words(text: str) -> list[str]:
 
 
 def answer_problem(text: str, action: str | None = None) -> str | None:
-    """None when a whole message reads as a yes to `action`: a yes word, no no-word or deferral, no question, not
-    an essay. Strict on purpose: a message that only half reads as a yes is refused and Lead asks again in one line."""
+    """None when a whole message reads as a yes to `action`: a yes word, no no-word, no condition, no deferral of
+    the yes itself, no question, not an essay. Since 0.7.2 a side remark counts ("yes, the hotkey can change later",
+    "yes but the colour can change later"): a later-word in a clause of its own that has no yes word and says
+    something. A yes that is itself deferred ("ok later", "yes, tomorrow"), anything after "but" that isn't such a
+    remark ("yes but rename it first"), a condition ("except", "unless") and every no-word ("no", "wait", "don't")
+    are still refused, and Lead asks again in one line."""
     spec = action == "lock spec"
-    w = _words(SAVE_FOR_LATER.sub("save", text) if spec else text)
+    step = bool(action and action.startswith("state setup done "))
+    body = re.sub(r"[\"'`“”‘’]", "", text.lower())  # "don't" reads as "dont", a no-word
+    body = SAVE_FOR_LATER.sub("save", body) if spec else body
+    w = _words(body)
+
+    def yes(word):
+        return word in YES_WORDS or (spec and word in SPEC_YES_WORDS) or (step and word in SETUP_DONE_WORDS)
     if "?" in text:
         return "it's a question, not an answer"
     if len(w) > ANSWER_WORDS:
         return f"it's longer than {ANSWER_WORDS} words, so it isn't a plain yes"
-    no = [x for x in w if x in NO_WORDS or x in LATER_WORDS]
+    no = [x for x in w if x in NO_WORDS and x not in SOFT_JOINS and x not in CONDITION_WORDS]
     if no:
         return f"it says \"{no[0]}\""
-    step = bool(action and action.startswith("state setup done "))
-    if not any(x in YES_WORDS or (spec and x in SPEC_YES_WORDS) or (step and x in SETUP_DONE_WORDS) for x in w):
+    cond = [x for x in w if x in CONDITION_WORDS]
+    if cond:
+        return f"it adds a condition (\"{cond[0]}\")"
+    if not any(yes(x) for x in w):
         return "it has no yes in it"
+    for after_but, clause in _clauses(body):
+        cw = _words(clause)
+        later = [x for x in cw if x in LATER_WORDS]
+        if later:
+            content = [x for x in cw if x not in LATER_WORDS and x not in FILLER_WORDS and not yes(x)]
+            if any(yes(x) for x in cw) or len(content) < 2:
+                return f"it says \"{later[0]}\""  # the yes itself is put off
+        elif after_but and cw:
+            return f"it adds something after \"but\": \"{clause.strip()[:40]}\""
     return None
+
+
+def _clauses(text: str) -> list[tuple[bool, str]]:
+    """(comes after but/tapi, clause) for each part of a message, split at punctuation and joining words."""
+    parts, after = [], False
+    for piece in re.split(r"([,;.!\n]|\b(?:but|tapi|and|then|lalu|terus|trus)\b)", text):
+        if piece is None:
+            continue
+        joiner = piece.strip().lower()
+        if joiner in SOFT_JOINS:
+            after = True
+        elif joiner in ("and", "then", "lalu", "terus", "trus") or re.fullmatch(r"[,;.!\n]?", piece.strip()):
+            after = after and joiner in ("", ",")  # "but x, y" keeps y with x; a full stop ends it
+        elif piece.strip():
+            parts.append((after, piece))
+    return parts
 
 
 def _entry_hash(prev: str, at: str, text: str) -> str:
@@ -2330,6 +2373,12 @@ def approval_action(a) -> str | None:
     if cmd == "lock" and sub == "spec" and not getattr(a, "verify", False):
         return "lock spec"
     if cmd == "lock" and sub == "checks" and getattr(a, "force", False):
+        try:  # 0.7.2: right after the user froze a revised spec, their yes covers re-locking its checks
+            rd = active_run(project_root())
+            if rd and relock_covered(rd) and not (getattr(a, "approved", None) or "").strip():
+                return None
+        except Exception:
+            pass
         return "lock checks --force"
     if cmd == "lock" and sub == "skill" and getattr(a, "adopt", None) and a.path:
         return "lock skill --adopt " + a.path.strip()
@@ -2447,7 +2496,11 @@ def approval_problem(root: Path, words: str, action: str | None = None) -> tuple
                  "this again with their reply." if before else
                  f"\"{words[:80]}\" isn't in any message the user sent since Cupid asked about \"{action}\". Quote "
                  "their reply exactly, as whole words (or ask them first)."), None)
-    fresh = [e for e in found if e["h"] not in used]
+    # 0.7.2: one reply can answer every question that was put to the user together (no message of theirs between
+    # them, so they saw them all at once); never the same question twice, nor a question asked after it.
+    spent = asks.get("spent", [])
+    fresh = [e for e in found if e["h"] not in used and not any(
+        x.get("h") == e["h"] and (x.get("action") == action or x.get("after") != ask.get("after")) for x in spent)]
     if not fresh:
         return (f"that reply already answered an earlier question; each yes counts once. Ask the user about "
                 f"\"{action}\" in one line.", None)
@@ -2464,7 +2517,8 @@ def use_answer(root: Path, action: str, h: str) -> None:
     run = _run_name(root)
 
     def ch(d):
-        d["used"] = (d.get("used", []) + [h])[-PROMPT_KEEP * 2:]
+        ask = next((x for x in d.get("asks", []) if x.get("action") == action and x.get("run") == run), {})
+        d["spent"] = (d.get("spent", []) + [{"h": h, "action": action, "after": ask.get("after", "")}])[-PROMPT_KEEP * 2:]
         d["asks"] = [x for x in d.get("asks", []) if not (x.get("action") == action and x.get("run") == run)]
     try:
         update_json(asks_path(root), ch)
