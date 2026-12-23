@@ -500,7 +500,7 @@ class NextAndHandoffTests(unittest.TestCase):
         self.p.write_verdict(rd, wt)
         self.assertIn("cupid verdict run RUN", self.nxt())
         self.p.write_verdict(rd, wt, task="RUN")
-        self.assertEqual(self.nxt(), "cupid state merge")
+        self.assertTrue(self.nxt().startswith("cupid state merge"))
         self.p.cupid("state", "merge")
         self.assertIn("finalize (report only", self.nxt())
         self.assertEqual(self.p.cupid("state", "finalize", "--skip").returncode, 0)
@@ -1563,7 +1563,7 @@ class RunVerdictReuseTests(unittest.TestCase):
         code, out = self.p.verdict()
         self.assertEqual(code, 0, out)
         self.assertIn("checks passed", out["detail"])
-        self.assertEqual(self.nxt(), "cupid state merge")
+        self.assertTrue(self.nxt().startswith("cupid state merge"))
         self.assertTrue((self.rd / "evidence" / "RUN-1.json").exists())  # the helper still ran every check
 
     def test_a_one_byte_change_means_a_fresh_test(self):
@@ -3491,6 +3491,89 @@ class SetupStageTests(unittest.TestCase):
         flag.write_text("x")
         self.assertEqual(self.p.cupid("state", "setup", "done", "1").returncode, 0)
         self.assertIn("its check passed", json.loads(self.p.cupid("state", "setup").stdout)["line"])
+
+
+class AskLessTests(unittest.TestCase):
+    """0.7.2: Cupid.js asked the user more often than it needed to. One yes for a revised spec and its re-lock, a
+    clear yes with a side remark, one reply for questions asked together, and a clean run merges without asking.
+    Every no, wait, don't, condition and deferred yes still blocks."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def freeze_with(self, reply):
+        self.p.cupid("lock", "spec")
+        self.say(reply)
+        return self.p.cupid("lock", "spec", "--approved", reply)
+
+    def test_a_clear_yes_with_a_side_remark_counts(self):
+        for reply in ["keep everything, hotkey can be change later, freeze then start",
+                      "yes but hotkey can change later", "iya, warnanya bisa diganti nanti, lanjut"]:
+            with self.subTest(reply=reply):
+                self.p.cupid("state", "init", "x", "--mode", "exec", "--new", "--force")
+                self.p.write_spec(self.p.run)
+                r = self.freeze_with(reply)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_no_a_condition_or_a_deferred_yes_still_blocks(self):
+        for reply in ["yes but don't touch the readme", "yes except the readme", "yes, later", "ok later",
+                      "wait", "no", "yes but rename it first", "ship it tomorrow", "iya tapi jangan dulu"]:
+            with self.subTest(reply=reply):
+                self.p.cupid("state", "init", "x", "--mode", "exec", "--new", "--force")
+                self.p.write_spec(self.p.run)
+                self.assertEqual(self.freeze_with(reply).returncode, 2, reply)
+                self.assertFalse((self.p.run / "spec.lock").exists())
+
+    def test_the_yes_that_freezes_a_revised_spec_covers_its_re_lock(self):
+        rd, wt = self.p.exec_run(fix=False)
+        self.assertNotEqual(self.p.cupid("lock", "checks", "--force").returncode, 0)  # no new freeze: still asks
+        spec = (rd / "spec.md").read_text().replace("## Risks\nnone", "## Risks\nthe sum can overflow nothing")
+        (rd / "spec.md").write_text(spec)
+        self.assertEqual(self.freeze_with("yes, freeze the new plan").returncode, 0)
+        r = self.p.cupid("lock", "checks", "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = " ".join(e["step"] for e in json.loads((rd / "run.json").read_text())["log"])
+        self.assertIn("the yes that froze the revised spec", log)
+        self.assertIn("yes, freeze the new plan", log)
+        self.assertNotEqual(self.p.cupid("lock", "checks", "--force").returncode, 0)  # that yes is spent on it
+
+    def test_one_reply_answers_the_questions_asked_together_and_no_others(self):
+        self.p.cupid("state", "init", "x", "--mode", "exec")
+        self.p.write_spec(self.p.run)
+        self.p.cupid("lock", "touch", "docs/a.md")  # two questions, put to the user in one message
+        self.p.cupid("lock", "touch", "docs/b.md")
+        self.say("yes")
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "yes").returncode, 0)
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/b.md", "--approved", "yes").returncode, 0)
+        self.p.cupid("lock", "touch", "docs/c.md")  # asked after the reply: it can't answer this one
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/c.md", "--approved", "yes").returncode, 2)
+        self.p.cupid("lock", "touch", "docs/a.md")  # the same question again isn't answered twice
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/a.md", "--approved", "yes").returncode, 2)
+        self.p.cupid("lock", "touch", "docs/d.md")  # asked, then the user writes about something else
+        self.say("let me think about the layout")
+        self.p.cupid("lock", "touch", "docs/e.md")  # a newer question
+        self.say("ok")
+        self.assertEqual(self.p.cupid("lock", "touch", "docs/e.md", "--approved", "ok").returncode, 0)
+        r = self.p.cupid("lock", "touch", "docs/d.md", "--approved", "ok")  # that ok answered e, asked after d
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("each yes counts once", r.stderr)
+
+    def test_a_clean_run_merges_without_a_question_and_flags_still_ask(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.assertTrue(nxt.startswith("cupid state merge"))
+        self.assertIn("no question for the user", nxt)
+        lead = (SRC / "skills" / "lead" / "SKILL.md").read_text()
+        self.assertIn("With no flags, `cupid state next` says `cupid state merge`: run it without asking", lead)
+        self.assertIn("merge only on their yes", lead)
 
 
 class AdversarialTests(unittest.TestCase):

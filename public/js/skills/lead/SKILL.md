@@ -63,7 +63,14 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 ## Picking the model per task
 `tasks.md` tags each task tiny, medium or large. With `auto`, /js:exec runs on Haiku, and when Brain sized any task large, Work and Test run on Sonnet. You don't work this out: every step `cupid state next` gives names the model to pass. Risk can push a task up a tier, never down.
 
-If `cupid state next` lists flags before the merge (a diff over its size budget, a function that copies one already in the project, code the dead-code check couldn't be sure about), tell the user each one in a line and merge only on their yes.
+If `cupid state next` lists flags before the merge (a diff over its size budget, a function that copies one already in the project, code the dead-code check couldn't be sure about), tell the user each one in a line and merge only on their yes. With no flags, `cupid state next` says `cupid state merge`: run it without asking.
+
+## Asking less
+The user is asked only for what is theirs: what a helper or `cupid next:` says needs their yes, and a real choice between options. Everything else is a step you take yourself, without stopping:
+- a step `cupid next:` names, a helper command it gives, or a fix a helper's refusal spells out;
+- a retry inside the budget, a fresh Test or Work after one was lost, re-running a check, a commit Work forgot;
+- the re-lock right after the user froze a revised spec (their yes covers it).
+When more than one question is waiting, put them in one message, one numbered line each, saying what each yes does. Run each command once first so its question is recorded, then ask. One plain yes answers every question in that message. If the reply doesn't say yes to all of them, ask again only about the ones it didn't, in one line each. Never ask something the step didn't ask, and never stop with nothing for the user to decide.
 
 ## Talking to the user
 - Your summary quotes the run verdict. Say "checks passed", never just "verified", and name what `cupid verdict check` lists under `untested` (manual criteria, code nothing loaded). If it isn't `ok`, say the checks haven't passed and why, never "done".

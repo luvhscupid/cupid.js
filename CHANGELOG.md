@@ -2,11 +2,19 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.7.1 (Dec 22, 2026), cycle 38
+## 0.7.2 (Dec 23, 2026), cycle 39
+Cupid.js asks you less often.
+- The yes that freezes a revised plan also covers re-locking its checks: one change, one question. A re-lock with no new plan still asks.
+- A clear yes with a side remark counts ("keep everything, the hotkey can change later, freeze then start"). "No", "wait", "don't", "except", anything after "but" that isn't a side remark, and a yes that is itself put off ("ok later") still don't.
+- When Lead has several questions, it asks them in one message, and one yes answers them all. A question asked after your reply is never answered by it.
+- A run whose checks passed and that has nothing flagged merges without asking; flags are still shown first and need your yes.
+- Lead does the mechanical steps itself (a retry inside the budget, a lost role started again, a check run again) instead of stopping to ask.
+
+## 0.7.1 (Dec 23, 2026), cycle 38, merge commit 2e7a25a
 - Claude can start `/js:read` and `/js:doctor` right after you say yes, as it can `/js:think` and `/js:exec`. Never on its own. A yes to run doctor is a yes to look: trusting a folder, installing a tool, moving the home and every other change still need your own ask. `/js:install` stays typed only.
 
 ## 0.7.0 (Dec 23, 2026), cycle 37, merge commit 1cabf2a
-macOS untested: GitHub had no Mac machine for its CI job in three tries; Linux and Windows passed.
+macOS untested at merge: GitHub had no Mac machine for its CI job in three tries; Linux and Windows passed. Its code passed on macOS with 0.7.1.
 Built isn't set up.
 - Every spec has a `## Setup` section: what you'd still do by hand to get the result working (accounts, keys, sign-ins, terms, app settings, a first real try), each step marked as Claude's or yours, the real try last, and a simpler option when the service is what causes the steps. `none` is fine. The lock refuses a spec without it, or with a step that looks like it holds a secret.
 - Lead shows the setup beside the criteria before you approve, so you can pick something simpler.
