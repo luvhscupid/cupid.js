@@ -183,16 +183,23 @@ class Project:
             self.git("commit", "-qam", "T1: fix add", cwd=wt)
         return rd, wt
 
-    def set_judge(self, rd, judge):
-        """A test's way to pick the judging mode: in run.json and in the helper's own record, which decides (0.8.1)."""
+    def edit_meta(self, rd, change, seal_change=None):
+        """A test standing in for the helper: edit run.json and record it in the helper's own record, as every helper
+        write does (0.8.1). A test of tampering edits run.json without this."""
         m = json.loads((rd / "run.json").read_text())
-        m["judge"] = judge
+        change(m)
         (rd / "run.json").write_text(json.dumps(m))
         for sf in self.tmp.rglob("seals/*.json"):
             sd = json.loads(sf.read_text())
             if sd.get("run") == rd.name:
-                sd["judge"] = judge
+                sd["run_json"] = cupid_sha(rd / "run.json")
+                if seal_change:
+                    seal_change(sd)
                 sf.write_text(json.dumps(sd))
+
+    def set_judge(self, rd, judge):
+        """A test's way to pick the judging mode: in run.json and in the helper's own record, which decides (0.8.1)."""
+        self.edit_meta(rd, lambda m: m.__setitem__("judge", judge), lambda sd: sd.__setitem__("judge", judge))
 
     def evidence(self, task="T1"):
         r = self.cupid("verdict", "run", task)
@@ -916,7 +923,7 @@ class VerdictTests(unittest.TestCase):
         (rd / "work" / "T1-1.md").write_text("commit: 0000000\nfiles changed: src/add.py\n")
         reasons = self.p.reasons(self.p.write_verdict(rd, wt))
         self.assertIn("declares no dependencies", reasons)
-        self.assertIn("Work reported commit 0000000", reasons)
+        self.assertIn("names commit 0000000", reasons)
         (rd / "deps.txt").write_text("leftpad (pip): approved by the user\n")
         self.p.work_report(rd, wt, n=1)
         self.assertIn("deps.txt changed after the spec was frozen", self.p.reasons(self.p.write_verdict(rd, wt)))
@@ -2164,9 +2171,7 @@ class Round2Tests(unittest.TestCase):
 
     def test_a_lost_worktree_record_is_repaired(self):
         rd, wt = self.p.exec_run()
-        meta = json.loads((rd / "run.json").read_text())
-        meta.pop("branch")
-        (rd / "run.json").write_text(json.dumps(meta))
+        self.p.edit_meta(rd, lambda m: m.pop("branch"))  # lost by the helper itself (a crash), so recorded as its own
         self.assertEqual(self.p.cupid("state", "worktree").returncode, 0)
         self.assertTrue(json.loads((rd / "run.json").read_text()).get("branch", "").startswith("cupid/"))
 
@@ -2282,9 +2287,7 @@ class DoctorTests(unittest.TestCase):
         (rd / "spec.md").write_text("Requires /js:exec\n\n# Login fix\n")
         for name, task, verdict in (("T1-1", "T1", "FAIL"), ("T1-2", "T1", "PASS"), ("RUN-1", "RUN", "PASS")):
             (rd / "verdict" / f"{name}.json").write_text(json.dumps({"task": task, "verdict": verdict}))
-        meta = json.loads((rd / "run.json").read_text())
-        meta["merged"] = True
-        (rd / "run.json").write_text(json.dumps(meta))
+        self.p.edit_meta(rd, lambda m: m.__setitem__("merged", True))
         self.j("end", "--status", "passed")
         text = (rd / "recap.md").read_text()
         for bit in ("We built Login fix.", "Test caught 1 failing try on T1 and Work fixed it.", "it's merged"):
@@ -2450,7 +2453,8 @@ class Round3Tests(unittest.TestCase):
         meta = json.loads((rd / "run.json").read_text())
         meta.pop("schema_version")
         (rd / "run.json").write_text(json.dumps(meta))
-        self.assertEqual(self.p.verdict(rd / "verdict" / "T1-1.json")[0], 0)  # the seal is still there: fine
+        # 0.8.1: the whole run.json is sealed, so the edit itself is caught, not only its effect
+        self.assertIn("run.json was changed outside the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
         shutil.rmtree(self.p.data / "seals")
         self.assertIn("helper's own record of this run", self.p.reasons(rd / "verdict" / "T1-1.json"))
 
@@ -2474,7 +2478,7 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(json.loads((rd / "run.json").read_text())["schema_version"], 1)
         meta = json.loads((rd / "run.json").read_text())
         meta.pop("schema_version")
-        (rd / "run.json").write_text(json.dumps(meta))
+        self.p.edit_meta(rd, lambda m: m.pop("schema_version"))  # a run.json as an old version wrote it
         r = json.loads(self.p.cupid("state", "migrate").stdout)
         self.assertEqual(r["migrated"], [f"{rd.name}: schema 1"])
         self.assertEqual(json.loads((rd / "run.json").read_text())["schema_version"], 1)
@@ -5190,9 +5194,11 @@ class LiteralWalkTests(unittest.TestCase):
     def nxt(self):
         r = self.p.cupid("state", "next")
         self.assertEqual(r.returncode, 0, r.stderr)
-        return json.loads(r.stdout)["next"]
+        res = json.loads(r.stdout)
+        self.assertNotIn("repeat", res, f"`state next` gave the same step twice with nothing changed: {res['next'][:200]}")
+        return res["next"]
 
-    def work(self, text, wrong, blocked, lie, stop_before_report):
+    def work(self, text, wrong, blocked, lie, stop_before_report, own_message=None, stray=None):
         task, n = re.search(r"Task (T\d+) try (\d+)", text).groups()
         report = re.search(r"report: (work/\S+\.md)", text).group(1)
         if blocked.pop(task, False):
@@ -5207,6 +5213,8 @@ class LiteralWalkTests(unittest.TestCase):
         q = self.sh(commit.replace("<what>", "make it"))
         if "already has a commit" not in text:
             self.assertEqual(q.returncode, 0, q.stdout + q.stderr)
+        if (own_message or {}).pop(task, False):  # Work words the commit its own way
+            self.p.git("commit", "-q", "--amend", "-m", f"feat: add p{k}", cwd=self.wt)
         if stop_before_report.pop(task, False):
             return task  # Work stopped after its commit: a fresh Lead resumes from `state next`
         files = self.sh(diff).stdout.split()
@@ -5214,6 +5222,10 @@ class LiteralWalkTests(unittest.TestCase):
             files = ["src/other.py"]
         (self.rd / report).write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=self.wt)}\n"
                                       f"files changed: {', '.join(files) or 'none'}\n")
+        if (stray or {}).pop(task, False):  # then a commit nobody claims, the way a tidy-up slips in
+            f = self.wt / "src" / f"p{k}.py"
+            f.write_text(f.read_text() + "# tidied\n")  # inside the touch list: only the claim is missing
+            self.p.git("commit", "-qam", "cleanup", cwd=self.wt)
         return task
 
     def judge(self, text):
@@ -5232,22 +5244,34 @@ class LiteralWalkTests(unittest.TestCase):
         (self.rd / "verdict" / f"{task}-{ev['try']}.json").write_text(json.dumps(v))
         return task, v["verdict"]
 
-    def walk(self, wrong=None, blocked=None, lie=None, stop_before_report=None, limit=40):
+    def walk(self, wrong=None, blocked=None, lie=None, stop_before_report=None, own_message=None, stray=None,
+             limit=40):
         """Follow `state next` until the merge or a stop for the user. Returns (end, steps)."""
         wrong, blocked, lie = dict(wrong or {}), dict(blocked or {}), dict(lie or {})
-        stop_before_report = dict(stop_before_report or {})
+        stop_before_report, own_message, stray = dict(stop_before_report or {}), dict(own_message or {}), dict(stray or {})
         steps = []
         for _ in range(limit):
             text = self.nxt()
             if "report fix" in text:
-                c = re.search(r"git show --name-only --format= (\S+)", text)
                 f = re.search(r"write (work/\S+\.md)", text).group(1)
-                files = self.p.git("show", "--name-only", "--format=", c.group(1), cwd=self.wt).split()
-                (self.rd / f).write_text(f"commit: {self.p.git('rev-parse', c.group(1), cwd=self.wt)}\n"
-                                         f"files changed: {', '.join(files)}\n")
+                c = re.search(r"`commit: ([0-9a-f]+)`", text).group(1)
+                files = re.search(r"`files changed: ([^`]*)`", text).group(1)
+                (self.rd / f).write_text(f"commit: {c}\nfiles changed: {files}\n")  # exactly the two lines given
                 steps.append("report-fix " + f)
+            elif "no task's try claims" in text:
+                hashes = re.search(r"names \(([^)]*)\)", text).group(1).split(", ")
+                rep = sorted((self.rd / "work").glob("T*-*.md"), key=lambda x: x.stat().st_mtime)[-1]
+                body = rep.read_text()
+                for h in hashes:  # Work says which task each belongs to: the one it just built
+                    names = self.p.git("show", "--name-only", "--format=", h, cwd=self.wt).split()
+                    fm = re.search(r"^files changed: (.*)$", body, re.M)
+                    body = body.replace(fm.group(0), "files changed: " + ", ".join(
+                        sorted(set(fm.group(1).split(", ")) | set(names))))
+                    body += f"also: {h}\n"
+                rep.write_text(body)
+                steps.append("claim " + rep.name)
             elif re.search(r"Task T\d+ try \d+", text):
-                steps.append("work " + self.work(text, wrong, blocked, lie, stop_before_report))
+                steps.append("work " + self.work(text, wrong, blocked, lie, stop_before_report, own_message, stray))
             elif "Work answered BLOCKED on" in text:
                 t = re.search(r"BLOCKED on (T\d+)", text).group(1)
                 self.assertIn(f'cupid state step \\"decision {t}', json.dumps(text))
@@ -5359,6 +5383,86 @@ class LiteralWalkTests(unittest.TestCase):
         else:
             self.fail("the run never ended")
         self.assertEqual(json.loads((self.rd / "run.json").read_text())["status"], "passed")
+
+    def test_work_blocked_on_a_later_task_is_shown_to_lead(self):
+        for n, t in ((2, "T2"), (3, "T3"), (4, "T3")):
+            with self.subTest(tasks=n, blocked=t):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(blocked={t: True})
+                self.assertEqual(end, "merged", steps)
+                self.assertIn("decide " + t, steps)
+                self.assertEqual(sum(s == "work " + t for s in steps), 2, steps)  # the BLOCKED answer, then the build
+
+    def test_a_commit_message_in_works_own_words_still_counts(self):
+        for n in (2, 4):
+            with self.subTest(tasks=n):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(own_message={"T1": True})
+                self.assertEqual(end, "merged", steps)
+
+    def test_an_unclaimed_commit_gets_a_step_that_ends_it(self):
+        for n in (2, 4):
+            with self.subTest(tasks=n):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(stray={"T1": True})
+                self.assertEqual(end, "merged", steps)
+                self.assertTrue(any(s.startswith("claim ") for s in steps), steps)
+
+    def test_a_wrong_report_in_a_run_judged_each(self):
+        self.start(4)
+        end, steps = self.walk(lie={"T2": True})
+        self.assertEqual(end, "merged", steps)
+        self.assertTrue(any(s.startswith("report-fix work/T2-") for s in steps), steps)
+
+    def test_a_rebase_in_the_middle_of_a_small_run_still_reaches_the_merge(self):
+        self.start(2)
+        self.work(self.nxt(), {}, {}, {}, {})  # T1 built
+        (self.p.root / "README.md").write_text("changed by the user\n")
+        self.p.git("commit", "-qam", "the user's own commit")
+        r = self.p.cupid("state", "rebase")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rebased by the helper", (self.rd / "work" / "T1-1.md").read_text())
+        end, steps = self.walk()
+        self.assertEqual(end, "merged", steps)
+
+    def test_every_field_of_run_json_is_sealed(self):
+        """0.8.1: schema_version, judge and accept_freeze were each a field a gate read and nobody sealed. The whole
+        file is sealed now, so a field added later is covered too: edit each one in turn, by hand."""
+        self.start(2)
+        self.work(self.nxt(), {}, {}, {}, {})  # T1 built, mid-run
+        original = (self.rd / "run.json").read_text()
+        keys = list(json.loads(original))
+        self.assertGreater(len(keys), 8)
+        for k in keys:
+            with self.subTest(field=k):
+                m = json.loads(original)
+                v = m[k]  # the same type, a different value: what a script editing the field would write
+                m[k] = (not v if isinstance(v, bool) else v + 1 if isinstance(v, (int, float)) else
+                        v + [v[-1] if v else 0] if isinstance(v, list) else {**v, "edited": 1} if isinstance(v, dict)
+                        else 0 if v is None else str(v) + "x")
+                (self.rd / "run.json").write_text(json.dumps(m))
+                r = self.p.cupid("state", "next")
+                guarded = any(x in r.stderr for x in ("another Cupid data folder", "newer Cupid.js"))  # own guards
+                if not guarded:
+                    self.assertIn("run.json was changed outside the helper", json.loads(r.stdout)["next"])
+                r = self.p.cupid("state", "step", "anything")  # no helper write blesses the edit
+                self.assertNotEqual(r.returncode, 0)
+                self.assertTrue(guarded or "changed outside the helper" in r.stderr, r.stderr[-300:])
+                (self.rd / "run.json").write_text(original)
+        self.assertEqual(self.p.cupid("state", "step", "back to normal").returncode, 0)
+
+    def test_the_screen_question_is_only_on_the_run_verdicts_step(self):
+        self.start(2)
+        checks = json.loads((self.rd / "accept" / "checks.json").read_text())
+        self.assertTrue(checks)
+        nxt = self.nxt()
+        self.assertNotIn("--screen", nxt)  # no screen checks here, and never in a Work packet
 
     def test_a_stray_commit_shows_in_a_small_run(self):
         self.start(2)

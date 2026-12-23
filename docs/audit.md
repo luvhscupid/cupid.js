@@ -23,7 +23,14 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | a report that doesn't match git | goes back to its own task as a report fix, costs no try, then merge |
 | a Work that stopped after its commit (both modes) | a fresh Lead resumes from `state next`, the packet says the commit is there, merge |
 | after the merge | finalize, summary, end |
-| replays | 18 bug replays and 24 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
+| Work BLOCKED on a later task (2, 3 of a small run; 3 of 4) | shown to Lead, decided, then merge |
+| a commit message in Work's own words (both modes) | counts as the task's try, merge |
+| a commit nobody claims (both modes) | one step that ends it (claim it in a report), merge |
+| a wrong report in a run judged each | report fix, merge |
+| a rebase in the middle of a small run | report hashes updated, merge |
+| every field of run.json edited in turn | refused, and no helper write records it |
+| every walk | fails if `state next` gives the same step twice with nothing changed |
+| replays | 25 bug replays and 25 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
 
 ## Modes
 
@@ -128,3 +135,52 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | Local model (`cupid local`, `src/server/`) | the server answers 503 and every call falls back to Haiku; the README says so | the user's call: finish it (a real local model behind the FastAPI stub) or remove it |
 
 Two checks had no test of their own and got one in the first pass of this audit: `cupid state read` and the raw-output hash. The second pass added the walks above; the flows still marked "tested, not walked" are the next ones to walk. Nothing else was found that produces output nobody reads. The user decides on the local model; until then it stays a labelled stub.
+
+## Lessons against the helper (Dec 23, 2026)
+
+Each lesson in the project's lessons file, checked against this release: **enforced** (the helper checks it and refuses, with the check or test named), **role text** (written in a skill or agent file, nothing checks it), or **not covered**.
+
+| Lesson | Coverage | Where |
+|---|---|---|
+| Follow the instructions word for word in a test | enforced in the tests | LiteralWalkTests, the walking replays, the repeat guard in `state next` |
+| Start with the smallest thing the user can use | enforced for a new app only; role text for an existing project | `spec_shape_problems` (6 criteria, 3 tasks, none large); Brain's first-slice rule |
+| Tie proof only to what decides whether the code works | enforced | run verdict as proof, superseded task verdicts; replays `bug_update_mid_run`, `bug_win_picker_001` |
+| Every refusal needs a next step that can work | enforced for the run's steps; not for every command's own error | `evidence_fix`, BLOCKED stop, D5 stop, repeat guard; walk tests |
+| The builder doesn't clear its own release | process, outside the helper | the separate checker and replays |
+| Look at the real machine before freezing | enforced when the plan lists `## Machine`; role text to list it | `machine_problems` at the freeze; preflight's first-commit check |
+| Every task has a check a machine can run | enforced | lock refuses an all-manual task (Fixes061Tests) |
+| Checks that take over the screen run last | enforced | `screen` checks: run verdict only, last, after a yes, measured again on a miss |
+| Keep new ideas for the next run | role text, with a helper command | `cupid state later add`; a mid-run spec change still needs a freeze and the user's yes |
+| Show the setup work before the yes | enforced that `## Setup` exists; role text that Lead shows it | lock refuses a spec without it; `state next` tells Lead to show it |
+| Carry passed work forward | enforced when the run is started with `--from` | Release081Tests; nothing makes Lead use `--from` |
+| Don't update the plugin mid-run | enforced that an update can't break the run; the version note tells Lead | replays from 0.7.2 and 0.7.3; never seen on the PC |
+| Judge small runs once | enforced | `planned_judge`, sealed mode |
+| Don't let format cost a try | enforced | report problems cost no try; report fix step |
+| BLOCKED isn't built | enforced | `work_blocked`, walk tests |
+| Each task its own tries | enforced | `task_tries`, replay `bug_three_wrong_tasks` |
+| One change, one question | enforced in part | one yes for batched questions (AskLessTests); asking less is role text |
+| A normal yes has to count; a no never does | enforced | approval parser (AskLessTests, ApprovalTests) |
+| Never write an approval for the user | enforced for the session's own record | approvals need the user's own message; a prompt's yes before the question is refused |
+| Ask everything before an unattended part | not covered | nothing tells Lead which yeses a run will need, or that `claude -p` can't get one |
+| Rules in code hold, rules in text get ignored | the principle behind this table | |
+| One clear action per step, with the exact command | not covered for Work's packet | the packet is one long sentence of about ten instructions |
+| Never let a role report its own proof | enforced | evidence only from the helper |
+| A check must fail first | enforced | red-first lock |
+| An independent Test earns its cost | enforced | Test is a separate session; Work can't write verdicts |
+| Haiku everywhere can do a small job | measured on tiny runs only | PC runs 0.4.4 to 0.4.7 |
+| Cost follows Lead's turns times its context | not covered | no context limit or turn budget for Lead; a fresh Lead per step is designed, not on |
+| A budget cap covers one call | not covered | the helper doesn't know about `--max-budget-usd`; a run plan has to split it |
+| Status shouldn't cost much | not covered | doctor's cost isn't measured or capped |
+| Measure before redesigning | process | |
+| Test every loosening with an attack; don't trust an editable field; a missing seal isn't a new run; beware the easy fix; never write over a file you couldn't read | enforced | seal, sealed judging mode, `update_json` refusing unreadable files, `PYTHONPYCACHEPREFIX`; threat model |
+| Say what isn't covered | in the threat model | docs/threat-model.md |
+| Green on Linux isn't proof for the PC | enforced in part | CI on Windows and macOS; Git Bash, encoding and locks still only seen on the PC |
+| Test delivery, not storage | enforced for preferences and evo | LearningReachesTheRunTests, features.py |
+| Turn each real failure into a replay | process | replays folder |
+
+Not covered, ranked by how much each would hurt a cheap-model run:
+1. **Work's packet is one long sentence of about ten instructions.** Work is the role that writes the code, and a weak model that drops one instruction (the report's file name, the commit format, the skills to read) costs a try or a loop. Splitting it into numbered lines, each with its exact command, is the fix (guess: not measured).
+2. **Nothing prepares an unattended part.** In `claude -p` nobody can answer, so any yes the run needs halfway (a wider touch list, a spec gap, a fourth try, a flag before the merge) stops it while it still costs money. A `state next` mode that lists the questions a run can still raise, and a headless flag that turns each into a clean stop with a summary, would cover it.
+3. **Lead's context and turns aren't bounded.** Cost follows Lead's turns times its context, and Haiku 5.5's price goes up five times past 100K tokens of prompt. A fresh Lead per step is designed but off.
+4. **A budget cap covers one call.** The helper can't see the spend, so a plan has to split the cap by hand.
+5. **Doctor's own cost.** Small next to the rest.

@@ -314,13 +314,36 @@ def machine_tools(text: str) -> list[tuple[str, str]]:
     return out
 
 
+MACHINE_OS = {"windows": "Windows", "win": "Windows", "linux": "Linux", "macos": "Darwin", "mac": "Darwin",
+              "osx": "Darwin"}
+MACHINE_ALIASES = {"python": ("python3", "python", "py"), "python3": ("python3", "python", "py"),
+                   ".net": ("dotnet",), "dotnet": ("dotnet",), "net": ("dotnet",), "node": ("node",),
+                   "nodejs": ("node",), "node.js": ("node",), "rust": ("cargo", "rustc"), "go": ("go",),
+                   "golang": ("go",), "java": ("java",), "jdk": ("java", "javac")}
+
+
+def machine_has(name: str) -> bool:
+    """A `## Machine` line's first word: an operating system ("Windows 11") is compared with this one, a language
+    ("Python 3.11", ".NET SDK") is looked for under the names its programs have, anything else as a program."""
+    import platform
+    key = name.lower().rstrip(":,")
+    if key in MACHINE_OS:
+        return platform.system() == MACHINE_OS[key]
+    return any(shutil.which(c) for c in MACHINE_ALIASES.get(key, (name,)))
+
+
 def machine_problems(text: str) -> list[str]:
     """0.8.1: the plan is tried against the real machine before the freeze, not discovered missing mid-build."""
-    missing = [t for t, _ in machine_tools(text) if not shutil.which(t)]
-    if not missing:
-        return []
-    return [f"`## Machine` needs {', '.join(missing)}, which this computer doesn't have on its PATH: the user installs "
-            "it first (Lead says how, in one line), or Brain plans with what is there"]
+    import platform
+    lack = [t for t, _ in machine_tools(text) if not machine_has(t)]
+    oses = [t for t in lack if t.lower().rstrip(":,") in MACHINE_OS]
+    missing = [t for t in lack if t not in oses]
+    out = [f"`## Machine` says {', '.join(oses)}, but this computer runs {platform.system()}: plan for this one, or "
+           "run Cupid.js on that computer"] if oses else []
+    if missing:
+        out.append(f"`## Machine` needs {', '.join(missing)}, which this computer doesn't have on its PATH: the user "
+                   "installs it first (Lead says how, in one line), or Brain plans with what is there")
+    return out
 
 
 def later_ideas(text: str) -> list[str]:
@@ -423,6 +446,8 @@ def relock_covered(rd: Path) -> str | None:
     lockf, specf = rd / "accept.lock", rd / "spec.lock"
     sl = read_json(specf, {}) or {}
     if not lockf.exists() or not specf.exists() or not str(sl.get("approved", "")).strip():
+        return None
+    if C.meta_tampered(rd) or seal_problems(rd, cited=set()):  # 0.8.1: an edited run.json never stands in for a yes
         return None
     meta = run_meta(rd)
     if "accept_freeze" in meta and "freeze" in sl:
@@ -538,6 +563,8 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
         out({"locked": False, "problems": bad + wrong})
         return 1
     fresh_seal = not seal_path(rd).exists() or read_json(seal_path(rd)) is None  # missing or damaged: re-made here
+    if lockf.exists() or fresh_seal:  # a forced re-lock re-proved every check, with the user's yes: run.json anew
+        C.RESEAL_META = True
     if fresh_seal and seal_path(rd).exists():
         seal_path(rd).rename(seal_path(rd).with_suffix(f".damaged-{int(time.time())}"))
     if fresh_seal:  # only after the checks were proved red on the base again, above
@@ -879,6 +906,9 @@ def code_line_count(wt: Path, since: str) -> int:
     return total
 
 
+STRAY_PROBLEM = "commits that no task's try claims and no Work report names"
+
+
 def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: dict,
                     actual: set[str] | None) -> list[str]:
     """Work's report against the facts: a commit line, the files git says changed (`actual`; None skips that
@@ -927,11 +957,29 @@ def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: di
     return problems
 
 
-def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
-    """Files changed by the commits named "<task> try <n>" (None when there is no such commit)."""
+REPORT_HASH = re.compile(r"^(?:commit|also):\s*`?([0-9a-f]{7,40})", re.M)
+
+
+def reported_commits(rd: Path, task: str | None = None, latest_only: bool = False) -> set[str]:
+    """The commits Work's reports name (`commit:` and `also:` lines), as given (7 to 40 hex digits)."""
+    out: set[str] = set()
+    for t in [task] if task else task_ids(rd):
+        reps = C.work_reports(rd, t)
+        for f in reps[-1:] if latest_only else reps:
+            out |= set(REPORT_HASH.findall(read_work_report(f)))
+    return out
+
+
+def claimed_by(h: str, claimed: set[str]) -> bool:
+    return any(h.startswith(c) or c.startswith(h) for c in claimed)
+
+
+def try_files(wt: Path, base: str, task: str, n: str, named: set[str] | None = None) -> set[str] | None:
+    """Files changed by the commits named "<task> try <n>", and by the commits its report names (0.8.1: a commit
+    message in Work's own words is still Work's try); None when there is no such commit."""
     log = _git(["log", "--format=%H%x09%s", f"{base}..HEAD"], cwd=wt, check=False) if base else ""
     mine = [h for h, _, subj in (ln.partition("\t") for ln in log.splitlines())
-            if re.match(rf"{re.escape(task)} try {re.escape(n)}\b", subj.strip())]
+            if re.match(rf"{re.escape(task)} try {re.escape(n)}\b", subj.strip()) or claimed_by(h, named or set())]
     if not mine:
         return None
     files: set[str] = set()
@@ -940,14 +988,24 @@ def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
     return files
 
 
-def unclaimed_commits(wt: Path, since: str, head: str, task: str) -> list[str]:
-    """Commits in since..head not named as another task's try ("T2 try 1: ..."), as "<short hash> <subject>".
-    With task "", any task's try counts as claimed."""
-    log = _git(["log", "--format=%h%x09%s", f"{since}..{head}"], cwd=wt, check=False)
+def unclaimed_commits(wt: Path, since: str, head: str, task: str, claimed: set[str] | None = None,
+                      rd_ids: set[str] | None = None, heads: dict | None = None) -> list[str]:
+    """Commits in since..head not named as another task's try ("T2 try 1: ...") and named in no Work report
+    (`claimed`), as "<short hash> <subject>". With task "", any task's try counts as claimed."""
+    log = _git(["log", "--format=%H%x09%s", f"{since}..{head}"], cwd=wt, check=False)
     out = []
     for ln in log.splitlines():
         h, _, subj = ln.partition("\t")
+        if claimed_by(h, claimed or set()):
+            continue
+        full, h = h, h[:7]
         m = re.match(r"(T\d+) try\b", subj.strip())
+        if m and rd_ids is not None and m.group(1) not in rd_ids:  # 0.8.1: a task the plan doesn't have
+            out.append(f"{h} {subj.strip()[:60]} (no task {m.group(1)} in tasks.md)")
+            continue
+        if m and heads and heads.get(m.group(1)) and not is_ancestor(full, heads[m.group(1)], wt):
+            out.append(f"{h} {subj.strip()[:60]} (made after {m.group(1)}'s report)")  # a try's name, reused late
+            continue
         if not m or m.group(1) == task:
             out.append(f"{h} {subj.strip()[:60]}")
     return out
@@ -1816,6 +1874,10 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     acc = verify_accept(rd)
     if not acc["ok"]:
         die(acc["detail"])
+    vs = verify_spec(rd)  # 0.8.1: sizes and criteria are the frozen plan's; an edit after the lock can't hide a flag
+    if not vs["ok"]:
+        die(f"{vs['detail']}: nothing is judged against a plan the user didn't freeze. Put it back, or Brain revises it "
+            f"and the user's yes freezes it again ({LOCK_SPEC})")
     sp = seal_path(rd)
     if sp.exists() and read_json(sp) is None:  # read_json already tried for a second: stop before the checks run
         die(f"the helper's own record of this run ({sp}) is there but can't be read right now. Nothing was changed: "
@@ -1852,13 +1914,18 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     # report it has no reason to write.
     rejudge = bool(reported) and not at_report and judged_before(rd, task, reported) and is_ancestor(reported, head, wt)
     if reported and not at_report and not rejudge:
-        problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
+        later = unclaimed_commits(wt, reported, head, "", reported_commits(rd)) \
+            if is_ancestor(reported, head, wt) else []
+        mine = [x for x in later if re.match(rf"[0-9a-f]+ {re.escape(task)} try\b", x)]
+        if is_ancestor(reported, head, wt) and later and len(mine) < len(later):  # 0.8.1: name them, with a way out
+            problems.append(f"{STRAY_PROBLEM} (after {task}'s reported commit {reported[:8]}): "
+                            + "; ".join(x for x in later if x not in mine)[:200])
+        else:
+            problems.append(f"Work's report names commit {reported[:8]} but the worktree is at {head[:8]}")
     if rejudge:  # only other tasks' tries may sit on top: a commit nobody reported must surface
-        stray = unclaimed_commits(wt, reported, head, task)
+        stray = unclaimed_commits(wt, reported, head, task, reported_commits(rd))
         if stray:
-            problems.append(f"commits after {task}'s reported commit {reported[:8]} that no task's try claims: "
-                            + "; ".join(stray[:3]) + ". Work makes them a try of a task (\"<task> try <n>: ...\") "
-                            "with a report, before Test judges")
+            problems.append(f"{STRAY_PROBLEM} (after {task}'s reported commit {reported[:8]}): " + "; ".join(stray[:3]))
     once = task == RUN_TASK and C.judge_mode(rd, meta) == "once"
     over = [t for t in task_ids(rd) if C.task_tries(rd, t) > 3 + int(meta.get("extra_tries", {}).get(t, 0))] \
         if once else []
@@ -1934,15 +2001,15 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             subj = _git(["log", "-1", "--format=%s", rc], cwd=wt, check=False) if rc else ""
             km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())  # the try the reported commit belongs to
             n_try = km.group(1) if km else (re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1")
-            files = try_files(wt, base, t, n_try)
+            files = try_files(wt, base, t, n_try, reported_commits(rd, t, latest_only=True))
             if files is None:
                 once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
                                   "compared with git")
             problems += [f"{t}: {x}" for x in report_problems(rd, wt, t, reps[-1], meta, files)]
-        stray = unclaimed_commits(wt, base, head, "") if base else []  # 0.8.1: a commit no try claims surfaces
+        stray = unclaimed_commits(wt, base, head, "", reported_commits(rd), set(task_ids(rd)),
+                                  {t: work_report_commit(rd, t) for t in task_ids(rd)}) if base else []  # 0.8.1
         if stray:
-            problems.append("commits no task's try claims (Work names each \"<task> try <n>: ...\" and reports it): "
-                            + "; ".join(stray[:3]))
+            problems.append(f"{STRAY_PROBLEM}: " + "; ".join(stray[:3]))
     flags = []
     if task != RUN_TASK:
         WORK_TESTS.clear()
@@ -1964,8 +2031,10 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     screen = [c for c in spec["checks"] if c.get("screen")]
     if screen and task == RUN_TASK and not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
         die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
-            "key is pressed. Ask the user once whether Test may use their screen now, hands off for a minute; on their "
-            'yes: cupid verdict run RUN --screen --approved "<their words>"', 2)
+            "key is pressed. " + ("The question is recorded now. " if getattr(C._ARGS, "screen", False) else
+                                  "First run cupid verdict run RUN --screen, which records the question. ")
+            + "Ask the user once whether Test may use their screen now, hands off for a minute; on their yes: cupid "
+            'verdict run RUN --screen --approved "<their words>"', 2)
     for c in [c for c in spec["checks"] if not c.get("screen")] + screen:  # screen checks last (0.8.1)
         if "run" not in c:
             results[c["id"]] = {"manual": c["manual"]}
