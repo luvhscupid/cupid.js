@@ -23,6 +23,7 @@ def _record_for(rd: Path, meta: dict, project: str) -> dict:
                   if p.read_text(encoding="utf-8", errors="replace").lstrip().startswith("BLOCKED"))
     corrections = sum(1 for e in meta.get("log", []) if str(e.get("step", "")).lower().startswith("correction"))
     fails = sum(v.count("FAIL") for v in tries.values())
+    blocked += sum(v.count("BLOCKED") + v.count("SPEC_GAP") for v in tries.values())  # 0.8.0: Test's too, not only Work's
     return {
         "project": project, "run": meta.get("id"), "mode": meta.get("mode"), "status": meta.get("status"),
         "started": meta.get("started"), "ended": meta.get("ended"),

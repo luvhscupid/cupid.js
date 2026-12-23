@@ -8,6 +8,7 @@ Exit codes: 0 ok, 1 check failed, 2 blocked (hooks only) or bad usage.
 from __future__ import annotations
 
 import argparse
+import atexit
 import datetime as _dt
 import fnmatch
 import hashlib
@@ -16,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 from contextlib import contextmanager
@@ -247,9 +249,30 @@ def close_window(meta: dict) -> None:
         w[-1][1] = meta.get("ended") or now()
 
 
+READ_TRIES = 20  # 20 x 50 ms: an antivirus scan or an indexer can hold a file for a moment (a Windows sharing violation)
+
+
+class Unreadable(OSError):
+    """A file that exists but can't be read: nothing is written over it (writing defaults there erased seals)."""
+
+
+def read_text_retrying(p: Path) -> str:
+    """Read a file, trying again for a second when something holds it. A missing file fails at once."""
+    for n in range(READ_TRIES):
+        try:
+            return p.read_text(encoding="utf-8")
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            raise
+        except OSError:
+            if n == READ_TRIES - 1:
+                raise
+            time.sleep(0.05)
+    raise OSError(f"can't read {p}")
+
+
 def read_json(p: Path, default=None):
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return json.loads(read_text_retrying(p))
     except (OSError, ValueError):
         return default
 
@@ -339,7 +362,14 @@ def locked(p: Path):
 def update_json(p: Path, change, default=None):
     """Locked read-modify-write: `change(data)` mutates the loaded object, which is then written atomically."""
     with locked(p):
-        data = read_json(p, default if default is not None else {})
+        data = None
+        if p.exists():  # never start from a default over a file that's there: that erased the seal (0.8.0)
+            try:
+                data = json.loads(read_text_retrying(p))
+            except (OSError, ValueError) as e:
+                raise Unreadable(f"{p} is there but can't be read ({type(e).__name__}: {e}). Nothing was written, so "
+                                 "it's kept as it was: close whatever holds it (an antivirus scan, an editor) and run "
+                                 "the same command again") from e
         if data is None:
             data = default if default is not None else {}
         change(data)
@@ -418,12 +448,29 @@ def check_env(root: Path | None = None) -> dict[str, str]:
             if k in exact or (os.name == "nt" and k.upper() in upper) or k.startswith(prefixes)}
 
 
+def fresh_pycache() -> Path:
+    """An empty folder for Python's bytecode cache, one per process, in the helper's own trash (tidy empties it)."""
+    global _PYCACHE
+    if _PYCACHE is None or not _PYCACHE.is_dir():
+        base = data_dir() / "trash"
+        base.mkdir(parents=True, exist_ok=True)
+        _PYCACHE = Path(tempfile.mkdtemp(prefix="pycache-", dir=str(base)))
+        atexit.register(shutil.rmtree, str(_PYCACHE), True)
+    return _PYCACHE
+
+
+_PYCACHE: Path | None = None
+
+
 def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> dict:
     """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
     # PYTHONDONTWRITEBYTECODE: a .pyc left by an earlier run can shadow a same-size edit made in the same second.
+    # PYTHONPYCACHEPREFIX (0.8.0): Python reads and writes bytecode only in this empty folder, never in a
+    # `__pycache__` next to the source, so bytecode planted in accept/__pycache__ is never loaded (-B alone still
+    # reads it) and the lock can leave those folders out.
     env = {**check_env(), "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
-           "PYTHONDONTWRITEBYTECODE": "1"}
+           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(fresh_pycache())}
     start = _dt.datetime.now()
     bash = check_shell()
     try:
@@ -849,32 +896,18 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
               for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
     work_since = head != meta.get("base") and head not in judged  # a commit nobody has judged yet
-    for task in task_ids(rd) or ["T1"]:
-        v = read_json(lv[task], {}) if task in lv else None
-        if v and v.get("verdict") == "PASS":
-            continue
-        fails = counted_fails(rd, task)
-        if work_since:
-            return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
-                    f"verdict/{task}-<try>.json citing that "
-                    "evidence" + alerts, r("tasks.md", "accept/checks.json"))
-        if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
-            return (f"{task} is {v['verdict']}: Brain ({role_pick(root, 'brain', micro=meta.get('mode') == 'exec')}) revises the spec (SPEC_GAP) or you decide (BLOCKED); "
-                    "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
+
+    def work_packet(task: str, fails: int, evidence: str, n: int) -> tuple[str, list[str]]:
         se = task_side_effects(rd).get(task)
         if se and fails:
             ans = side_effect_answer(meta, task, fails)
             if ans is None:
                 return (f"{task} has side effects ({se[:80]}): before try {fails + 1}, ask the user what actually happened "
                         f"in try {fails}, then cupid state step \"side effects {task} try {fails}: done|not-done|unknown\""
-                        + alerts, r(f"verdict/{lv[task].name}"))
+                        + alerts, r("verdict/"))
             if ans == "unknown":
                 return (f"{task}'s side effects in try {fails} are unknown: stop and give the user options; a retry "
-                        "could repeat a deploy, migration or message" + alerts, r(f"verdict/{lv[task].name}"))
-        if fails >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
-            return (f"{task} failed {fails} tries (D5): stop and give the user options (more tries, change the spec, "
-                    "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
-        evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
+                        "could repeat a deploy, migration or message" + alerts, r("verdict/"))
         import cupid_cache
         cut = ""
         if fails and cupid_cache.compress_on(root):  # opt-in (9.5): Work reads the cut view; evidence stays raw
@@ -884,15 +917,84 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         offer = (f" Then, once this run: {nudge}. Offer the compressor in one line (Work gets a cut view of "
                  "failing output, the full copy stays in cache/). On yes: cupid state settings set compress on. "
                  "Either way: cupid state nudge done") if nudge else ""
-        n = run_try(rd, task) + 1  # the same number `cupid verdict run` will give this try's evidence
         since = head if head in judged else (last_judged_head(rd, wt, head) or meta.get("base", "HEAD"))
         skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
         return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
-                f"{write_less(meta)}commit with: {commit_command(wt, task, n)}; {report_format(meta)}files changed for the report: "
-                f'cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
+                f"{write_less(meta)}commit with: {commit_command(wt, task, n)}; {report_format(meta)}report: work/{task}-{n}.md; "
+                f'files changed for the report: cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
+
+    if judge_mode(rd) == "once":
+        # 0.8.0, judge once: a small run (the helper decides from tasks.md's sizes) is built task by task and judged
+        # one time, by one fresh Test, on the whole tree. The run verdict was always the proof; for a small run the
+        # per-task verdicts on the way cost a Test session each and proved nothing it doesn't.
+        built = {t: work_reports(rd, t) for t in task_ids(rd) or ["T1"]}
+        run_fails = counted_fails(rd, RUN_TASK)
+        rv = read_json(lv[RUN_TASK], {}) if RUN_TASK in lv else None
+        rv_ok = rv and rv.get("verdict") == "PASS" and check_verdict(lv[RUN_TASK], rd, root)["status"] == "valid"
+        todo = [t for t, reps in built.items() if not reps]
+        for t in built:  # a task judged on its own anyway: its FAIL (or a broken PASS) must be dealt with
+            if t not in lv:
+                continue
+            tv = read_json(lv[t], {}) or {}
+            chk = check_verdict(lv[t], rd, root)
+            if chk["status"] != "invalid" and tv.get("verdict") == "PASS":
+                continue
+            if work_since or chk["status"] == "invalid":
+                return (f"{t}'s latest verdict is {tv.get('verdict')} ({chk['status']}): start a fresh Test "
+                        f"({role_pick(root, 'test', size=run_size(rd))}) to judge it again: cupid verdict run {t}, "
+                        f"then verdict/{t}-<try>.json" + alerts, r("tasks.md", "accept/checks.json"))
+            if tv.get("verdict") == "FAIL":
+                return work_packet(t, counted_fails(rd, t), f"evidence/{t}-{run_try(rd, t)}.json",
+                                   len(built[t]) + 1)
+        if not rv_ok:
+            if todo:
+                return work_packet(todo[0], 0, "none", 1)
+            if work_since or not rv:
+                return (f"every task is built: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the "
+                        "one verdict this run gets (judge once: small run): cupid verdict run RUN, then verdict/RUN-<try>.json "
+                        "covering every criterion" + alerts, r("spec.md", "tasks.md", "accept/checks.json"))
+            if rv.get("verdict") in ("SPEC_GAP", "BLOCKED"):
+                return (f"the run verdict is {rv['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
+                        "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+            if rv.get("verdict") == "FAIL":
+                if run_fails >= 3 + int(meta.get("extra_tries", {}).get(RUN_TASK, 0)):
+                    return (f"the run verdict failed {run_fails} times (D5): stop and give the user options (more tries, "
+                            "change the spec, stop the run)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+                task = failing_task(rd, rv)
+                return work_packet(task, run_fails, f"evidence/{RUN_TASK}-{run_try(rd, RUN_TASK)}.json",
+                                   len(built.get(task, [])) + 1)
+            why = "; ".join(check_verdict(lv[RUN_TASK], rd, root)["reasons"])[:200]
+            return (f"the run verdict doesn't count ({why}) and no code changed since: start a fresh Test "
+                    f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run RUN, then verdict/RUN-<try>.json"
+                    + alerts, r("accept/checks.json"))
+    for task in task_ids(rd) or ["T1"] if judge_mode(rd) != "once" else []:
+        v = read_json(lv[task], {}) if task in lv else None
+        if v and v.get("verdict") == "PASS":
+            chk = check_verdict(lv[task], rd, root)
+            if chk["status"] != "invalid":
+                continue  # valid, or superseded/stale: sound when made; the run verdict decides
+            # 0.8.0: a PASS that stopped counting (an older version's evidence, a broken seal) is never "done".
+            # Its code didn't change, so only Test runs again; Work isn't asked for anything.
+            return (f"{task}'s PASS no longer counts ({'; '.join(chk['reasons'])[:160]}), and its code is unchanged: "
+                    f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) to judge it again: "
+                    f"cupid verdict run {task}, then verdict/{task}-<try>.json citing that evidence (no new Work "
+                    "report is needed)" + alerts, r("tasks.md", "accept/checks.json"))
+        fails = counted_fails(rd, task)
+        if work_since:
+            return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
+                    f"verdict/{task}-<try>.json citing that "
+                    "evidence" + alerts, r("tasks.md", "accept/checks.json"))
+        if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
+            return (f"{task} is {v['verdict']}: Brain ({role_pick(root, 'brain', micro=meta.get('mode') == 'exec')}) revises the spec (SPEC_GAP) or you decide (BLOCKED); "
+                    "changes to what gets built need the user's yes" + alerts, r(f"verdict/{lv[task].name}"))
+        if fails >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+            return (f"{task} failed {fails} tries (D5): stop and give the user options (more tries, change the spec, "
+                    "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
+        evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
+        return work_packet(task, fails, evidence, run_try(rd, task) + 1)
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
         if RUN_TASK in lv and (read_json(lv[RUN_TASK], {}) or {}).get("verdict") == "FAIL" and not work_since:
             return ("the run verdict failed: give the user the failing criteria and options (a new task for Work, "
@@ -1148,6 +1250,42 @@ def side_effect_answer(meta: dict, task: str, n: int) -> str | None:
     return ans
 
 
+ONCE_MAX_TASKS = 3  # PLACEHOLDER: judge once up to this many tasks, none sized large (to be measured on real runs)
+
+
+def planned_judge(rd: Path) -> str:
+    """How this run gets judged, decided by the helper from tasks.md, never by a model: 'once' (one run verdict on
+    the whole tree) for a small run, 'each' (a verdict per task, then the run verdict) otherwise."""
+    ids, sizes = task_ids(rd), task_sizes(rd)
+    return "once" if len(ids) <= ONCE_MAX_TASKS and "large" not in sizes.values() else "each"
+
+
+def judge_mode(rd: Path, meta: dict | None = None) -> str:
+    """Fixed when the checks are first locked, so a run never switches mid-way. A run locked before 0.8.0 keeps
+    the per-task path it started on."""
+    meta = run_meta(rd) if meta is None else meta
+    if meta.get("judge") in ("once", "each"):
+        return meta["judge"]
+    return "each" if (rd / "accept.lock").exists() else planned_judge(rd)
+
+
+def work_reports(rd: Path, task: str) -> list[Path]:
+    return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+
+
+def failing_task(rd: Path, rv: dict) -> str:
+    """The first task (in tasks.md's order) owning a criterion the failed run verdict says is not met, or whose
+    check exited non-zero in its evidence; else the first task."""
+    ev = read_json(rd / str(rv.get("evidence", "")), {}) or {}
+    bad = {c.get("id") for c in rv.get("criteria") or [] if isinstance(c, dict) and c.get("result") == "not_met"}
+    bad |= {cid for cid, c in (ev.get("checks") or {}).items() if isinstance(c, dict) and c.get("exit") not in (0, None)}
+    mapping = task_criteria(rd)
+    for t in task_ids(rd):
+        if bad & set(mapping.get(t, [])):
+            return t
+    return (task_ids(rd) or ["T1"])[0]
+
+
 def task_criteria(rd: Path) -> dict[str, list[str]]:
     """Map each task to its criteria from a `Criteria: C1, C2` line in its tasks.md section."""
     tf = rd / "tasks.md"
@@ -1220,13 +1358,23 @@ def cmd_state(a) -> int:
         nxt, paths = next_action(root, rd)
         res = {"run": rd.name if rd else None, "next": nxt, "paths": paths}
         import cupid_doctor
-        prefs = cupid_doctor.active_prefs(root)
-        if prefs:  # 0.7.3: a fresh session's Lead starts here, so the user's preferences come with the first step
+        # 0.7.3: a fresh session's Lead starts here, so the user's preferences come with the first step. 0.8.0: the
+        # run's prefs.md (Brain's copy) is rewritten on every step, so turning Auto-Adapt off or changing a
+        # preference mid-run reaches Brain too, not only Lead.
+        prefs = cupid_doctor.prefs_snapshot(root, rd) if rd else cupid_doctor.active_prefs(root)
+        if prefs:
             res["preferences"] = prefs
         note = version_note(rd)
         if note:
             res["note"] = note
-        while len(json.dumps(res).encode("utf-8")) > NEXT_CAP and res["paths"]:
+        size = lambda: len(json.dumps(res).encode("utf-8"))  # noqa: E731
+        while size() > NEXT_CAP and res.get("preferences"):  # the step's files matter more: drop the oldest first
+            res["preferences"].pop()
+            if not res["preferences"]:
+                del res["preferences"]
+                if rd and (rd / "prefs.md").exists():
+                    res["preferences_file"] = f"runs/{rd.name}/prefs.md"
+        while size() > NEXT_CAP and res["paths"]:
             res["paths"].pop()
         out(res)
         return 0
@@ -1381,6 +1529,14 @@ def state_init(root: Path, a) -> int:
     return 0
 
 
+def first_commit_fix(root: Path) -> str:
+    """The one command that gives a brand-new repo its first commit (with a stand-in identity when git has none)."""
+    has_id = _git(["config", "user.email"], cwd=root, check=False) and _git(["config", "user.name"], cwd=root, check=False)
+    git = "git" if has_id else f"git -c user.name={WORK_IDENTITY[0]} -c user.email={WORK_IDENTITY[1]}"
+    return (f'ask the user once, then: cd "{root.as_posix()}" && git add -A && {git} commit --allow-empty -m '
+            '"first commit" (it commits what is in the folder now; nothing is pushed), then preflight again')
+
+
 def state_preflight(root: Path, rd: Path) -> int:
     checks = []
 
@@ -1389,6 +1545,9 @@ def state_preflight(root: Path, rd: Path) -> int:
 
     v = verify_spec(rd)
     add("spec hash", v["ok"], v["detail"], "" if v["ok"] else f"re-freeze with {LOCK_SPEC} after Brain re-checks")
+    if not _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=root, check=False):  # clip-drop: a brand-new repo
+        add("first commit", False, "the repository has no commit yet, and a run branches from one",
+            first_commit_fix(root))
     dirty = _git(["status", "--porcelain"], cwd=root, check=False)
     add("git clean", dirty == "", dirty[:400], "" if not dirty else "commit or stash your changes first")
     lock = read_json(rd / "spec.lock", {}) or {}
@@ -1719,7 +1878,9 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
         print(wt)
         return 0
     branch = f"cupid/{meta['id']}"
-    base = _git(["rev-parse", "HEAD"], cwd=root)
+    base = _git(["rev-parse", "--verify", "-q", "HEAD"], cwd=root, check=False)
+    if not base:
+        die("the repository has no commit yet, and a run branches from one: " + first_commit_fix(root))
     base_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
     _git(["worktree", "add", "-b", branch, str(wt), base], cwd=root)
     meta.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch)
@@ -1755,10 +1916,13 @@ def seal_file(rd: Path, kind: str, p: Path) -> None:
         seal(rd, lambda s: s.__setitem__(kind, h))
 
 
-def seal_problems(rd: Path, meta: dict | None = None) -> list[str]:
+def seal_problems(rd: Path, meta: dict | None = None, cited: set[str] | None = None) -> list[str]:
+    """What the helper's own record says was changed outside it. A sealed file that changed or went missing counts
+    everywhere. An evidence record with no seal only counts for the verdict that cites it (`cited`): one left by an
+    older version (before it sealed evidence) or by hand can't make a verdict, so it no longer blocks every other one."""
     meta = run_meta(rd) if meta is None else meta
-    if int(meta.get("schema_version", 0) or 0) < 1:
-        return []  # a run from before 0.4.8 has no seal
+    # 0.8.0: run.json no longer decides whether seals apply (setting schema_version to 0 skipped them all). A run
+    # started before 0.4.8 has no seal and can't be finished by this version: start a new run.
     s = read_json(seal_path(rd), None)
     if not isinstance(s, dict):
         return ["the helper's own record of this run (outside the project) is missing, so its locks and evidence "
@@ -1779,8 +1943,9 @@ def seal_problems(rd: Path, meta: dict | None = None) -> list[str]:
         elif sha256_file(p) != h:
             problems.append(f"evidence/{name} was changed outside the helper")
     for p in (rd / "evidence").glob("*.json") if (rd / "evidence").is_dir() else []:
-        if p.name not in sealed_ev:
-            problems.append(f"evidence/{p.name} wasn't written by the helper")
+        if p.name not in sealed_ev and (cited is None or p.name in cited):
+            problems.append(f"evidence/{p.name} has no seal from this helper (written by hand, or by a version "
+                            f"before 0.4.8): judge it again with `cupid verdict run {p.stem.rsplit('-', 1)[0]}`")
     if (s.get("touch") or None) != (meta.get("touch_sha256") or None) and (s.get("touch") or meta.get("touch_sha256")):
         problems.append("the touch list's hash in run.json was changed outside the helper (a wider touch list needs "
                         "`cupid lock touch <path>` and the user's yes)")
@@ -1794,18 +1959,28 @@ def seal_problems(rd: Path, meta: dict | None = None) -> list[str]:
 
 
 def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
-    """Why the run can't land yet. The run verdict is the proof; task verdicts are the path to it."""
-    problems = seal_problems(rd, meta)
+    """Why the run can't land yet. The run verdict is the proof (0.8.0): a fresh Test ran every locked check on the
+    final tree, under the current lock, and judged every criterion. Task verdicts are the path to it, so an old one
+    (an earlier lock, an older version, later commits) no longer blocks a run the run verdict proves. A task whose
+    latest verdict is a FAIL still does: Test said no to it. A run judged task by task needs a verdict for every
+    task (judge once is only for small runs). So does a task verdict the helper finds
+    invalid (hand-written, edited, or citing evidence without a seal): it's a sign of tampering, and `cupid state
+    next` sends a fresh Test to judge that task again, so a sound run is never stuck on it."""
     lv = latest_verdicts(rd)
+    cited = {f"{RUN_TASK}-{(read_json(lv[RUN_TASK], {}) or {}).get('try')}.json"} if RUN_TASK in lv else set()
+    problems = seal_problems(rd, meta, cited=cited)
+    once = judge_mode(rd, meta) == "once"
     for t in task_ids(rd):
         if t not in lv:
-            problems.append(f"{t}: no verdict")
-        else:
-            r = check_verdict(lv[t], rd, root)  # a hand-written PASS never counts: the helper checks every task's verdict
-            # superseded and stale mean it was a sound PASS that later commits (or a rebase) moved past; only the run
-            # verdict has to match the final tree. A hand-written or broken PASS is "invalid" and blocks the merge.
-            if r["status"] == "invalid" or r["verdict"] != "PASS":
-                problems.append(f"{t}: latest verdict is not a valid PASS ({r['status']}: {'; '.join(r['reasons'])[:200]})")
+            if not once:  # a run judged task by task (large, or more than three tasks): each one is judged alone
+                problems.append(f"{t}: no verdict (this run is judged task by task)")
+            continue
+        r = check_verdict(lv[t], rd, root)
+        if r["status"] == "invalid":  # hand-written or broken: a sign of tampering, and `next` says how to fix it
+            problems.append(f"{t}: latest verdict is not a valid PASS (invalid: {'; '.join(r['reasons'])[:200]}): "
+                            f"Test judges {t} again (cupid verdict run {t})")
+        elif r["verdict"] != "PASS":  # Test said no to this task; a later run PASS can't outvote it
+            problems.append(f"{t}'s latest verdict is {r['verdict']}: Work needs another try, then Test judges {t} again")
     if RUN_TASK not in lv:
         problems.append("no run verdict: Test must judge the final tree (cupid verdict run RUN)")
     else:
@@ -2679,6 +2854,8 @@ def main(argv=None) -> int:
         asked = True
     try:
         code = a.fn(a)
+    except Unreadable as e:
+        die(str(e))
     except SystemExit as e:
         if asked and e.code not in (0, None):
             print(f'cupid: Cupid recorded the question "{action}". Ask the user in one line; when they answer, run '

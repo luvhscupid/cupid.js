@@ -2,7 +2,16 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.7.3 (Dec 23, 2026), cycle 40
+## 0.8.0 (Dec 23, 2026), cycle 41
+Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
+- Small runs are judged once: Work builds every task, then one Test judges the whole run. The helper decides from the task sizes you approved (three tasks at most, none large), never a model. Each task's report and size are still checked.
+- The whole-run verdict proves the merge. Adding a criterion mid-run no longer makes every task be judged again, and an update of Cupid.js mid-run no longer makes every PASS impossible.
+- A task can be judged again without Work writing a new report; a commit nobody reported still shows up.
+- Fixed: the size flag counted other tasks' lines; Python's cache folder broke the check lock (and bytecode planted there is never loaded); a file locked for a moment by an antivirus could erase the run's seal; a brand-new repo with no commit crashed instead of saying what to do.
+- Fixed (found by an independent check of 0.7.3): editing run.json could switch the seal off and let wrong code merge on altered evidence; preferences changed mid-run didn't reach Brain; ten preferences pushed the step's files out of `cupid state next`; one very long preference hid all the others; a run Test blocked counted as clean for evo.
+- Runs started before 0.4.8 can't be finished by this version: start a new run.
+
+## 0.7.3 (Dec 23, 2026), cycle 40, merge commit 223878b
 - Auto-Adapt now does something: with it on, your saved preferences reach Lead at the start of a run and of each session, and Brain when it plans (newest first, ten at most). Before, they were saved and never read. With it off, they're kept but not applied. A preference still can't touch a check, verdict, lock or approval, and a line edited by hand that tries to is dropped.
 - Fixed a 0.7.2 bug: the yes that froze a revised plan didn't cover its re-lock when both freezes fell in the same second. Freezes are now counted, not timed.
 

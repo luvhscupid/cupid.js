@@ -740,3 +740,27 @@ The user asked whether /js:evo and Auto-Adapt really work. Reading the code at 5
 - **Not proven without a real run:** that Lead and Brain actually change how they talk or plan when they read a preference (a model's behaviour, not checkable here), and that a real /js:evo analysis then runs `evo done`.
 - **Loosenings:** none.
 
+## Cycle 41 (Dec 23, 2026): two real runs, replayed (0.8.0)
+
+The user: win-picker failed twice using only Cupid.js, and clip-drop took too long for such a simple app; fix it properly, rework if needed. A post-mortem of both runs' `.cupid` logs found 8 ranked faults and 6 bugs still in 0.7.2. A checker session turned them into replays that drive the real `cupid` command in throwaway projects (11 bug replays that fail on 0.7.2, 22 guards that must keep passing, 10 of them aimed at what this release loosens), plus a script for 5 faults it found in 0.7.3.
+
+**The shared cause.** Most faults were one design error: proof was tied to things that don't decide whether code works. A PASS stopped counting because the plugin updated mid-run (its old evidence had no seal, and any unsealed record made every verdict invalid), because the checks were re-locked for a new criterion (every task verdict under the old lock became invalid and had to be judged again, though the run verdict judges everything anyway), or because another task's lines landed after it (the size flag counted from the last other task's PASS). The second cause: refusals with no working next step (a re-judge asked Work for a report it had no reason to write; `state worktree` crashed on a repo with no commit).
+
+**The design now.**
+- **The run verdict is the merge proof.** It runs every locked check on the final tree under the current lock and judges every criterion. Task verdicts are the path to it. Under an earlier lock they're "superseded"; the lock history is sealed (`accept_history`). Still blocking: a latest task FAIL (a later PASS can't outvote Test), an invalid task verdict (a tampering sign; `next` sends a fresh Test), and, in a run judged task by task, a task with no verdict.
+- **Judge once for small runs.** Decided by the helper at the first lock from the approved sizes (at most 3 tasks, none large; a placeholder): Work builds every task, then one Test judges the whole run. Each task's report, Work's tests, dependencies and per-task size are still checked, inside the run verdict. A FAIL goes back to the task that owns the failed criterion; the run verdict carries the 3 tries. Fixed in `run.json` at the first lock, so relabelling tasks later changes nothing.
+- **Only cited evidence must be sealed;** a sealed file that changed still blocks everything. `run.json`'s `schema_version` no longer turns the seal off (the checker forged a pass that way).
+- **`next` checks validity, not the word PASS:** a PASS that stopped counting gets "judge it again", Test only.
+- **Judging again with no new Work** uses the report from when that commit was judged; any later commit not named as another task's try is a problem.
+- **Size per task:** counted from the task's own commits (`<task> try <n>: ...`).
+- **Never write over an unreadable record:** reads retry for a second; `update_json` refuses and the command stops (an antivirus lock on the seal file erased every seal in the replay). Evidence whose seal couldn't be written is taken back.
+- **Bytecode:** checks run with `PYTHONPYCACHEPREFIX` in an empty folder, so `accept/__pycache__` is never read and is left out of the lock. Ignoring the folder alone would have let planted bytecode fake a pass (a guard replay plants it).
+- **A repo with no commit:** preflight names it with the exact command; `state worktree` says the same instead of a traceback.
+- **0.7.3's preferences:** `prefs.md` is refreshed each step and after each change; one preference is at most 200 characters; `next` drops preferences before any path. **Evo:** Test's BLOCKED and SPEC_GAP count as not clean.
+
+**Weaker, said plainly.**
+- A run's merge no longer needs every task's own verdict to be valid at the end: in a small run no task gets one, and after a re-lock the old ones count as superseded. The run verdict, by a fresh Test over every criterion under the current lock, is the proof; what a per-task verdict added was a diff review of that task alone and its own report check at the time. Judge once keeps the report and size checks inside the run verdict, but a failure now points at the run, and finding which task caused it can take a try longer.
+- Judging a task again skips comparing its report with the later commits (they're other tasks'); a commit nobody claims is still caught.
+- A run started before 0.4.8 (no seal) can't be finished by 0.8.0: start a new one.
+
+**Tested:** the 33 replays and the feature script pass on both builds; new self-tests walk judge-once runs start to finish (built task by task, judged once, merged; a FAIL sent back to the owning task with the 3-try stop; the one verdict still catching a lying report and a tiny task over budget; a large task judged each; the mode fixed at the first lock). Not proven without a real run: that Haiku follows the judge-once steps, and how much it saves.
