@@ -352,8 +352,13 @@ def relock_covered(rd: Path) -> str | None:
     sl = read_json(specf, {}) or {}
     if not lockf.exists() or not specf.exists() or not str(sl.get("approved", "")).strip():
         return None
-    under = run_meta(rd).get("accept_spec_at")
-    newer = (under != sl.get("at")) if under else specf.stat().st_mtime > lockf.stat().st_mtime
+    meta = run_meta(rd)
+    if "accept_freeze" in meta and "freeze" in sl:
+        newer = meta["accept_freeze"] != sl["freeze"]
+    elif meta.get("accept_spec_at"):  # 0.7.2 runs: the freeze's time, to the second
+        newer = meta["accept_spec_at"] != sl.get("at")
+    else:
+        newer = specf.stat().st_mtime > lockf.stat().st_mtime
     return str(sl["approved"]) if newer else None
 
 
@@ -464,7 +469,10 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
                                                "head": meta.get("base"), "checks": base_runs, "at": now()})
     lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
     meta["accept_lock"] = sha256_file(lockf)
-    meta["accept_spec_at"] = (read_json(rd / "spec.lock", {}) or {}).get("at")  # which freeze these checks serve
+    sl = read_json(rd / "spec.lock", {}) or {}
+    meta["accept_spec_at"] = sl.get("at")  # which freeze these checks serve
+    if "freeze" in sl:
+        meta["accept_freeze"] = sl["freeze"]
     save_meta(rd, meta)
     seal_file(rd, "accept.lock", lockf)
     seal_file(rd, "evidence", rd / "evidence" / "base.json")
@@ -1962,6 +1970,8 @@ def cmd_lock(a) -> int:
             save_meta(rd, meta)
         seal(rd, lambda sl: sl.pop("touch", None))
         lock["approved"] = a.approved.strip()[:300]
+        # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)
+        lock["freeze"] = int((read_json(rd / "spec.lock", {}) or {}).get("freeze", 0)) + 1
         write_json(rd / "spec.lock", lock)
         seal_file(rd, "spec.lock", rd / "spec.lock")
         log_step(rd, f"decision: spec frozen (user: {lock['approved'][:120]})")

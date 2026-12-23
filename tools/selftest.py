@@ -3536,6 +3536,7 @@ class AskLessTests(unittest.TestCase):
         spec = (rd / "spec.md").read_text().replace("## Risks\nnone", "## Risks\nthe sum can overflow nothing")
         (rd / "spec.md").write_text(spec)
         self.assertEqual(self.freeze_with("yes, freeze the new plan").returncode, 0)
+        self.assertEqual(json.loads((rd / "spec.lock").read_text())["freeze"], 2)  # counted, not timed to the second
         r = self.p.cupid("lock", "checks", "--force")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         log = " ".join(e["step"] for e in json.loads((rd / "run.json").read_text())["log"])

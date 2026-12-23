@@ -4,6 +4,7 @@ Every release of the `js` plugin. The why behind each one is in [docs/design-evo
 
 ## 0.7.3 (Dec 23, 2026), cycle 40
 - Auto-Adapt now does something: with it on, your saved preferences reach Lead at the start of a run and of each session, and Brain when it plans (newest first, ten at most). Before, they were saved and never read. With it off, they're kept but not applied. A preference still can't touch a check, verdict, lock or approval, and a line edited by hand that tries to is dropped.
+- Fixed a 0.7.2 bug: the yes that froze a revised plan didn't cover its re-lock when both freezes fell in the same second. Freezes are now counted, not timed.
 
 ## 0.7.2 (Dec 23, 2026), cycle 39, merge commit 57b8b87
 Cupid.js asks you less often.
