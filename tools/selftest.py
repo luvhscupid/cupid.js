@@ -266,7 +266,7 @@ class LayoutTests(unittest.TestCase):
 
     def test_skills(self):
         modes = {"think", "exec", "read", "install", "doctor", "evo"}
-        startable = {"think", "exec"}  # 0.6.1: Claude may start these after the user's yes; the spec lock still gates
+        startable = {"think", "exec", "read", "doctor"}  # after the user's yes (0.6.1, 0.7.1); install and evo: typed only
         for d in (SRC / "skills").iterdir():
             fm = frontmatter(d / "SKILL.md")
             self.assertEqual(fm["name"], d.name)
@@ -281,6 +281,8 @@ class LayoutTests(unittest.TestCase):
                 self.assertEqual(fm.get("user-invocable"), "false", d.name)
         self.assertEqual({d.name for d in (SRC / "skills").iterdir()},
                          modes | {"lead", "dig", "ficent"})
+        doctor = (SRC / "skills" / "doctor" / "SKILL.md").read_text()
+        self.assertIn("never a yes to any change", doctor)  # started after a yes to look, it changes nothing on that yes
 
     def test_agents(self):
         want = {"brain": "opus", "work": "haiku", "test": "haiku", "digger": "haiku"}

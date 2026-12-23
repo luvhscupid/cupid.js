@@ -708,3 +708,12 @@ After clip-drop passed every check and merged, the user still had a README of se
 - **Tested:** 7 new self-tests: the lock refusals, the shape rules, the freeze question, `none` going straight to the summary, a whole setup in order (guarded edit, secret note, the user's no and yes, the recap), the never-answered and later endings across resumes, and Claude's check failing then passing. Not run on a real install: a real setup like clip-drop's.
 - **Loosenings:** one, scoped: during a Claude setup step, Lead may edit the files that step names, after the merge, with the user's yes to start setup. Everything else in the guard is unchanged.
 
+## Cycle 38 (Dec 22, 2026): read and doctor after a yes (0.7.1)
+
+The user said yes to letting Claude start /js:read and /js:doctor after their yes, as think and exec can since cycle 36. /js:install and /js:evo stay typed only.
+
+- **What changed:** `disable-model-invocation` came off both. Their descriptions allow a start only on the typed command or right after the user's yes, never on Claude's own.
+- **Nothing reachable from doctor gets easier:** trust, installs, moving the home, skips and settings are gated in the helper (`--approved` with a recorded question, or the user's words for trust add), not by who started the skill, so starting doctor reaches nothing a Bash call couldn't already. The skill adds one rule: a yes to start doctor is a yes to look, never to a change. Trust add is still checked less strictly than the rest (a known limit since 0.4.17), and that is unchanged.
+- **Tested:** the skills test now holds read and doctor to the startable rules, install and evo to typed only, and doctor to the look-only rule.
+- **Loosenings:** none to any gate. Who may start two read-only modes widened, on the user's yes.
+

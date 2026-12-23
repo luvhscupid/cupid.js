@@ -1,8 +1,7 @@
 ---
 name: doctor
-description: Check that Cupid.js can run here and set it up for the user. Health check, model per role, installed skills, recommended tools, Auto-Adapt, trusted folders, home and workspace. Use when the user types /js:doctor.
+description: Check that Cupid.js can run here and set it up for the user. Health check, model per role, installed skills, recommended tools, Auto-Adapt, trusted folders, home and workspace. Start it when the user types /js:doctor, or right after they say yes to your offer to check Cupid.js's setup. Never start it on your own for ordinary chat, questions or code help.
 argument-hint: "[section or change]"
-disable-model-invocation: true
 model: haiku
 effort: low
 ---
@@ -17,7 +16,7 @@ When the user types /js:doctor in Claude Code's terminal or desktop app, the doc
 
 1. Run `cupid state doctor`. Show the user its output as it is, inside one code block so the columns stay aligned. Keep its OK, MISSING, BROKEN and NOT SEEN words (NOT SEEN only means a hook hasn't fired yet; user-prompt fires only in a project Cupid.js works in).
 2. Below the block, say in one line what to do first (its Next line). The numbered Fixes at the end hold the long fixes. Change nothing yet.
-3. Make a change only when the user asks for it, with the command below. Run one command per change. Then run `cupid state doctor` again and show the changed section.
+3. Make a change only when the user asks for it, with the command below. If you started doctor after the user's yes to a check, that yes was to look: it is never a yes to any change below. Trusting a folder, installing a tool, moving the home and every other change still need the user's own ask, and the ones that say so their own yes. Run one command per change. Then run `cupid state doctor` again and show the changed section.
 
 | The user wants | Command |
 |---|---|
