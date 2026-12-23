@@ -18,12 +18,19 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import sys
 import time
 from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 if __name__ == "__main__":  # run as a script: cupid_verdict, cupid_hooks and cupid_doctor import this very module
     sys.modules.setdefault("cupid_cli", sys.modules[__name__])
@@ -311,67 +318,137 @@ class LockTimeout(Exception):
     pass
 
 
-LOCK_WAIT, LOCK_STALE, LOCK_STALE_ALIVE = 10.0, 30.0, 300.0  # seconds; a lock only covers one read-modify-write
+LOCK_WAIT = 10.0  # seconds a waiter tries before it gives up; a lock only covers one read-modify-write
+_GATES: dict[str, list] = {}  # lock file -> [threading.Lock, holders and waiters]: the OS lock is per process on some
+_GATES_GUARD = threading.Lock()  # systems, so threads take turns here first
+_LOCK_FDS: set[int] = set()  # open lock files, so a forked child can close its copies
 
 
-def _holder_alive(lock: Path) -> bool:
-    """POSIX only: is the process that took the lock still running? On Windows os.kill would end the process, so
-    there the age alone decides."""
-    if os.name == "nt":
-        return False
+def _after_fork_in_child() -> None:
+    """A forked child holds none of its parent's locks. It closes its copies of the lock files without unlocking
+    them (an unlock would release the parent's lock too) and starts with an empty registry."""
+    for fd in _LOCK_FDS:
+        try:
+            os.close(fd)
+        except OSError:
+            pass  # already closed in the parent when it forked
+    _LOCK_FDS.clear()
+    _GATES.clear()
+    _GATES_GUARD.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_GATES_GUARD.acquire, after_in_parent=_GATES_GUARD.release,
+                        after_in_child=_after_fork_in_child)
+
+
+def _take_byte(fd: int) -> bool:
+    """Try once to lock byte 0 of an open file. False: someone else has it."""
+    os.lseek(fd, 0, os.SEEK_SET)
     try:
-        pid = int(json.loads(lock.read_text(encoding="utf-8")).get("pid"))
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError, TypeError, AttributeError):
+        if fcntl:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):  # POSIX, Windows
         return False
+    return True
+
+
+def _close_lock(fd: int, unlock: bool) -> None:
+    try:
+        if unlock:
+            os.lseek(fd, 0, os.SEEK_SET)
+            if fcntl:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            else:
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        with _GATES_GUARD:
+            _LOCK_FDS.discard(fd)
+            os.close(fd)
+
+
+def _lock_file(lock: Path, deadline: float) -> int:
+    """Open the lock file and hold its first byte. The file stays for good: holding the byte is the lock, never the
+    file's existence or age, and the system lets go of it when the process ends, however it ends."""
+    while True:
+        why = "is held by another process"
+        try:
+            with _GATES_GUARD:
+                fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o666)
+                _LOCK_FDS.add(fd)
+        except PermissionError as e:  # Windows: also while another process creates or deletes it
+            why = f"can't be opened ({e.strerror})"
+        else:
+            got = False
+            try:
+                got = _take_byte(fd)
+                if got and os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+            except BaseException:
+                _close_lock(fd, got)
+                raise
+            if got:
+                return fd
+            _close_lock(fd, False)
+        if time.monotonic() > deadline:
+            raise LockTimeout(f"{lock} {why}; waited {LOCK_WAIT:g} seconds, nothing was changed")
+        time.sleep(0.02)
 
 
 @contextmanager
 def locked(p: Path):
-    """Exclusive lock for one read-modify-write of `p` (short-lived).
-    Parallel hooks (a swarm of diggers stopping at once) otherwise overwrite each other's updates. A lock older than
-    LOCK_STALE whose process is gone (POSIX) died mid-update and is cleared; a live holder keeps it up to
-    LOCK_STALE_ALIVE. Windows has no safe process probe, so there the age alone decides."""
+    """Exclusive lock for one read-modify-write of `p`, between threads and between processes. Parallel hooks (a
+    swarm of diggers stopping at once) otherwise overwrite each other's updates. Not reentrant. A live holder is never
+    preempted: a waiter gives up after LOCK_WAIT. Order, for whoever takes both: run.json, then the seal."""
     lock = p.with_name(p.name + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + LOCK_WAIT
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except (FileExistsError, PermissionError):  # Windows: PermissionError while another process deletes it
-            try:
-                age = time.time() - lock.stat().st_mtime
-                if age > LOCK_STALE_ALIVE or (age > LOCK_STALE and not _holder_alive(lock)):
-                    lock.unlink(missing_ok=True)  # its process died mid-update (a slow live one keeps it longer)
-                    continue
-            except OSError:
-                pass  # gone or being deleted: try again, still within the deadline
-            if time.monotonic() > deadline:
-                raise LockTimeout(f"{lock} is held by another process")
-            time.sleep(0.02)
+    key, pid, deadline = os.path.normcase(lock.resolve()), os.getpid(), time.monotonic() + LOCK_WAIT
+    with _GATES_GUARD:
+        gate = _GATES.setdefault(key, [threading.Lock(), 0])
+        gate[1] += 1
     try:
-        os.write(fd, json.dumps({"pid": os.getpid(), "at": now()}).encode())
-        os.close(fd)
-        yield
+        if not gate[0].acquire(timeout=max(0.0, LOCK_WAIT)):
+            raise LockTimeout(f"{lock} is held by another thread; waited {LOCK_WAIT:g} seconds, nothing was changed")
+        try:
+            fd = _lock_file(lock, deadline)
+            try:
+                yield
+            except BaseException:
+                if os.getpid() == pid:  # not in a child forked while this was held: the lock is its parent's
+                    try:
+                        _close_lock(fd, True)
+                    except OSError as e:  # the first error is the one to raise
+                        print(f"cupid: {lock} wasn't released cleanly: {e}", file=sys.stderr)
+                raise
+            if os.getpid() == pid:
+                _close_lock(fd, True)
+        finally:
+            gate[0].release()
     finally:
-        lock.unlink(missing_ok=True)
+        with _GATES_GUARD:
+            gate[1] -= 1
+            if gate[1] == 0 and _GATES.get(key) is gate:
+                del _GATES[key]
+
+
+def _read_for_update(p: Path, default=None):
+    """What's in `p` now, for its lock's holder to change and write back."""
+    if not p.exists():
+        return default if default is not None else {}
+    try:  # never start from a default over a file that's there: that erased the seal (0.8.0)
+        return json.loads(read_text_retrying(p))
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{p} is there but can't be read ({type(e).__name__}: {e}). Nothing was written, so "
+                         "it's kept as it was: close whatever holds it (an antivirus scan, an editor) and run "
+                         "the same command again") from e
 
 
 def update_json(p: Path, change, default=None):
     """Locked read-modify-write: `change(data)` mutates the loaded object, which is then written atomically."""
     with locked(p):
-        data = None
-        if p.exists():  # never start from a default over a file that's there: that erased the seal (0.8.0)
-            try:
-                data = json.loads(read_text_retrying(p))
-            except (OSError, ValueError) as e:
-                raise Unreadable(f"{p} is there but can't be read ({type(e).__name__}: {e}). Nothing was written, so "
-                                 "it's kept as it was: close whatever holds it (an antivirus scan, an editor) and run "
-                                 "the same command again") from e
-        if data is None:
-            data = default if default is not None else {}
+        data = _read_for_update(p, default)
         change(data)
         write_json(p, data)
         return data
@@ -383,9 +460,11 @@ def out(obj) -> None:
 
 def log_step(rd: Path, step: str) -> None:
     """One line in the run's log, the place decisions with the user's words live."""
-    meta = run_meta(rd)
+    update_json(rd / "run.json", lambda m: add_log(m, step))
+
+
+def add_log(meta: dict, step: str) -> None:
     meta.setdefault("log", []).append({"at": now(), "step": step})
-    save_meta(rd, meta)
 
 
 def die(msg: str, code: int = 1):
@@ -649,6 +728,8 @@ def state_migrate(root: Path) -> int:
 
 
 def save_meta(rd: Path, meta: dict) -> None:
+    """Only for a run that's being created. After that, a write of the whole object could undo what another process
+    just recorded (a FAIL lock): change the fields you own with update_json."""
     write_json(rd / "run.json", meta)
 
 
@@ -887,14 +968,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not (rd / "accept.lock").exists():
         return (f"start a Test ({role_pick(root, 'test', size=run_size(rd))}): pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
-    sp = seal_path(rd)
-    if sp.exists() and read_json(sp) is None:
-        return (f"the helper's own record of this run ({sp}) is there but can't be read: if something holds it (an "
-                "antivirus scan, an editor), close it and ask again; if it's damaged, tell the user, and on their "
-                'yes: cupid lock checks --force --approved "<their words>" (run it once without --approved first, '
-                "so the question is recorded): it runs every check on the base again and records the locks anew"
-                + alerts, [])
-    sealp = seal_problems(rd, meta, cited=set())
+    pair = read_pair(rd)
+    if pair[2]:
+        return "tell the user: " + seal_trouble(rd, pair[2]) + alerts, []
+    sealp = seal_problems(rd, cited=set(), pair=pair)
     if sealp:
         return ("the helper's own record says files were changed outside it (" + "; ".join(sealp)[:300] + "). Tell "
                 "the user; nothing is judged until that's settled. On their yes: cupid lock checks --force --approved "
@@ -1062,7 +1139,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "verdict: cupid verdict run RUN)" + alerts, [])
         return (f"every task passed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + alerts, r("accept/checks.json"))
-    problems = merge_problems(root, rd, meta)
+    problems = merge_problems(root, rd)
     if problems:
         return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
     flags = run_flags(rd)
@@ -1317,13 +1394,13 @@ def planned_judge(rd: Path) -> str:
     return "once" if len(ids) <= ONCE_MAX_TASKS and "large" not in sizes.values() else "each"
 
 
-def judge_mode(rd: Path, meta: dict | None = None) -> str:
+def judge_mode(rd: Path, meta: dict | None = None, sealed: dict | None = None) -> str:
     """Fixed when the checks are first locked, so a run never switches mid-way. A run locked before 0.8.0 keeps
     the per-task path it started on."""
     meta = run_meta(rd) if meta is None else meta
-    sealed = (read_json(seal_path(rd), {}) or {}).get("judge")  # 0.8.1: the seal decides; run.json is only a copy
-    if sealed in ("once", "each"):
-        return sealed
+    sealed = read_seal(rd)[0] if sealed is None else sealed
+    if (sealed or {}).get("judge") in ("once", "each"):  # 0.8.1: the seal decides; run.json is only a copy
+        return sealed["judge"]
     if meta.get("judge") == "each":
         return "each"
     if meta.get("judge") == "once":  # locked by 0.8.0, before the seal held it: only if the plan still says so
@@ -1549,13 +1626,15 @@ def cmd_state(a) -> int:
         die("no active run (start one with: cupid state init <slug> --mode think|exec)")
     meta = run_meta(rd)
     if sub == "step":
-        meta["step"] = " ".join(a.text)
-        meta.setdefault("log", []).append({"at": now(), "step": meta["step"]})
-        save_meta(rd, meta)
+        def stepped(m):
+            m["step"] = " ".join(a.text)
+            add_log(m, m["step"])
+        update_json(rd / "run.json", stepped)
     elif sub == "end":
-        meta.update(status=a.status, ended=now())
-        close_window(meta)
-        save_meta(rd, meta)
+        def ended(m):
+            m.update(status=a.status, ended=now())
+            close_window(m)
+        meta = update_json(rd / "run.json", ended)
         write_json(state_file(root), {"active": None, "last": meta["id"]})
         if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
             write_lessons(root, rd)
@@ -1612,10 +1691,10 @@ def state_init(root: Path, a) -> int:
         die(f"run {cur.name} changed {idle_hours(cur) * 60:.0f} minutes ago, so it may still be running in another "
             "window. Ask the user. If it's theirs and stopped: cupid state init <slug> --mode exec --new --force", 4)
     if cur and getattr(a, "new", False) and not a.resume:  # a new request: the old run is kept, marked abandoned
-        m = run_meta(cur)
-        m.update(status="abandoned", ended=now(), reason="a new /js:exec request replaced it")
-        close_window(m)
-        save_meta(cur, m)
+        def abandoned(m):
+            m.update(status="abandoned", ended=now(), reason="a new /js:exec request replaced it")
+            close_window(m)
+        m = update_json(cur / "run.json", abandoned)
         write_json(state_file(root), {"active": None, "last": m["id"]})
         cur = None
     if cur and cur.name != a.resume:
@@ -1638,11 +1717,14 @@ def state_init(root: Path, a) -> int:
                 "resume it silently: ask the user to resume it or start a new run. Resume: cupid state init --resume "
                 f'{a.resume} --mode exec --approved "<their words>". New: cupid state init <slug> --mode exec --new. '
                 "If nobody can answer (claude -p), print both commands and stop.", 4)
-        if a.approved:
-            meta.setdefault("log", []).append({"at": now(), "step": f"resumed on the user's word: {a.approved}"})
-        meta.update(mode=a.mode or "exec", status="active", resumed=now())
-        meta.setdefault("windows", [[meta.get("started"), meta.get("ended")]] if meta.get("started") else [])
-        meta["windows"].append([meta["resumed"], None])
+
+        def resumed(m):
+            if a.approved:
+                add_log(m, f"resumed on the user's word: {a.approved}")
+            m.update(mode=a.mode or "exec", status="active", resumed=now())
+            m.setdefault("windows", [[m.get("started"), m.get("ended")]] if m.get("started") else [])
+            m["windows"].append([m["resumed"], None])
+        meta = update_json(rd / "run.json", resumed)
     else:
         if not a.slug:
             die("give a slug: cupid state init <slug> --mode think|exec", 2)
@@ -1666,7 +1748,7 @@ def state_init(root: Path, a) -> int:
                 shutil.copy2(f, rd / "work" / f.name)
             meta.setdefault("log", []).append({"at": now(), "step": f"started from run {src.name}'s work "
                                                                     f"({meta['from']['head'][:8]}); Test judges it here"})
-    save_meta(rd, meta)
+        save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
         seal(rd, lambda s: s.__setitem__("prompts_seen", True))
@@ -1934,21 +2016,26 @@ def state_setup(root: Path, rd: Path, a) -> int:
         die("this run has nothing to set up by hand (`## Setup` says none, or the spec is from before 0.7.0)")
     if not meta.get("merged"):
         die("setup comes after the merge: what isn't built yet can't be set up")
-    rec = meta.setdefault("setup", {})
     if st["kind"] == "done":
         die("already set up: the real try worked")
+
+    def save(log: str = "", steps: dict | None = None, **fields):
+        def ch(m):
+            rec = m.setdefault("setup", {})
+            rec.update(fields)
+            if steps:
+                rec.setdefault("steps", {}).update(steps)
+            if log:
+                add_log(m, log)
+        return update_json(rd / "run.json", ch)
     if action == "start":
         if not (a.approved or "").strip():
-            rec.update(state="asked", asked=rec.get("asked") or now())
-            save_meta(rd, meta)
+            save(state="asked", asked=(meta.get("setup") or {}).get("asked") or now())
             die("setting it up needs the user's yes: show them the steps, ask once, then run this again with "
                 '--approved "<their reply>"', 2)
-        rec.update(state="on", started=now(), approved=a.approved.strip())
-        meta.setdefault("log", []).append({"at": now(), "step": f"setup started (user: {a.approved.strip()})"})
+        meta = save(f"setup started (user: {a.approved.strip()})", state="on", started=now(), approved=a.approved.strip())
     elif action == "later":
-        rec.update(state="later", later=now())
-        meta.setdefault("log", []).append({"at": now(), "step": "setup left for later" +
-                                           (f" (user: {a.reason})" if a.reason else "")})
+        meta = save("setup left for later" + (f" (user: {a.reason})" if a.reason else ""), state="later", later=now())
     elif action == "done":
         if st["kind"] != "on":
             die("setup hasn't started: ask the user first, then cupid state setup start --approved \"<their reply>\"")
@@ -1965,9 +2052,7 @@ def state_setup(root: Path, rd: Path, a) -> int:
             res = run_cmd(step["check"], root, rd, 120, rd / "setup" / f"try-{step['n']}.out")
             entry["check"] = {k: res[k] for k in ("run", "exit", "output", "output_sha256")}
             if res["exit"] != 0:
-                meta.setdefault("log", []).append({"at": now(), "step": f"setup try {step['n']} failed (exit "
-                                                   f"{res['exit']})"})
-                save_meta(rd, meta)
+                save(f"setup try {step['n']} failed (exit {res['exit']})")
                 die(f"the real try failed (exit {res['exit']}): " + " | ".join(res["tail"][-4:]) +
                     ". Tell the user what it said; fix what setup can, or leave it for later")
         else:
@@ -1977,12 +2062,11 @@ def state_setup(root: Path, rd: Path, a) -> int:
             if SECRET_LIKE.search(note):
                 die("that note looks like it holds a secret. Say what you did and where it went, never the value")
             entry["note"] = note[:300]
-        rec.setdefault("steps", {})[str(step["n"])] = entry
-        if step["try"]:
-            rec["worked"] = {"at": now(), **({"words": entry["words"]} if "words" in entry else {"check": True})}
+        worked = {"worked": {"at": now(), **({"words": entry["words"]} if "words" in entry else {"check": True})}} \
+            if step["try"] else {}
+        meta = save(steps={str(step["n"]): entry}, **worked)
     else:
         die("cupid state setup [show|start|later|done <n>]", 2)
-    save_meta(rd, meta)
     st = setup_status(rd, meta)
     out({"setup": st["kind"], "done": st["done"], "total": st["total"], "line": setup_line(rd, meta),
          "next": setup_step_text(rd, st) if st["kind"] == "on" and st["next"] else None})
@@ -2038,9 +2122,9 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
             br = _git(["branch", "--show-current"], cwd=wt, check=False) or f"cupid/{meta['id']}"
             base = meta.get("base") or _git(["merge-base", "HEAD", br], cwd=root, check=False) or \
                 _git(["rev-parse", "HEAD"], cwd=root, check=False)
-            meta.update(worktree=str(wt), branch=br, base=base,
-                        base_branch=meta.get("base_branch") or _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False))
-            save_meta(rd, meta)
+            base_branch = meta.get("base_branch") or _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
+            update_json(rd / "run.json", lambda m: m.update(worktree=str(wt), branch=br, base=base,
+                                                            base_branch=base_branch))
             print(f"repaired the run's worktree record (branch {br})", file=sys.stderr)
         print(wt)
         return 0
@@ -2053,8 +2137,7 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
     if meta.get("from"):  # 0.8.1: the earlier run's commits come along; checks are still proven on its base
         start, base = meta["from"]["head"], meta["from"]["base"]
     _git(["worktree", "add", "-b", branch, str(wt), start], cwd=root)
-    meta.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch)
-    save_meta(rd, meta)
+    update_json(rd / "run.json", lambda m: m.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch))
     print(wt)
     return 0
 
@@ -2069,46 +2152,109 @@ def seal_path(rd: Path) -> Path:
     return data_dir() / "seals" / (sha256_bytes(str(rd.resolve()).encode())[:16] + ".json")
 
 
-class SealMissing(Exception):
-    pass
+FORCE_LOCK = 'cupid lock checks --force --approved "<their words>"'
 
 
-def seal(rd: Path, change, create: bool = False) -> None:
-    """Change the helper's own record of a run. Only the freeze (or a re-lock that re-proves the checks) may start
-    one: a record that went missing from a frozen run is never quietly re-made by a later step (0.8.1)."""
-    if not create and not seal_path(rd).exists() and (rd / "spec.lock").exists():
-        die("the helper's own record of this run (outside the project) is missing, so its locks can't be trusted. "
-            "Nothing was changed. To go on, tell the user, and on their yes: cupid lock checks --force --approved "
-            '"<their words>" (it runs every check on the base again and records the locks anew; checks that pass '
-            "on the base are refused there)")
+def read_seal(rd: Path) -> tuple[dict | None, str]:
+    """The helper's own record of a run, and what's wrong with it: "" (fine), "missing", "damaged: ..." (it was read,
+    and it isn't a record) or "unreadable: ..." (it couldn't be read now, so nothing is known about it). Only the
+    first two of those may ever be replaced. A record that reads fine but disagrees with the run is none of these."""
+    try:
+        s = json.loads(read_text_retrying(seal_path(rd)))
+    except (FileNotFoundError, NotADirectoryError):
+        return None, "missing"
+    except OSError as e:
+        return None, f"unreadable: {type(e).__name__}: {e.strerror or e}"
+    except ValueError as e:
+        return None, f"damaged: {type(e).__name__}: {e}"
+    kinds = {"evidence": dict, "locked": dict, "extra_tries": dict, "accept_history": list}
+    bad = [k for k, kind in kinds.items() if not isinstance(s.get(k, kind()), kind)] if isinstance(s, dict) else ["it"]
+    return (None, f"damaged: {', '.join(bad)} has the wrong type") if bad else (s, "")
 
-    def ch(s):
-        s.setdefault("run", rd.name)
-        s.setdefault("project", str(rd.resolve().parent.parent.parent))
+
+def seal_trouble(rd: Path, why: str) -> str:
+    """What to tell the user when the helper's own record can't be used."""
+    if why.startswith("unreadable"):
+        return (f"the helper's own record of this run ({seal_path(rd)}) is there but can't be read right now ({why}). "
+                "Nothing was changed, and it's never replaced while it can't be read: close whatever holds it (an "
+                "antivirus scan, an editor) and run the same command again")
+    return (f"the helper's own record of this run ({seal_path(rd)}, outside the project) is {why}, so its locks and "
+            f"evidence can't be trusted. Nothing was changed. To go on, tell the user, and on their yes: {FORCE_LOCK} "
+            "(run it once without --approved first, so the question is recorded). It runs every check on the base "
+            "again and records the locks anew; checks that pass on the base are refused there, and every verdict from "
+            "before has to be judged again")
+
+
+def _seal_for_update(rd: Path) -> dict:
+    """The seal, for the holder of its lock to change. A record that went missing from a frozen run, or can't be
+    read, is never quietly re-made (0.8.1): only `cupid lock checks --force` does that, after its proof."""
+    s, why = read_seal(rd)
+    if why == "missing" and not (rd / "spec.lock").exists():
+        s, why = {}, ""
+    if why:
+        raise Unreadable(seal_trouble(rd, why))
+    s.setdefault("run", rd.name)
+    s.setdefault("project", str(rd.resolve().parent.parent.parent))
+    return s
+
+
+def seal(rd: Path, change) -> None:
+    """Change only the helper's own record of a run. What run.json holds too goes through update_pair."""
+    with locked(seal_path(rd)):
+        s = _seal_for_update(rd)
         change(s)
-    update_json(seal_path(rd), ch)
+        write_json(seal_path(rd), s)
 
 
-def seal_file(rd: Path, kind: str, p: Path, create: bool = False) -> None:
-    """Record the hash of a file only the helper writes: spec.lock, accept.lock, an evidence record."""
+def seal_file(rd: Path, p: Path) -> None:
+    """Record the hash of an evidence record, which only the helper writes."""
     h = sha256_file(p)
-    if kind == "evidence":
-        seal(rd, lambda s: s.setdefault("evidence", {}).__setitem__(p.name, h), create)
-    else:
-        seal(rd, lambda s: s.__setitem__(kind, h), create or kind == "spec.lock")
+    seal(rd, lambda s: s.setdefault("evidence", {}).__setitem__(p.name, h))
 
 
-def seal_problems(rd: Path, meta: dict | None = None, cited: set[str] | None = None) -> list[str]:
+def fail_locks(record: dict | None) -> set[str]:
+    return {k for k, v in ((record or {}).get("locked") or {}).items() if v == "FAIL"}
+
+
+def read_pair(rd: Path) -> tuple[dict, dict | None, str]:
+    """run.json, the seal and what's wrong with the seal, read under both locks, so a decision never mixes one
+    file from before an update with the other from after it."""
+    with locked(rd / "run.json"), locked(seal_path(rd)):
+        return (run_meta(rd), *read_seal(rd))
+
+
+def update_pair(rd: Path, change, load_seal=_seal_for_update) -> dict:
+    """Change run.json and the seal together. `change(meta, sealed)` changes both and may return the files that go
+    with them, [(path, text)]. Written in this order: the seal, those files, run.json. Two files can't be replaced at
+    once, so a crash in between leaves them disagreeing, which counts as "not done" everywhere, and running the same
+    command again finishes it. A FAIL on either side always ends up on both."""
+    with locked(rd / "run.json"), locked(seal_path(rd)):
+        meta, sealed = _read_for_update(rd / "run.json"), load_seal(rd)
+        files = change(meta, sealed) or []
+        fails = {k: "FAIL" for k in sorted(fail_locks(meta) | fail_locks(sealed))}
+        if fails:
+            meta["locked"], sealed["locked"] = {**(meta.get("locked") or {}), **fails}, {**(sealed.get("locked") or {}), **fails}
+        write_json(seal_path(rd), sealed)
+        for p, text in files:
+            write_text_atomic(p, text)
+        write_json(rd / "run.json", meta)
+        return meta
+
+
+def unfinished_lock(meta: dict, sealed: dict) -> bool:
+    """The checks' lock counts once run.json has the hash the seal has. One that stopped in between never counted."""
+    return (sealed.get("accept.lock") or None) != (meta.get("accept_lock") or None)
+
+
+def seal_problems(rd: Path, cited: set[str] | None = None, pair: tuple | None = None) -> list[str]:
     """What the helper's own record says was changed outside it. A sealed file that changed or went missing counts
     everywhere. An evidence record with no seal only counts for the verdict that cites it (`cited`): one left by an
     older version (before it sealed evidence) or by hand can't make a verdict, so it no longer blocks every other one."""
-    meta = run_meta(rd) if meta is None else meta
     # 0.8.0: run.json no longer decides whether seals apply (setting schema_version to 0 skipped them all). A run
     # started before 0.4.8 has no seal and can't be finished by this version: start a new run.
-    s = read_json(seal_path(rd), None)
-    if not isinstance(s, dict):
-        return ["the helper's own record of this run (outside the project) is missing, so its locks and evidence "
-                "can't be trusted"] if (rd / "spec.lock").exists() else []
+    meta, s, why = pair or read_pair(rd)
+    if s is None:
+        return [seal_trouble(rd, why)] if why != "missing" or (rd / "spec.lock").exists() else []
     problems = []
     for kind in ("spec.lock", "accept.lock"):
         if s.get(kind):
@@ -2117,9 +2263,13 @@ def seal_problems(rd: Path, meta: dict | None = None, cited: set[str] | None = N
                 problems.append(f"{kind} was deleted outside the helper")
             elif sha256_file(p) != s[kind]:
                 problems.append(f"{kind} was changed outside the helper")
-        elif (rd / kind).is_file() and (kind == "spec.lock" or s.get("judge")):  # 0.8.1: a dropped hash shows
+        elif (rd / kind).is_file():  # 0.8.1: a dropped hash shows
             problems.append(f"the helper's record has no hash of {kind} (removed outside the helper): "
                             "cupid lock checks --force records the locks anew")
+    if unfinished_lock(meta, s):
+        problems.append("run.json and the helper's record name different locks of the checks (a lock that stopped "
+                        "halfway, or an edit outside the helper), so neither counts: cupid lock checks --force proves "
+                        "the checks on the base again")
     if s.get("judge") and meta.get("judge") and s["judge"] != meta["judge"]:
         problems.append(f"run.json's judging mode says {meta['judge']}, the helper's record says {s['judge']} "
                         "(changed outside the helper)")
@@ -2134,36 +2284,46 @@ def seal_problems(rd: Path, meta: dict | None = None, cited: set[str] | None = N
         if p.name not in sealed_ev and (cited is None or p.name in cited):
             problems.append(f"evidence/{p.name} has no seal from this helper (written by hand, or by a version "
                             f"before 0.4.8): judge it again with `cupid verdict run {p.stem.rsplit('-', 1)[0]}`")
-    if (s.get("touch") or None) != (meta.get("touch_sha256") or None) and (s.get("touch") or meta.get("touch_sha256")):
+    if (s.get("touch") or None) != (meta.get("touch_sha256") or None):
         problems.append("the touch list's hash in run.json was changed outside the helper (a wider touch list needs "
                         "`cupid lock touch <path>` and the user's yes)")
-    gone = [k for k in (s.get("locked") or {}) if (meta.get("locked") or {}).get(k) != "FAIL"]
+    gone = fail_locks(s) - fail_locks(meta)  # the other way round is only stricter: it blocks, and it isn't tampering
     if gone:
-        problems.append(f"FAIL locks removed from run.json outside the helper: {', '.join(sorted(gone))}")
+        problems.append(f"FAIL locks removed from run.json outside the helper: {', '.join(sorted(gone))} (only the "
+                        "helper's record has them; they still hold)")
     for task, n in (meta.get("extra_tries") or {}).items():
         if int(n) > int((s.get("extra_tries") or {}).get(task, 0)):
             problems.append(f"extra tries for {task} were added outside the helper (they need the user's yes)")
     return problems
 
 
-def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
+def merge_problems(root: Path, rd: Path) -> list[str]:
     """Why the run can't land yet. The run verdict is the proof (0.8.0): a fresh Test ran every locked check on the
     final tree, under the current lock, and judged every criterion. Task verdicts are the path to it, so an old one
     (an earlier lock, an older version, later commits) no longer blocks a run the run verdict proves. A task whose
     latest verdict is a FAIL still does: Test said no to it. A run judged task by task needs a verdict for every
     task (judge once is only for small runs). So does a task verdict the helper finds
     invalid (hand-written, edited, or citing evidence without a seal): it's a sign of tampering, and `cupid state
-    next` sends a fresh Test to judge that task again, so a sound run is never stuck on it."""
+    next` sends a fresh Test to judge that task again, so a sound run is never stuck on it. A try locked as FAIL blocks
+    until a later try has a verdict, even when the FAIL's own verdict file is gone."""
+    pair = read_pair(rd)
+    meta, sealed, _ = pair
     lv = latest_verdicts(rd)
     cited = {f"{RUN_TASK}-{(read_json(lv[RUN_TASK], {}) or {}).get('try')}.json"} if RUN_TASK in lv else set()
-    problems = seal_problems(rd, meta, cited=cited)
-    once = judge_mode(rd, meta) == "once"
+    problems = seal_problems(rd, cited=cited, pair=pair)
+    for key in sorted(fail_locks(meta) | fail_locks(sealed)):
+        t, _, n = key.rpartition("-")
+        last = (read_json(lv[t], {}) or {}).get("try") if t in lv else 0
+        if t in [*(task_ids(rd) or [t]), RUN_TASK] and n.isdigit() and not (isinstance(last, int) and last > int(n)):
+            where = [name for name, rec in (("run.json", meta), ("the helper's record", sealed)) if key in fail_locks(rec)]
+            problems.append(f"{t} try {n} is locked as FAIL (in {' and '.join(where)}) and no later try was judged")
+    once = judge_mode(rd, meta, sealed) == "once"
     for t in task_ids(rd):
         if t not in lv:
             if not once:  # a run judged task by task (large, or more than three tasks): each one is judged alone
                 problems.append(f"{t}: no verdict (this run is judged task by task)")
             continue
-        r = check_verdict(lv[t], rd, root)
+        r = check_verdict(lv[t], rd, root, pair)
         if r["status"] == "invalid":  # hand-written or broken: a sign of tampering, and `next` says how to fix it
             problems.append(f"{t}: latest verdict is not a valid PASS (invalid: {'; '.join(r['reasons'])[:200]}): "
                             f"Test judges {t} again (cupid verdict run {t})")
@@ -2172,7 +2332,7 @@ def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
     if RUN_TASK not in lv:
         problems.append("no run verdict: Test must judge the final tree (cupid verdict run RUN)")
     else:
-        r = check_verdict(lv[RUN_TASK], rd, root)
+        r = check_verdict(lv[RUN_TASK], rd, root, pair)
         if r["status"] != "valid" or r["verdict"] != "PASS":
             problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
     if not meta.get("branch"):
@@ -2191,7 +2351,7 @@ def merge_problems(root: Path, rd: Path, meta: dict) -> list[str]:
 
 
 def state_merge(root: Path, rd: Path, meta: dict) -> int:
-    problems = merge_problems(root, rd, meta)
+    problems = merge_problems(root, rd)
     if problems:
         out({"merged": False, "problems": problems})
         return 1
@@ -2200,18 +2360,16 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
           f"cupid: merge run {meta['id']}"], cwd=root)
     landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
-    meta["merged"] = now()
-    meta["merge_commit"] = _git(["rev-parse", "HEAD"], cwd=root)  # what `cupid state rollback` reverts
-    meta["merged_onto"] = before
+    matches = landed == ev.get("tree_hash")
+    done = {"merged": now(), "merge_commit": _git(["rev-parse", "HEAD"], cwd=root),  # what `cupid state rollback` reverts
+            "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches}
     sizes = task_sizes(rd)
     if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
-        meta["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
-    meta["landed_tree"] = landed
-    meta["landed_tree_matches_verdict"] = landed == ev.get("tree_hash")
-    save_meta(rd, meta)
+        done["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
+    update_json(rd / "run.json", lambda m: m.update(done))
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
-    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": meta["landed_tree_matches_verdict"]})
-    return 0 if meta["landed_tree_matches_verdict"] else 1
+    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches})
+    return 0 if matches else 1
 
 
 def state_rollback(root: Path, a) -> int:
@@ -2265,9 +2423,12 @@ def state_rebase(root: Path, rd: Path, meta: dict) -> int:
              "options": ["resolve by sending Work a task to redo the change on the new base",
                          "undo your new commits, then merge", "stop the run"]})
         return 1
-    meta.setdefault("log", []).append({"at": now(), "step": f"rebased from {meta.get('base', '')[:8]} onto {head[:8]}"})
-    meta.update(base=head, base_branch=_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False))
-    save_meta(rd, meta)
+    base_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
+
+    def moved(m):
+        add_log(m, f"rebased from {m.get('base', '')[:8]} onto {head[:8]}")
+        m.update(base=head, base_branch=base_branch)
+    update_json(rd / "run.json", moved)
     out({"rebased": True, "base": head, "next": "run a new run verdict: cupid verdict run RUN"})
     return 0
 
@@ -2294,7 +2455,7 @@ def cmd_tidy(a) -> int:
                 empty.append(Path(dirpath))
             for f in filenames:
                 p = Path(dirpath, f)
-                if p.stat().st_size == 0 or f in ("run.json", ".gitignore"):
+                if p.stat().st_size <= 1 or f in ("run.json", ".gitignore"):  # 1 byte: a lock file (`locked`)
                     continue
                 h = sha256_file(p)
                 if h in seen:
@@ -3051,7 +3212,7 @@ def main(argv=None) -> int:
         asked = True
     try:
         code = a.fn(a)
-    except Unreadable as e:
+    except (Unreadable, LockTimeout) as e:
         die(str(e))
     except SystemExit as e:
         if asked and e.code not in (0, None):

@@ -157,11 +157,11 @@ def move_home(value: str) -> dict:
     new.mkdir(parents=True, exist_ok=True)
     if old.is_dir():
         for item in old.iterdir():
-            if item.name in ("settings.json", "settings.json.lock"):
+            if item.name in ("settings.json", "settings.json.lock"):  # lock files (`C.locked`) belong to their folder
                 continue
             dest = new / item.name
             if item.is_dir():
-                shutil.copytree(item, dest, dirs_exist_ok=True)
+                shutil.copytree(item, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.json.lock", "*.jsonl.lock"))
             elif not dest.exists():
                 shutil.copy2(item, dest)
     C.update_json(global_file(), lambda d: d.__setitem__("home", str(new)))

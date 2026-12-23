@@ -2,6 +2,17 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.8.2 (Dec 23, 2026), cycle 43
+Integrity and concurrency repairs. No new command, and no change to how a run goes.
+- Fixed: after the seal was lost, a forced re-lock trusted old lock files in the run folder, so a verdict made under a made-up lock could count. A re-made seal now starts with no history, and every earlier verdict is judged again.
+- Fixed: a seal that couldn't be read for a moment could be replaced by a forced re-lock. Only a missing or damaged one can be now, after the checks are proven on the base again.
+- Fixed: a FAIL recorded in only one of the two records didn't always stop a merge. Either one now holds, until a later try of that task is judged.
+- Fixed: a command that had read run.json earlier could write it back over a FAIL recorded in between.
+- Fixed: a lock file older than 30 seconds was taken over (Windows: even from a live process). Locks are now the operating system's own: never taken from a live holder, let go when a process dies.
+- A helper stopped halfway through a change leaves the run refusing, never passing; the same command again finishes it.
+- You may notice: small `.lock` files stay beside the records; after the seal was lost, extra tries and a widened touch list need your yes again.
+- Don't run an older version of Cupid.js on the same project at the same time: it doesn't see the new locks.
+
 ## 0.8.1 (Dec 23, 2026), cycle 42
 - A run that went wrong can be replaced without losing its work: `cupid state init <slug> --mode exec --from <run>` starts from that run's commits, and Test judges them again.
 - A new app's first run is its smallest usable slice (six criteria and three tasks at most). The rest goes under `## Later` and waits in `.cupid/later.md` for the next run.

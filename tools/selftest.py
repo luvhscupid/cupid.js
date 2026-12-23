@@ -9,7 +9,10 @@ a reverted fix, empty evidence and a made-up exit code must never come out as a 
 """
 from __future__ import annotations
 
+import ast
+import contextlib
 import http.server
+import io
 import json
 import os
 import re
@@ -1056,18 +1059,9 @@ class HookTests(unittest.TestCase):
         for pr in procs:
             pr.wait()
         self.assertEqual(len(json.loads((self.rd / "tokens.json").read_text())), 12)
-        leftovers = list(self.rd.glob("*.tmp")) + list(self.rd.glob(".*.tmp")) + list(self.rd.glob("*.json.lock"))
+        leftovers = list(self.rd.glob("*.tmp")) + list(self.rd.glob(".*.tmp"))
         self.assertEqual(leftovers, [])
-
-    def test_a_dead_writers_lock_is_cleared(self):
-        import cupid_cli
-        target = self.p.tmp / "x.json"
-        lock = self.p.tmp / "x.json.lock"
-        lock.write_text("{}")
-        os.utime(lock, (0, 0))  # left by a process that died long ago
-        cupid_cli.update_json(target, lambda d: d.__setitem__("k", 1))
-        self.assertEqual(json.loads(target.read_text()), {"k": 1})
-        self.assertFalse(lock.exists())
+        self.assertEqual({p.read_bytes() for p in self.rd.glob("*.json.lock")}, {b"\0"})  # they stay, one byte each
 
     def test_abandoned_run_stops_blocking(self):
         self.assertIn("still active", self.p.cupid("state", "init", "other").stderr)
@@ -2626,21 +2620,6 @@ class Round3Tests(unittest.TestCase):
         with mock.patch.object(cupid_cli.os, "open", denied), mock.patch.object(cupid_cli, "LOCK_WAIT", 0.2):
             with self.assertRaises(cupid_cli.LockTimeout):
                 cupid_cli.update_json(target, lambda d: None)
-
-    @unittest.skipIf(os.name == "nt", "POSIX process check")
-    def test_a_live_holders_lock_isnt_taken_over_early(self):
-        import cupid_cli
-        lock = self.p.tmp / "x.json.lock"
-        lock.write_text(json.dumps({"pid": os.getpid()}))
-        old = time.time() - 60
-        os.utime(lock, (old, old))  # past LOCK_STALE, but its process is alive
-        with mock.patch.object(cupid_cli, "LOCK_WAIT", 0.2):
-            with self.assertRaises(cupid_cli.LockTimeout):
-                with cupid_cli.locked(self.p.tmp / "x.json"):
-                    pass
-        lock.write_text(json.dumps({"pid": 2 ** 22 + 12345}))  # no such process
-        os.utime(lock, (old, old))
-        cupid_cli.update_json(self.p.tmp / "x.json", lambda d: d.__setitem__("k", 1))
 
     def test_non_ascii_paths_come_back_as_they_are(self):
         import cupid_cli
@@ -5366,6 +5345,687 @@ class LiteralWalkTests(unittest.TestCase):
         r = self.p.cupid("verdict", "run", "RUN")
         ev = json.loads((self.rd / "evidence" / "RUN-1.json").read_text()) if r.returncode == 0 else {"problems": [r.stderr]}
         self.assertTrue(any("cleanup" in x for x in ev["problems"]), ev["problems"])
+
+
+class Crash(BaseException):
+    """The helper's process ending at that point. Not an Exception, so nothing in the helper handles it."""
+
+
+HOLDER = """import sys
+sys.path.insert(0, sys.argv[1])
+import cupid_cli
+from pathlib import Path
+with cupid_cli.locked(Path(sys.argv[2])):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+COUNTER = """import os, sys
+sys.path.insert(0, sys.argv[1])
+import cupid_cli
+from pathlib import Path
+p, inside = Path(sys.argv[2]), sys.argv[2] + ".inside"
+print("ready", flush=True)
+sys.stdin.readline()
+def add(d):
+    fd = os.open(inside, os.O_CREAT | os.O_EXCL)  # fails if anyone else is in here
+    d["n"] = d.get("n", 0) + 1
+    os.close(fd)
+    os.unlink(inside)
+for _ in range(15):
+    cupid_cli.update_json(p, add)
+"""
+
+
+class LockTests(unittest.TestCase):
+    """0.8.2: a real OS lock on a file that stays. Holding its byte is the lock, never the file's existence or age."""
+
+    def setUp(self):
+        import cupid_cli
+        self.C = cupid_cli
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-lock-")).resolve()
+        self.f, self.sidecar = self.tmp / "x.json", self.tmp / "x.json.lock"
+
+    def tearDown(self):
+        self.assertEqual((self.C._GATES, self.C._LOCK_FDS), ({}, set()))  # LK-06: nothing is left behind
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def start(self, script):
+        pr = subprocess.Popen([sys.executable, "-c", script, str(SRC / "lib"), str(self.f)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True)
+
+        def stop():
+            pr.kill()
+            pr.communicate()
+        self.addCleanup(stop)
+        self.assertIn(pr.stdout.readline().strip(), ("held", "ready"))
+        return pr
+
+    def refused(self, wait=0.2):
+        with mock.patch.object(self.C, "LOCK_WAIT", wait), self.assertRaises(self.C.LockTimeout) as e:
+            self.C.update_json(self.f, lambda d: d.__setitem__("stolen", 1))
+        return str(e.exception)
+
+    def test_threads_take_turns(self):  # LK-01
+        inside, most, errors, gate = [], [], [], threading.Barrier(8)
+
+        def add(d):
+            inside.append(1)
+            most.append(len(inside))
+            d["n"] = d.get("n", 0) + 1
+            inside.pop()
+
+        def work():
+            try:
+                gate.wait()
+                for _ in range(15):
+                    self.C.update_json(self.f, add)
+            except BaseException as e:
+                errors.append(e)
+        ts = [threading.Thread(target=work) for _ in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual((errors, max(most), json.loads(self.f.read_text())), ([], 1, {"n": 120}))
+
+    def test_processes_take_turns_and_create_the_lock_file_together(self):  # LK-02, LK-03
+        procs = [self.start(COUNTER) for _ in range(6)]
+        self.assertFalse(self.sidecar.exists())
+        for pr in procs:
+            pr.stdin.write("go\n")
+            pr.stdin.flush()
+        self.assertEqual([pr.wait(120) for pr in procs], [0] * 6)
+        self.assertEqual(json.loads(self.f.read_text()), {"n": 90})
+        self.assertEqual(self.sidecar.read_bytes(), b"\0")  # one byte however many created it, and it stays
+
+    def test_a_live_holder_is_never_preempted_and_a_dead_one_lets_go(self):  # LK-04, LK-05
+        self.f.write_text('{"k": 1}')
+        holder = self.start(HOLDER)
+        os.utime(self.sidecar, (0, 0))  # its age says nothing
+        self.assertIn("held by another process", self.refused())
+        self.assertEqual(self.f.read_text(), '{"k": 1}')
+        holder.kill()
+        holder.wait()
+        self.C.update_json(self.f, lambda d: d.__setitem__("k", 2))
+        self.assertEqual(json.loads(self.f.read_text()), {"k": 2})
+        self.assertEqual(self.sidecar.read_bytes(), b"\0")
+
+    def test_a_lock_file_left_by_an_older_version_holds_nothing(self):
+        self.sidecar.write_text(json.dumps({"pid": os.getpid(), "at": "2026-12-01"}))
+        self.C.update_json(self.f, lambda d: d.__setitem__("k", 1))
+        self.assertEqual(json.loads(self.f.read_text()), {"k": 1})
+
+    def test_an_error_inside_lets_go_and_is_the_one_raised(self):  # LK-06
+        for err in (ValueError("mine"), Crash("mine")):
+            with self.assertRaisesRegex(type(err), "mine"):
+                with self.C.locked(self.f):
+                    raise err
+        self.C.update_json(self.f, lambda d: None)
+
+    def test_a_thread_that_waits_too_long_gives_up(self):  # LK-06
+        with self.C.locked(self.f):
+            got = []
+            t = threading.Thread(target=lambda: got.append(self.refused()))
+            t.start()
+            t.join()
+            self.assertIn("held by another thread", got[0])
+            self.assertEqual([g[1] for g in self.C._GATES.values()], [1])  # the holder's own entry stays
+        self.assertFalse(self.f.exists())
+
+    def test_two_descriptors_of_one_process_contend(self):  # LK-09: measured on whichever system this runs on
+        fd = self.C._lock_file(self.sidecar, time.monotonic() + 5)
+        try:
+            with self.assertRaises(self.C.LockTimeout):
+                self.C._lock_file(self.sidecar, time.monotonic())
+        finally:
+            self.C._close_lock(fd, True)
+        self.C._close_lock(self.C._lock_file(self.sidecar, time.monotonic() + 5), True)
+
+    def fork(self, child) -> int:
+        pid = os.fork()
+        if pid == 0:
+            code = 9
+            try:
+                code = child()
+            finally:
+                os._exit(code)
+        return pid
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork")
+    def test_a_forked_child_neither_holds_nor_releases_its_parents_lock(self):  # LK-07
+        held = self.C.locked(self.f)
+        held.__enter__()
+
+        def child():
+            clean = not self.C._GATES and not self.C._LOCK_FDS
+            held.__exit__(None, None, None)  # it leaves the block it was forked in
+            with mock.patch.object(self.C, "LOCK_WAIT", 0.2):
+                try:
+                    with self.C.locked(self.f):
+                        return 1
+                except self.C.LockTimeout:
+                    return 0 if clean else 2
+        self.assertEqual(os.waitpid(self.fork(child), 0)[1], 0)
+        holder = subprocess.Popen([sys.executable, "-c", HOLDER, str(SRC / "lib"), str(self.f)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:  # the parent still has it after the child is gone; then the other process gets it
+            import select
+            self.assertEqual(select.select([holder.stdout], [], [], 1)[0], [])
+            held.__exit__(None, None, None)
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+        finally:
+            holder.communicate("done\n")
+
+    @unittest.skipUnless(hasattr(os, "fork"), "fork")
+    def test_a_child_forked_while_another_thread_holds_it_can_still_lock(self):  # LK-08
+        has, let_go = threading.Event(), threading.Event()
+
+        def hold():
+            with self.C.locked(self.f):
+                has.set()
+                let_go.wait()
+        t = threading.Thread(target=hold)
+        t.start()
+        has.wait()
+
+        def child():
+            with self.C.locked(self.f):
+                return 0
+        pid = self.fork(child)
+        let_go.set()
+        t.join()
+        self.assertEqual(os.waitpid(pid, 0)[1], 0)
+
+
+class IntegrityCase(unittest.TestCase):
+    """Runs the helper in this process, so a test can stop it between two writes. Every test also checks the lock
+    order: whoever holds two locks took run.json's first, then the seal's."""
+
+    def setUp(self):
+        import cupid_cli
+        import cupid_verdict
+        self.C, self.V = cupid_cli, cupid_verdict
+        self.p = Project()
+        self.addCleanup(self.p.close)
+        env = mock.patch.dict(os.environ, self.p.env)
+        env.start()
+        self.addCleanup(env.stop)
+        real, mine, self.edges = cupid_cli.locked, threading.local(), set()
+
+        @contextlib.contextmanager
+        def watched(p):
+            held = mine.__dict__.setdefault("held", [])
+            with real(p):
+                name = "seal" if p.parent.name == "seals" else p.name
+                self.edges.update((h, name) for h in held)
+                held.append(name)
+                try:
+                    yield
+                finally:
+                    held.pop()
+        order = mock.patch.object(cupid_cli, "locked", watched)
+        order.start()
+        self.addCleanup(order.stop)
+        self.addCleanup(lambda: self.assertLessEqual(self.edges, {("run.json", "seal")}))
+
+    def cli(self, *args):
+        """(exit code, everything printed)"""
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text), contextlib.redirect_stderr(text):
+            try:
+                code = self.C.main(list(args))
+            except SystemExit as e:
+                code = e.code
+        return code, text.getvalue()
+
+    def ok(self, *args):
+        code, text = self.cli(*args)
+        self.assertEqual(code, 0, text)
+        return text
+
+    def refused(self, *args):
+        code, text = self.cli(*args)
+        self.assertNotEqual(code, 0, text)
+        return text
+
+    def relock(self):
+        return self.ok("lock", "checks", "--force", "--approved", "yes re-lock")
+
+    def judged(self, **over):
+        """A run whose T1 has a verdict."""
+        self.rd, self.wt = self.p.exec_run()
+        self.sp = self.C.seal_path(self.rd)
+        self.v = self.p.write_verdict(self.rd, self.wt, **over)
+        return self.v
+
+    def edit(self, p, **fields):
+        d = json.loads(p.read_text())
+        d.update(fields)
+        p.write_text(json.dumps(d))
+
+    def sealed(self):
+        return json.loads(self.sp.read_text())
+
+    def meta(self):
+        return json.loads((self.rd / "run.json").read_text())
+
+    def status(self, f=None):
+        r = self.V.check_verdict(f or self.v, self.rd, self.p.root)
+        return r["status"], " ".join(r["reasons"])
+
+    def agree(self):
+        """run.json and the seal say the same, and nothing looks changed outside the helper."""
+        m, s, why = self.C.read_pair(self.rd)
+        self.assertEqual(why, "")
+        self.assertEqual(self.C.fail_locks(m), self.C.fail_locks(s))
+        for a, b in (("touch_sha256", "touch"), ("extra_tries", "extra_tries"), ("accept_lock", "accept.lock")):
+            self.assertEqual(m.get(a) or None, s.get(b) or None, a)
+        self.assertEqual(self.C.seal_problems(self.rd, cited=set()), [])
+        return m, s
+
+
+class SealRecoveryTests(IntegrityCase):
+    """0.8.2: a seal is only re-made when it's missing or damaged, only with --force, only after the checks were
+    proved again, and nothing in the run folder is taken as proof of what it said."""
+
+    def forge_an_earlier_lock(self):
+        """accept.lock.v1, run.json's history and a verdict made under them, all written by hand."""
+        old = self.rd / "accept.lock.v1"
+        old.write_text("a list of checks nobody locked\n")
+        h = cupid_sha(old)
+        self.edit(self.rd / "run.json", accept_history=[h])
+        ev = json.loads((self.rd / "evidence" / "T1-1.json").read_text())
+        ef = self.rd / "evidence" / "T1-7.json"
+        ef.write_text(json.dumps({**ev, "accept_lock": h, "try": 7}))
+        f = self.rd / "verdict" / "T1-7.json"
+        f.write_text(json.dumps({**json.loads(self.v.read_text()), "try": 7, "evidence": "evidence/T1-7.json",
+                                 "evidence_sha256": cupid_sha(ef)}))
+        return h, f
+
+    def test_a_missing_seal_is_only_remade_by_force_and_starts_with_no_history(self):  # AH-01/02/04, SR-01/02/08
+        self.judged()
+        self.assertEqual(self.status()[0], "valid")
+        h, forged = self.forge_an_earlier_lock()
+        self.sp.unlink()
+        for args in (("verdict", "run", "T1"), ("lock", "checks"), ("lock", "touch", "docs/", "--approved", "yes add docs"),
+                     ("lock", "spec", "--force", "--approved", "yes freeze it"), ("state", "merge")):
+            self.assertIn("missing", self.refused(*args), args)
+            self.assertFalse(self.sp.exists(), args)
+        check = self.rd / "accept" / "check_add.py"
+        good = check.read_text()
+        check.write_text("pass\n")  # passes on the base, so it proves nothing
+        self.refused("lock", "checks", "--force", "--approved", "yes re-lock")
+        self.assertFalse(self.sp.exists())
+        check.write_text(good)
+        self.assertEqual(json.loads(self.relock().split("\n}")[0] + "\n}")["record_remade"], "missing")
+        self.assertEqual(self.sealed()["accept_history"], [])
+        self.assertEqual(self.meta()["accept_history"], [])  # the forged one is gone from the copy too
+        self.assertEqual(set(self.sealed()["evidence"]), {"base.json"})
+        self.assertEqual(self.status()[0], "invalid")  # judged before the loss: judged again
+        self.assertEqual(self.status(forged)[0], "invalid")
+        self.assertNotIn(h, self.V.earlier_locks(self.sealed()))
+
+    def test_a_relock_adds_only_the_lock_the_seal_had(self):  # AH-02/03
+        self.judged()
+        first = self.sealed()["accept.lock"]
+        h, forged = self.forge_an_earlier_lock()
+        check = self.rd / "accept" / "check_add.py"
+        check.write_text(check.read_text() + "assert add(1, 1) == 2\n")
+        self.relock()
+        self.assertEqual(self.sealed()["accept_history"], [first])
+        self.assertEqual(self.meta()["accept_history"], [first])
+        self.assertEqual(self.status()[0], "superseded")  # a real earlier lock still counts as one
+        self.assertEqual(self.status(forged)[0], "invalid")
+
+    def test_a_damaged_seal_is_kept_beside_the_new_one(self):  # SR-03
+        self.judged()
+        for bad in ("{", "[]", '{"evidence": []}'):
+            with self.subTest(bad):
+                self.sp.write_text(bad)
+                self.assertIn("damaged", self.refused("verdict", "run", "T1"))
+                self.assertEqual(self.sp.read_text(), bad)
+                self.relock()
+                kept = list(self.sp.parent.glob("*.damaged-*"))
+                self.assertIn(bad, [k.read_text() for k in kept])
+                self.assertEqual(self.sealed()["accept_history"], [])
+                self.agree()
+                for k in kept:
+                    k.unlink()
+
+    def test_a_seal_that_cant_be_read_is_never_replaced(self):  # SR-04/05
+        self.judged()
+        real, before, blocked = self.C.read_text_retrying, self.sp.read_bytes(), []
+        for err in (PermissionError(13, "Access is denied"), OSError(5, "Input/output error")):
+            def read(p, *a, **k):
+                if Path(p) == self.sp and blocked:
+                    raise err
+                return real(p, *a, **k)
+            with self.subTest(type(err).__name__), mock.patch.object(self.C, "read_text_retrying", read):
+                blocked.append(1)
+                for args in (("lock", "checks", "--force", "--approved", "yes re-lock"), ("verdict", "run", "T1")):
+                    self.assertIn("can't be read", self.refused(*args))
+                self.assertIn("can't be read", " ".join(self.C.seal_problems(self.rd)))
+                blocked.clear()
+                # damaged when asked, unreadable once the checks were proved: still not replaced
+                self.sp.write_text("{")
+                prove = self.V.run_setup
+                with mock.patch.object(self.V, "run_setup", lambda *a, **k: (blocked.append(1), prove(*a, **k))[1]):
+                    self.assertIn("nothing was locked", self.refused("lock", "checks", "--force", "--approved", "yes"))
+                self.assertEqual(self.sp.read_text(), "{")
+                blocked.clear()
+                self.sp.write_bytes(before)
+        self.assertEqual(list(self.sp.parent.glob("*damaged*")), [])
+        self.assertEqual(self.status()[0], "valid")
+
+    def test_a_readable_seal_that_disagrees_is_reported_not_replaced(self):  # SR-06
+        self.judged()
+        before = self.sp.read_bytes()
+        (self.rd / "accept.lock").write_text("other\n")
+        self.assertIn("accept.lock was changed outside the helper", " ".join(self.C.seal_problems(self.rd)))
+        self.refused("verdict", "run", "T1")
+        self.refused("state", "merge")
+        self.assertEqual(self.sp.read_bytes(), before)
+
+    def test_fail_locks_outlive_the_seal_and_every_relock(self):  # SR-07, FL-07
+        self.judged(verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.ok("verdict", "check", str(self.v))
+        for lose in (self.sp.unlink, lambda: self.sp.write_text("{"), lambda: None):
+            lose()
+            self.relock()
+            m, s = self.agree()
+            self.assertEqual((self.C.fail_locks(m), self.C.fail_locks(s)), ({"T1-1"}, {"T1-1"}))
+
+    def test_a_yes_from_before_the_loss_is_asked_again(self):
+        self.judged()
+        self.ok("lock", "touch", "docs/", "--approved", "yes add docs")
+        self.edit(self.rd / "run.json", extra_tries={"T1": 5})
+        self.sp.unlink()
+        self.assertIn("needs_a_new_yes", self.relock())
+        self.assertNotIn("extra_tries", self.meta())
+        self.assertNotIn("extra_tries", self.sealed())
+
+
+class FailLockTests(IntegrityCase):
+    """0.8.2: a FAIL lock on either side holds."""
+
+    def setUp(self):
+        super().setUp()
+        self.judged()
+        self.run = self.p.write_verdict(self.rd, self.wt, "RUN")
+        self.assertEqual(self.C.merge_problems(self.p.root, self.rd), [])  # FL-04: neither side has one
+        self.assertEqual(self.status()[0], "valid")
+
+    def test_either_side_blocks_the_pass_and_the_merge(self):  # FL-01/02/03/06
+        clean = (self.rd / "run.json").read_bytes(), self.sp.read_bytes()
+        for key, f in (("T1-1", self.v), ("RUN-1", self.run)):
+            for sides in (("run.json", "seal"), ("seal",), ("run.json",)):
+                with self.subTest(key=key, sides=sides):
+                    (self.rd / "run.json").write_bytes(clean[0])
+                    self.sp.write_bytes(clean[1])
+                    for side in sides:
+                        self.edit(self.rd / "run.json" if side == "run.json" else self.sp, locked={key: "FAIL"})
+                    status, why = self.status(f)
+                    self.assertEqual(status, "invalid")
+                    self.assertIn("already has a FAIL verdict", why)
+                    if key == "T1-1" and "seal" in sides and "run.json" in sides:
+                        self.assertEqual(self.status(self.run)[0], "valid")  # the run verdict alone doesn't lift it
+                    blocked = " ".join(self.C.merge_problems(self.p.root, self.rd))
+                    self.assertIn(f"{key.replace('-', ' try ')} is locked as FAIL", blocked)
+                    self.assertIn('"merged": false', self.refused("state", "merge"))
+                    tampering = " ".join(self.C.seal_problems(self.rd))
+                    self.assertEqual("FAIL locks removed" in tampering, sides == ("seal",))  # stricter isn't tampering
+                    self.cli("verdict", "check", str(f))  # the next safe step puts it on both sides
+                    m, s = self.agree()
+                    self.assertEqual((self.C.fail_locks(m), self.C.fail_locks(s)), ({key}, {key}))
+
+    def test_a_later_judged_try_lifts_the_block(self):
+        self.edit(self.rd / "run.json", locked={"T1-1": "FAIL"})
+        self.cli("verdict", "check", str(self.v))
+        (self.wt / "src" / "add.py").write_text("def add(a, b):\n    return b + a\n")
+        self.p.git("commit", "-qam", "T1 try 2: fix add", cwd=self.wt)
+        self.p.write_verdict(self.rd, self.wt)
+        self.p.write_verdict(self.rd, self.wt, "RUN")
+        self.assertEqual(self.C.merge_problems(self.p.root, self.rd), [])
+
+    def test_a_writer_that_was_already_going_cant_undo_a_new_fail(self):  # FL-05, matrix H
+        self.v.write_text(json.dumps({**json.loads(self.v.read_text()), "verdict": "FAIL",
+                                      "criteria": [{"id": "C1", "result": "not_met"}], "missed": ["no"]}))
+        reading, go = threading.Event(), threading.Event()
+
+        def slow(m):  # has read run.json, hasn't written it yet
+            reading.set()
+            go.wait()
+            m["step"] = "slow"
+        res = [{"verdict": "FAIL", "status": "valid", "file": str(self.v)}]
+        a = threading.Thread(target=self.C.update_json, args=(self.rd / "run.json", slow))
+        b = threading.Thread(target=self.V.note_locked, args=(self.rd, res))
+        a.start()
+        reading.wait()
+        b.start()
+        go.set()
+        a.join()
+        b.join()
+        self.assertEqual((self.meta()["step"], self.meta()["locked"]), ("slow", {"T1-1": "FAIL"}))
+        self.agree()
+
+    def test_the_whole_run_record_is_only_written_when_a_run_is_created(self):  # I-5
+        calls = {}
+        for f in (SRC / "lib").glob("*.py"):
+            for fn in [n for n in ast.walk(ast.parse(f.read_text())) if isinstance(n, ast.FunctionDef)]:
+                for n in ast.walk(fn):
+                    if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) == "save_meta":
+                        calls[fn.name] = calls.get(fn.name, 0) + 1
+        self.assertEqual(calls, {"state_init": 1})
+
+
+class InterruptedWriteTests(IntegrityCase):
+    """0.8.2: two files can't be replaced at once. Wherever the helper is stopped, the run fails closed, and the same
+    command again finishes it once."""
+    POINTS = ("before", "seal", "files", "after")
+
+    @contextlib.contextmanager
+    def stopped(self, point):
+        real, seal, run, begun = self.C.write_text_atomic, self.C.seal_path(self.rd), self.rd / "run.json", []
+
+        def write(p, text):
+            if point == "before" and p == seal or point == "files" and p == run and begun:
+                raise Crash(point)
+            real(p, text)
+            begun.extend([1] if p == seal else [])
+            if point == "seal" and p == seal or point == "after" and p == run and begun:
+                raise Crash(point)
+        with mock.patch.object(self.C, "write_text_atomic", write), self.assertRaises(Crash):
+            yield
+
+    def files(self):
+        keep = [p for d in (self.rd, self.p.data) for p in d.rglob("*")
+                if p.is_file() and self.wt not in p.parents and p.suffix != ".pyc"]
+        return {p: p.read_bytes() for p in keep}
+
+    def each_point(self, body):
+        """Run `body` for every point to stop at, each time from the same files."""
+        start = self.files()
+        for point in self.POINTS:
+            for p in self.files():
+                if p not in start:
+                    p.unlink()
+            for p, b in start.items():
+                p.write_bytes(b)
+            with self.subTest(point):
+                body(point)
+
+    def test_a_fail_verdict(self):  # DW: note_locked
+        self.judged(verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+
+        @self.each_point
+        def _(point):
+            with self.stopped(point):
+                self.cli("verdict", "check", str(self.v))
+            if point != "before":
+                was = self.v.read_text()
+                self.v.write_text(json.dumps({**json.loads(was), "verdict": "PASS", "missed": [],
+                                              "criteria": [{"id": "C1", "result": "met"}]}))
+                self.assertIn("already has a FAIL verdict", self.status()[1])
+                self.v.write_text(was)
+            for _ in range(2):
+                self.cli("verdict", "check", str(self.v))
+                m, s = self.agree()
+                self.assertEqual((m["locked"], s["locked"]), ({"T1-1": "FAIL"}, {"T1-1": "FAIL"}))
+
+    def to_the_lock(self):
+        self.ok("state", "init", "fix-add", "--mode", "exec")
+        self.rd = self.p.run
+        self.sp = self.C.seal_path(self.rd)
+        self.p.write_spec(self.rd)
+        self.ok("lock", "spec", "--approved", "yes freeze it")
+        self.wt = Path(self.p.cupid("state", "worktree").stdout.strip())
+        (self.rd / "accept" / "check_add.py").write_text(
+            "import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        (self.rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/check_add.py"}]))
+
+    def test_the_first_lock(self):  # DW: _prove_and_lock
+        self.to_the_lock()
+
+        @self.each_point
+        def _(point):
+            with self.stopped(point):
+                self.cli("lock", "checks")
+            if point == "after":
+                self.assertIn("already locked", self.refused("lock", "checks"))
+            else:
+                self.refused("verdict", "run", "T1")
+                self.ok("lock", "checks")
+            self.assertEqual(self.agree()[1].get("accept_history") or [], [])
+            self.ok("lock", "verify")
+
+    def test_a_relock_proves_again_and_forgets_the_lock_that_never_finished(self):  # AH-05
+        self.judged()
+        first, check = self.sealed()["accept.lock"], self.rd / "accept" / "check_add.py"
+        good = check.read_text()
+
+        @self.each_point
+        def _(point):
+            check.write_text(good + "assert add(1, 1) == 2\n")
+            with self.stopped(point):
+                self.cli("lock", "checks", "--force", "--approved", "yes re-lock")
+            second = self.sealed()["accept.lock"]
+            if point in ("seal", "files"):
+                self.assertNotEqual(second, first)
+                self.assertEqual(self.status()[0], "invalid")  # neither lock counts now
+                self.refused("verdict", "run", "T1")
+                self.refused("lock", "checks")
+            check.write_text(good + "assert add(4, 4) == 8\n")
+            with mock.patch.object(self.V, "run_setup", side_effect=self.V.run_setup) as proof:
+                self.relock()
+            self.assertTrue(proof.called)
+            m, s = self.agree()
+            self.assertEqual(s["accept_history"], [first, second] if point == "after" else [first])
+            self.assertEqual(self.status()[0], "superseded")
+
+    def test_an_extra_try(self):  # DW: --extra-try
+        self.rd, self.wt = self.p.exec_run(fix=False)
+        for n in range(3):
+            (self.wt / "src" / f"f{n}.py").write_text("x = 1\n")
+            self.p.git("add", "-A", cwd=self.wt)
+            self.p.git("commit", "-qm", f"T1 try {n + 1}", cwd=self.wt)
+            self.p.write_verdict(self.rd, self.wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}], missed=["no"])
+        self.cli("verdict", "check")
+
+        @self.each_point
+        def _(point):
+            with self.stopped(point):
+                self.cli("verdict", "run", "T1", "--extra-try", "--approved", "one more try is fine")
+            if point != "after":
+                self.assertIn("used its 3 tries", self.refused("verdict", "run", "T1"))
+            self.ok("verdict", "run", "T1", "--extra-try", "--approved", "one more try is fine")
+            self.assertEqual(self.agree()[0]["extra_tries"], {"T1": 1})
+
+    def test_a_new_freeze(self):  # DW: lock spec
+        self.judged()
+
+        @self.each_point
+        def _(point):
+            with self.stopped(point):
+                self.cli("lock", "spec", "--force", "--approved", "yes freeze it")
+            self.ok("lock", "spec", "--force", "--approved", "yes freeze it")
+            self.assertEqual(self.agree()[1]["spec.lock"], cupid_sha(self.rd / "spec.lock"))
+
+    def test_a_wider_touch_list(self):  # DW: lock_touch
+        self.judged()
+
+        @self.each_point
+        def _(point):
+            with self.stopped(point):
+                self.cli("lock", "touch", "docs/", "--approved", "yes add docs")
+            for _ in range(2):
+                self.ok("lock", "touch", "docs/", "--approved", "yes add docs")
+                self.assertEqual(self.agree()[1]["touch"], cupid_sha(self.rd / "touch.txt"))
+                self.assertEqual((self.rd / "touch.txt").read_text().split(), ["src/", "docs/"])
+
+
+class PairedReadTests(IntegrityCase):
+    """0.8.2: a reader sees run.json and the seal from the same moment."""
+
+    def test_readers_wait_for_a_writer_between_its_two_writes(self):  # PS-01..04
+        self.judged()
+        self.p.write_verdict(self.rd, self.wt, "RUN")
+        real, between, go = self.C.write_text_atomic, threading.Event(), threading.Event()
+
+        def write(p, text):
+            real(p, text)
+            if p == self.sp:
+                between.set()
+                go.wait()
+        got, readers = {}, {
+            "verdict": lambda: self.status(), "seal": lambda: self.C.seal_problems(self.rd),
+            "merge": lambda: self.C.merge_problems(self.p.root, self.rd),
+            "reuse": lambda: self.V.reuse_candidate(self.p.root, self.rd)}
+        with mock.patch.object(self.C, "write_text_atomic", write):
+            w = threading.Thread(target=self.C.update_pair, args=(
+                self.rd, lambda m, s: s.setdefault("locked", {}).update({"T1-1": "FAIL"})))
+            w.start()
+            between.wait()
+            self.assertNotIn("locked", self.meta())  # the two files disagree right now
+            ts = [threading.Thread(target=lambda k=k, f=f: got.__setitem__(k, f())) for k, f in readers.items()]
+            for t in ts:
+                t.start()
+            time.sleep(0.3)  # time to come back with a mixed answer, if one could
+            early = dict(got)
+            go.set()
+            for t in [w, *ts]:
+                t.join()
+        self.assertEqual(early, {})
+        self.assertEqual(got["verdict"][0], "invalid")
+        self.assertIn("already has a FAIL verdict", got["verdict"][1])
+        self.assertEqual(got["seal"], [])  # not "removed from run.json"
+        self.assertIn("T1 try 1 is locked as FAIL (in run.json and the helper's record)", " ".join(got["merge"]))
+        self.assertIsNone(got["reuse"])
+
+    def test_writers_of_both_files_at_once_lose_nothing(self):  # PS-05
+        self.judged()
+        gate, errors = threading.Barrier(9), []
+
+        def go(change):
+            try:
+                gate.wait()
+                for _ in range(3):
+                    change()
+            except BaseException as e:
+                errors.append(e)
+        jobs = [lambda: self.V.grant_try(self.rd, ["T1"], "yes")] * 3 + \
+            [lambda: self.C.log_step(self.rd, "note")] * 3 + \
+            [lambda: self.C.seal_file(self.rd, self.rd / "evidence" / "T1-1.json")] + \
+            [lambda i=i: self.C.update_pair(self.rd, lambda m, s: s.setdefault("locked", {}).update({f"T1-{i}": "FAIL"}))
+             for i in (8, 9)]
+        ts = [threading.Thread(target=go, args=(j,)) for j in jobs]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errors, [])
+        m, _ = self.agree()
+        self.assertEqual((m["extra_tries"], self.C.fail_locks(m)), ({"T1": 9}, {"T1-8", "T1-9"}))
+        self.assertEqual(sum(x["step"] == "note" for x in m["log"]), 9)
 
 
 if __name__ == "__main__":

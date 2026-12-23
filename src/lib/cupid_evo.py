@@ -67,8 +67,7 @@ def _record(root: Path, data: Path) -> int:
             continue
         rec = _record_for(rd, meta, project)
         c.write_json(evo / "runs" / f"{project}-{rec['run']}.json", rec)
-        meta["evo_recorded"] = c.now()
-        c.save_meta(rd, meta)
+        c.update_json(rd / "run.json", lambda m: m.__setitem__("evo_recorded", c.now()))
         if rec["fails"] or rec["blocked"] or rec["corrections"]:
             due["runs"].append({"run": f"{project}-{rec['run']}", "why": "fail, blocked or correction"})
         else:
