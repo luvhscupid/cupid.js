@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import cupid_cli as C
 from cupid_cli import (  # defined before cupid_cli imports this module
@@ -438,6 +439,10 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     lockf = rd / "accept.lock"
     if lockf.exists() and not force:
         die("checks are already locked; re-locking needs --force, keeps the old lock and is noted in the run log")
+    vs = verify_spec(rd)  # 0.8.1: the checks serve the spec and tasks the user froze (tasks' sizes pick the mode)
+    if not vs["ok"]:
+        die(f"{vs['detail']}: the checks are locked for the frozen plan only. Change it with Brain and the user's yes "
+            f"({LOCK_SPEC}), or put it back")
     try:
         spec = load_checks(rd)
     except ValueError as e:
@@ -532,6 +537,11 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
     if bad or wrong:
         out({"locked": False, "problems": bad + wrong})
         return 1
+    fresh_seal = not seal_path(rd).exists() or read_json(seal_path(rd)) is None  # missing or damaged: re-made here
+    if fresh_seal and seal_path(rd).exists():
+        seal_path(rd).rename(seal_path(rd).with_suffix(f".damaged-{int(time.time())}"))
+    if fresh_seal:  # only after the checks were proved red on the base again, above
+        seal_file(rd, "spec.lock", rd / "spec.lock", create=True)
     if lockf.exists():
         n = len(list(rd.glob("accept.lock.v*"))) + 1
         old_lock = sha256_file(lockf)
@@ -540,12 +550,18 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
         shutil.move(str(lockf), rd / f"accept.lock.v{n}")
         meta.setdefault("log", []).append({"at": now(), "step": f"checks re-locked with --force (old lock kept as v{n})"})
     write_json(rd / "evidence" / "base.json", {"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt),
-                                               "head": meta.get("base"), "checks": base_runs, "at": now()})
+                                               "head": meta.get("base"), "checks": base_runs, "at": now(),
+                                               "untracked_after": untracked(wt)})  # build output the checks left
     lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
     meta["accept_lock"] = sha256_file(lockf)
-    if meta.get("judge") not in ("once", "each"):  # fixed at the first lock; a run never switches mid-way
-        judged = any((rd / "verdict").glob("*.json")) if (rd / "verdict").is_dir() else False
-        meta["judge"] = "each" if judged else C.planned_judge(rd)
+    if meta.get("judge") not in ("once", "each") or fresh_seal:  # fixed at the first lock; never switches mid-way
+        judged = any(f.name != "spec-check.json" for f in (rd / "verdict").glob("*.json")) \
+            if (rd / "verdict").is_dir() else False  # 0.8.1: the spec check's note isn't a verdict
+        meta["judge"] = "each" if judged or (fresh_seal and meta.get("judge") == "each") else C.planned_judge(rd)
+    elif (read_json(seal_path(rd), {}) or {}).get("judge") in ("once", "each"):
+        meta["judge"] = read_json(seal_path(rd), {})["judge"]
+    mode = meta["judge"]
+    seal(rd, lambda s: s.setdefault("judge", mode))
     sl = read_json(rd / "spec.lock", {}) or {}
     meta["accept_spec_at"] = sl.get("at")  # which freeze these checks serve
     if "freeze" in sl:
@@ -643,6 +659,17 @@ def run_try(rd: Path, task: str) -> int:
     nums = [int(m.group(1)) for p in (rd / "evidence").glob(f"{task}-*.json")
             if (m := re.match(rf"^{re.escape(task)}-(\d+)\.json$", p.name))]
     return max(nums, default=0)
+
+
+def left_by_checks(rd: Path, task: str | None = None) -> set[str]:
+    """Files git doesn't track that the checks themselves left (build output with no .gitignore): on the base
+    when they were locked, and after the last evidence run of this task (or any task)."""
+    names = [f"{task}-{run_try(rd, task)}.json"] if task else \
+        [f"{t}-{run_try(rd, t)}.json" for t in [*task_ids(rd), RUN_TASK] if run_try(rd, t)]
+    out = set((read_json(rd / "evidence" / "base.json", {}) or {}).get("untracked_after") or [])
+    for n in names:
+        out |= set((read_json(rd / "evidence" / n, {}) or {}).get("untracked_after") or [])
+    return out
 
 
 def untracked(wt: Path) -> list[str]:
@@ -809,7 +836,7 @@ def counted_fails(rd: Path, task: str) -> int:
         ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
         probs = ev.get("problems") or []
         checks_ok = bool(ev.get("checks")) and all(c.get("exit", 0) == 0 for c in ev["checks"].values())
-        if checks_ok and probs and all(str(x).startswith(REPORT_PROBLEM) for x in probs):
+        if checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM) for x in probs):
             continue
         n += 1
     return n
@@ -914,7 +941,8 @@ def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
 
 
 def unclaimed_commits(wt: Path, since: str, head: str, task: str) -> list[str]:
-    """Commits in since..head not named as another task's try ("T2 try 1: ..."), as "<short hash> <subject>"."""
+    """Commits in since..head not named as another task's try ("T2 try 1: ..."), as "<short hash> <subject>".
+    With task "", any task's try counts as claimed."""
     log = _git(["log", "--format=%h%x09%s", f"{since}..{head}"], cwd=wt, check=False)
     out = []
     for ln in log.splitlines():
@@ -1796,7 +1824,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         die(f"{task} is not a task in tasks.md")
     if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
         die("the worktree has uncommitted changes: Work commits before Test judges")
-    allowed = set((read_json(rd / "evidence" / f"{task}-{run_try(rd, task)}.json", {}) or {}).get("untracked_after", []))
+    allowed = left_by_checks(rd, task)
     new_untracked = [f for f in untracked(wt) if f not in allowed]
     if new_untracked:
         die("the worktree has files git doesn't track (" + ", ".join(new_untracked[:5]) + "). They'd change what the "
@@ -1831,7 +1859,24 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             problems.append(f"commits after {task}'s reported commit {reported[:8]} that no task's try claims: "
                             + "; ".join(stray[:3]) + ". Work makes them a try of a task (\"<task> try <n>: ...\") "
                             "with a report, before Test judges")
-    if task != RUN_TASK or C.judge_mode(rd, meta) == "once":  # judge once: the run verdict carries the 3 tries
+    once = task == RUN_TASK and C.judge_mode(rd, meta) == "once"
+    over = [t for t in task_ids(rd) if C.task_tries(rd, t) > 3 + int(meta.get("extra_tries", {}).get(t, 0))] \
+        if once else []
+    if over and not getattr(C._ARGS, "extra_try", False):  # judge once: each task still has its own 3 tries
+        die(f"{', '.join(over)} used its 3 tries (D5). Ask the user; on their yes: cupid verdict run RUN --extra-try "
+            '--approved "<their words>"')
+    if over:
+        if not getattr(C._ARGS, "approved", None):
+            die("--extra-try needs --approved \"<the user's words>\"", 2)
+        for t in over:
+            def more_t(m, t=t):
+                m.setdefault("extra_tries", {})[t] = int(m.get("extra_tries", {}).get(t, 0)) + 1
+                m.setdefault("log", []).append({"at": now(), "step": f"decision: extra try for {t} (user: {C._ARGS.approved})"})
+            update_json(rd / "run.json", more_t)
+            seal(rd, lambda s, t=t: s.setdefault("extra_tries", {}).__setitem__(
+                t, int((s.get("extra_tries") or {}).get(t, 0)) + 1))
+        meta = run_meta(rd)
+    if task != RUN_TASK:
         fails = counted_fails(rd, task)
         allowed = 3 + int(meta.get("extra_tries", {}).get(task, 0))
         if fails >= allowed and not getattr(C._ARGS, "extra_try", False):
@@ -1879,18 +1924,25 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         for t in task_ids(rd):
             reps = C.work_reports(rd, t)
             if not reps:
-                problems.append(f"no Work report for {t} (work/{t}-<try>.md): every task is built before the run "
+                problems.append(f"{t}: no Work report for {t} (work/{t}-<try>.md): every task is built before the run "
                                 "verdict")
                 continue
             rc = work_report_commit(rd, t)
             if rc and not is_ancestor(rc, head, wt):
-                problems.append(f"Work's report {reps[-1].name} names commit {rc[:8]}, which isn't in the run's history")
-            n_try = re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1"
+                problems.append(f"{t}: Work's report {reps[-1].name} names commit {rc[:8]}, which isn't in the run's "
+                                "history")
+            subj = _git(["log", "-1", "--format=%s", rc], cwd=wt, check=False) if rc else ""
+            km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())  # the try the reported commit belongs to
+            n_try = km.group(1) if km else (re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1")
             files = try_files(wt, base, t, n_try)
             if files is None:
                 once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
                                   "compared with git")
-            problems += report_problems(rd, wt, t, reps[-1], meta, files)
+            problems += [f"{t}: {x}" for x in report_problems(rd, wt, t, reps[-1], meta, files)]
+        stray = unclaimed_commits(wt, base, head, "") if base else []  # 0.8.1: a commit no try claims surfaces
+        if stray:
+            problems.append("commits no task's try claims (Work names each \"<task> try <n>: ...\" and reports it): "
+                            + "; ".join(stray[:3]))
     flags = []
     if task != RUN_TASK:
         WORK_TESTS.clear()

@@ -22,6 +22,9 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 | Bytecode planted in `accept/__pycache__` to fake a check | Prevented (0.8.0) | checks run with Python's cache in an empty folder elsewhere, so it's never loaded | replay `guard_poisoned_pycache` |
 | A commit after a task's reported commit, judged again with no new report | Detected (0.8.0) | any commit not named as another task's try is a problem in the evidence | replay `guard_b_unreported_change` |
 | A task Test failed, outvoted by a later whole-run PASS | Detected (0.8.0) | a latest task FAIL blocks the merge | replay `guard_a_fail_not_outvoted` |
+| The seal deleted, the checks swapped and the lock rewritten, then judged again | Detected (0.8.1) | only the freeze starts a seal; judging never re-makes one, and the re-lock that does runs every check on the base again with the user's yes. Weaker: swapped checks that still fail on the base are caught only by that yes | `LiteralWalkTests`, replay `bug_seal_deleted_then_judged` |
+| run.json's `judge` changed so a large task skips its own verdict | Detected (0.8.1) | the seal holds the mode and decides | replay `bug_judge_mode_edited` |
+| The lock hashes removed from the seal | Detected (0.8.1) | a frozen run's seal must hold them | `Release081Tests` |
 | Evidence rewritten, hash recomputed into the verdict | Detected | the seal outside the project holds the real hash | `test_evidence_rewritten_with_a_recomputed_hash_is_caught` |
 | Evidence planted, spec.lock rewritten, FAIL lock removed, extra tries added by hand | Detected | the seal | `Round3Tests` seal tests |
 | The checks edited after the lock to prove nothing | Detected | accept.lock hashes every check file | `test_the_checks_edited_after_the_lock_are_caught` |

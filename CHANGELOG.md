@@ -8,6 +8,9 @@ Every release of the `js` plugin. The why behind each one is in [docs/design-evo
 - No more questions about optional extras: they go to `## Later`. An idea you bring up mid-run is kept for the next run unless you say it's for this one.
 - Checks that need your screen are marked, run last, only after your yes, and measured once more if they miss.
 - A plan can list the programs it needs (`## Machine`); the freeze stops if one is missing.
+- Fixed (found by an independent check of 0.8.0, which broke every run of two or three small tasks): a correct small run couldn't pass, because each task's report was compared with a diff from the run's start; a report that didn't match git looped for ever instead of going back to its task; three tasks shared three tries; Work's BLOCKED counted as built; deleting the seal and judging again made a new, trusted seal, so swapped checks could merge; the judging mode in run.json wasn't sealed; a commit nobody reported went through a small run unmentioned.
+- Also fixed: plan sizes edited after the freeze no longer pick how a run is judged; a spec check's note no longer counts as a verdict; removing the lock hashes from the seal is noticed; build output the checks leave isn't taken for Work's unfinished edit; a resumed Work's packet says its commit is already there; a BLOCKED verdict and a damaged seal each get a next step.
+- New tests follow `cupid state next` and each packet to the letter, for one to four tasks and every judging mode, with BLOCKED, a wrong report, repeated failures and a resume.
 
 ## 0.8.0 (Dec 23, 2026), cycle 41, merge commit 521ef39
 Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
@@ -16,7 +19,7 @@ Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
 - A task can be judged again without Work writing a new report; a commit nobody reported still shows up.
 - Fixed: the size flag counted other tasks' lines; Python's cache folder broke the check lock (and bytecode planted there is never loaded); a file locked for a moment by an antivirus could erase the run's seal; a brand-new repo with no commit crashed instead of saying what to do.
 - Fixed (found by an independent check of 0.7.3): editing run.json could switch the seal off and let wrong code merge on altered evidence; preferences changed mid-run didn't reach Brain; ten preferences pushed the step's files out of `cupid state next`; one very long preference hid all the others; a run Test blocked counted as clean for evo.
-- Runs started before 0.4.8 can't be finished by this version: start a new run.
+- Corrected: a run started before 0.4.8 can still be finished (this line first said it couldn't). In 0.8.0 its first judging made a new seal; from 0.8.1 that takes a re-lock of the checks, which runs them on the base again, with your yes.
 
 ## 0.7.3 (Dec 23, 2026), cycle 40, merge commit 223878b
 - Auto-Adapt now does something: with it on, your saved preferences reach Lead at the start of a run and of each session, and Brain when it plans (newest first, ten at most). Before, they were saved and never read. With it off, they're kept but not applied. A preference still can't touch a check, verdict, lock or approval, and a line edited by hand that tries to is dropped.
