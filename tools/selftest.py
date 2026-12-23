@@ -16,6 +16,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -5536,7 +5537,9 @@ sys.exit(cupid_cli.main())
                 self.assertTrue(text.startswith("a helper command stopped halfway"), text)
                 self.assertNotRegex(text.split("asks nothing new")[0], r"tell the user|ask the user")
                 cmd = text.split("asks nothing new: ", 1)[1]
-                r = self.sh(f'cd "{self.p.root.as_posix()}" && PATH="{(SRC / "bin").as_posix()}:$PATH" {cmd}')
+                # the named command, word for word (not through PATH: a Windows path has a colon in it)
+                self.assertTrue(cmd.startswith("cupid "), cmd)
+                r = self.p.cupid(*shlex.split(cmd)[1:])
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertFalse(self.nxt().startswith("a helper command stopped halfway"))
         self.p.close()

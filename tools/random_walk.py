@@ -16,6 +16,7 @@ import argparse
 import json
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -263,7 +264,9 @@ class Walk:
                 return self.end("d5" if "(D5)" in text else "stopped", text)
             if "stopped halfway" in text and "asks nothing new: " in text:
                 cmd = text.split("asks nothing new: ", 1)[1].split(" First read alerts.md")[0]
-                r = self.sh(f'cd "{self.p.root.as_posix()}" && PATH="{(self.S.SRC / "bin").as_posix()}:$PATH" {cmd}')
+                if not cmd.startswith("cupid "):
+                    raise Problem(f"`next` names a command to run again that isn't the helper's: {cmd[:80]}")
+                r = self.cupid(*shlex.split(cmd)[1:])  # not through PATH: a Windows path has a colon in it
                 self.say(f"run again: {cmd[:60]} -> {r.returncode}")
                 if json.loads((self.rd / "run.json").read_text()).get("merged"):
                     return self.end("merged", text)
