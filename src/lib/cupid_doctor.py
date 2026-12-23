@@ -332,6 +332,9 @@ def write_recap(root: Path, rd: Path, meta: dict) -> Path:
                              ", ".join(f"{m['id']} ({m['why']})" for m in gaps["manual"][:4]) + ".")
             if gaps and gaps["unread"]:
                 lines.append("Never loaded by anything: " + ", ".join(gaps["unread"][:4]) + ".")
+            setup = C.setup_line(rd, meta) if meta.get("merged") else None  # 0.7.0: built is not set up
+            if setup:
+                lines.append(setup)
         elif status in ("failed", "stopped", "abandoned"):
             lines.append(f"The run ended {status}; the lessons list says what to change next time.")
         skips = C.degraded(meta, rd)

@@ -44,7 +44,17 @@ Requires /js:exec
 ## Touch list     (same as touch.txt)
 ## Out of scope
 ## Risks
+## Setup          (what the user still does by hand to get it working once merged, or "none"; see below)
 ```
+
+## Setup: what's left after the merge
+Code that passes its checks can still need accounts, keys, sign-ins, terms, app settings and a first real try before anyone can use it. Write every such step under `## Setup`, so the user sees the cost before they say yes, and so the setup stage can do it with them after the merge. One step per line, in order:
+- `- [claude] <step>`: something Claude can do on the user's computer (a config file outside the repo, a command, a repo setting). Add `(files: <path>, <path>)` when it edits files in the project; it may edit nothing else.
+- `- [you] <step>`: only the user can do it: a sign-in, accepting terms, pressing Allow, paying, installing an app, making anything public.
+- Last, the real try: `- [you, try] <use it once for real>` or `- [claude, try] <what it shows> (check: <command that fails unless it works>)`.
+- `Simpler: <option>` when the choice of service is what causes most steps (a local folder instead of a cloud drive, say).
+- `none` when it works with nothing set up (a fix to existing code, a library function).
+Never write a key, token or password in the spec: say where it goes (the user's own config folder), never what it is. A step that would need a code change belongs in `## What`, not here.
 
 ## Micro-spec (/js:exec with no spec)
 When Lead asks for a micro-spec, the fix is small: write the shortest spec that still passes `cupid lock spec`. Same files, same rules, nothing skipped; only less text. Every section is there, and a section with nothing to say holds `none`.
@@ -63,6 +73,8 @@ C1: <one checkable line>
 ## Out of scope
 none
 ## Risks
+none
+## Setup
 none
 ```
 Then `tasks.md` (usually one task: `## T1 <title> (tiny)` and `Criteria: C1`), `touch.txt`, and `skills.txt` and `deps.txt` (empty if nothing). If the fix turns out not to be small (more than a few files, a new dependency, a guarded item), say so to Lead instead of squeezing it into a micro-spec.

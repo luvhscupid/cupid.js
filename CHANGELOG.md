@@ -2,7 +2,16 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.6.1 (Dec 22, 2026), cycle 36
+## 0.7.0 (Dec 22, 2026), cycle 37
+Built isn't set up.
+- Every spec has a `## Setup` section: what you'd still do by hand to get the result working (accounts, keys, sign-ins, terms, app settings, a first real try), each step marked as Claude's or yours, the real try last, and a simpler option when the service is what causes the steps. `none` is fine. The lock refuses a spec without it, or with a step that looks like it holds a secret.
+- Lead shows the setup beside the criteria before you approve, so you can pick something simpler.
+- After the merge, Claude asks once whether to set it up now. `cupid state setup` hands out one step at a time: Claude does its own steps (editing only the files a step names), and stops for yours, which count when you say they're done. Sign-ins, terms, Allow buttons and payments stay yours.
+- The run is called set up only after a real try worked: your own words, or a check that passed. Until then the summary and recap say "built, not set up yet" and why: nobody asked yet, you didn't answer, you said later, or how far it got. Resuming the run picks setup up again.
+- Keys, tokens and passwords go only into your own config folders, never the repo, the run folder or a report.
+- A run whose setup is `none` costs nothing extra.
+
+## 0.6.1 (Dec 22, 2026), cycle 36, merge commit fbdd26e
 Seven fixes from building a real app with 0.6.0.
 - Lead's tokens count only while a run is open, so earlier chat and earlier runs in the same chat no longer inflate a run's number. A stopped and resumed run counts each open stretch.
 - `/js:install` works during a run: the helper copies the skill into quarantine (a folder or a git source), lists its scripts and risky lines, and on your yes moves it in unedited with Cupid's adapter. The guard that blocks direct copies stays.

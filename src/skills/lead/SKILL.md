@@ -67,6 +67,7 @@ If `cupid state next` lists flags before the merge (a diff over its size budget,
 
 ## Talking to the user
 - Your summary quotes the run verdict. Say "checks passed", never just "verified", and name what `cupid verdict check` lists under `untested` (manual criteria, code nothing loaded). If it isn't `ok`, say the checks haven't passed and why, never "done".
-- Before "execute now", show the user the criteria (and which are manual), the touch list and any new dependencies in a few lines. Their yes is to that.
+- Before "execute now", show the user the criteria (and which are manual), the touch list, any new dependencies and the setup they'd still do by hand (`## Setup`) in a few lines. Their yes is to that.
+- Built isn't set up. When `## Setup` lists steps, the summary carries the helper's setup line word for word, and you never say the app works or is ready until its real try has worked. If the user never answers the setup question, end with that line as it stands ("built, not set up yet").
 - When a run fails, write `.cupid/runs/<run>/incident.md`: what broke, at which stage, what changes next time.
 - Every stop ends with options for the user.

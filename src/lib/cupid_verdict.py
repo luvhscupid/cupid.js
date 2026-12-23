@@ -114,13 +114,89 @@ def spec_item_problems(spec_text: str) -> list[str]:
     return problems
 
 
-SPEC_SECTIONS = ("Why", "What", "Acceptance", "Touch list", "Out of scope", "Risks")
+SPEC_SECTIONS = ("Why", "What", "Acceptance", "Touch list", "Out of scope", "Risks", "Setup")
 SIZES = ("tiny", "medium", "large")
 
 
 def spec_section(text: str, name: str) -> str | None:
     m = re.search(rf"^##\s*{re.escape(name)}\b[^\n]*\n(.*?)(?=^##\s|\Z)", text, flags=re.M | re.S)
     return m.group(1) if m else None
+
+
+# ---------------------------------------------------------------- setup by hand (0.7.0)
+# What the user would still have to do to get the result working once it's merged: accounts, keys, sign-ins, terms,
+# app settings, the first real try. Brain writes it in `## Setup`, Lead shows it before the spec is frozen, and after
+# the merge the setup stage hands it out one step at a time. `none` is a valid answer.
+SETUP_STEP = re.compile(r"^[-*]\s*\[(claude|you)(\s*,\s*try)?\]\s*(.+)$", re.I)
+SETUP_CHECK = re.compile(r"\(check:\s*(.+)\)\s*$")
+SETUP_FILES = re.compile(r"\(files:\s*([^)]+)\)")
+SECRET_LIKE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY|\bgh[pousr]_[A-Za-z0-9]{20,}|\bsk-[A-Za-z0-9_-]{20,}|"
+                         r"\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|"
+                         r"\b(password|passwd|secret|token)\s*[:=]\s*\S{6,})", re.I)
+
+
+SETUP_MISSING = (": what the user still does by hand to get the result working once it's merged (accounts, keys, "
+                 "sign-ins, terms, app settings, a first real try), one `- [claude]` or `- [you]` line per step, or "
+                 "`none` when it works with nothing set up")
+
+
+def setup_plan(text: str) -> dict:
+    """`## Setup` read into {"present", "none", "steps": [{n, who, try, text, check, files}], "simpler", "bad"}."""
+    sec = spec_section(text, "Setup")
+    plan = {"present": sec is not None, "none": False, "steps": [], "simpler": None, "bad": []}
+    lines = [ln.strip() for ln in (sec or "").splitlines() if ln.strip()]
+    if len(lines) == 1 and lines[0].strip("`*_. ").lower() == "none":
+        plan["none"] = True
+        return plan
+    for ln in lines:
+        m = SETUP_STEP.match(ln)
+        if m:
+            body = m.group(3).strip()
+            chk = SETUP_CHECK.search(body)
+            files = SETUP_FILES.search(body)
+            plan["steps"].append({"n": len(plan["steps"]) + 1, "who": m.group(1).lower(), "try": bool(m.group(2)),
+                                  "text": body, "check": chk.group(1).strip() if chk else None,
+                                  "files": [f.strip().strip("`") for f in files.group(1).split(",") if f.strip()]
+                                  if files else []})
+        elif re.match(r"^simpler\s*:", ln, re.I):
+            plan["simpler"] = ln.split(":", 1)[1].strip()
+        else:
+            plan["bad"].append(ln)
+    return plan
+
+
+def setup_problems(text: str) -> list[str]:
+    plan = setup_plan(text)
+    if not plan["present"] or plan["none"]:
+        return []  # a missing section is reported with the others
+    fmt = ("one step per line: `- [claude] <what Claude does>` or `- [you] <what only the user can do: a sign-in, "
+           "terms, an Allow button, a payment, an install, anything public>`, the real try last as `- [you, try] ...` "
+           "or `- [claude, try] ... (check: <command that shows it works>)`, and an optional `Simpler: ...` line; "
+           "or just `none`")
+    probs = [f"`## Setup` has a line that isn't a step: {ln[:80]!r} ({fmt})" for ln in plan["bad"][:3]]
+    steps = plan["steps"]
+    if not steps:
+        return probs + [f"`## Setup` is empty: {fmt}"]
+    tries = [s for s in steps if s["try"]]
+    if not tries:
+        probs.append("`## Setup` has no real try: end with `- [you, try] <use it once for real>` or `- [claude, try] "
+                     "... (check: <command>)`, so the run isn't called set up until it has worked once")
+    elif len(tries) > 1 or not steps[-1]["try"]:
+        probs.append("`## Setup` has one real try, and it's the last step")
+    for st in steps:
+        if st["who"] == "claude" and st["try"] and not st["check"]:
+            probs.append(f"setup step {st['n']} is Claude's real try, so it needs `(check: <command>)`: a command that "
+                         "fails unless it really works; or make it `[you, try]`")
+        if st["files"] and st["who"] != "claude":
+            probs.append(f"setup step {st['n']} names files, but only a `[claude]` step edits files")
+        bad = [f for f in st["files"] if f.startswith(("/", "\\")) or ".." in f.replace("\\", "/").split("/")
+               or re.match(r"^[A-Za-z]:", f)]
+        if bad:
+            probs.append(f"setup step {st['n']}: files must be relative paths inside the repo: {', '.join(bad)}")
+        if SECRET_LIKE.search(st["text"]):
+            probs.append(f"setup step {st['n']} looks like it holds a secret. The spec never holds one: say where it "
+                         "goes (the user's own config folder), not what it is")
+    return probs
 
 
 def acceptance_ids(rd: Path) -> list[str]:
@@ -132,7 +208,8 @@ def spec_shape_problems(rd: Path) -> list[str]:
     """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
     on it (the cheap-model rule). Every rule is mechanical: nothing here needs judgment."""
     text = (rd / "spec.md").read_text(encoding="utf-8")
-    probs = [f"spec.md has no `## {s}` section" for s in SPEC_SECTIONS if spec_section(text, s) is None]
+    probs = [f"spec.md has no `## {s}` section" + (SETUP_MISSING if s == "Setup" else "")
+             for s in SPEC_SECTIONS if spec_section(text, s) is None]
     for s in ("Why", "Acceptance"):
         if spec_section(text, s) is not None and not spec_section(text, s).strip():
             probs.append(f"`## {s}` is empty")
@@ -194,7 +271,7 @@ def spec_shape_problems(rd: Path) -> list[str]:
     uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
     if tasks and uncovered:
         probs.append(f"criteria no task covers: {', '.join(uncovered)}")
-    return probs
+    return probs + setup_problems(text)
 
 
 def accept_entries(rd: Path) -> list[str]:
