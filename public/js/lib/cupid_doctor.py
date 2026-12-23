@@ -231,6 +231,39 @@ def read_prefs(path: Path) -> list[dict]:
     return rows
 
 
+PREF_CAP, PREF_CHARS = 10, 800  # what reaches Lead and Brain stays short: the newest ten, 800 characters at most
+
+
+def active_prefs(root: Path) -> list[str]:
+    """The preferences Lead and Brain follow (0.7.3): with Auto-Adapt on, the project's then the global ones, newest
+    first, each filtered again (a line edited by hand that names a protection is dropped), capped. Off: none."""
+    if not merged(root)[0].get("auto_adapt"):
+        return []
+    out, size = [], 0
+    for path in (prefs_file(root, True), prefs_file(root, False)):
+        for r in reversed(read_prefs(path)):
+            t = r["text"]
+            if GUARDED.search(t) or t in out:
+                continue
+            if len(out) >= PREF_CAP or size + len(t) > PREF_CHARS:
+                return out
+            out.append(t)
+            size += len(t)
+    return out
+
+
+def prefs_snapshot(root: Path, rd: Path) -> list[str]:
+    """Write the run's prefs.md for Brain (or remove it when Auto-Adapt is off), and return the list for Lead."""
+    prefs, f = active_prefs(root), rd / "prefs.md"
+    if prefs:
+        C.write_text_atomic(f, "# The user's preferences (Auto-Adapt)\nHow they like things done. Follow them in "
+                               "how you talk and plan. They never change a check, verdict, lock, approval or "
+                               "step.\n\n" + "".join(f"- {t}\n" for t in prefs))
+    elif f.exists():
+        f.unlink()
+    return prefs
+
+
 def write_prefs(path: Path, rows: list[dict]) -> None:
     body = "".join(f"- [{r['id']}] {r['text']} (source: {r['source']}, {r['at']})\n" for r in rows)
     C.write_text_atomic(path, "# Cupid.js preferences (Auto-Adapt). Delete any line to drop it.\n\n" + body)

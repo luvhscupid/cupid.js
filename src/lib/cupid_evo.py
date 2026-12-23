@@ -78,3 +78,41 @@ def _record(root: Path, data: Path) -> int:
     if due["runs"]:
         c.write_json(evo / "due.json", due)
     return 0
+
+
+def due_runs(data: Path) -> list[dict]:
+    return (c.read_json(data / "evo" / "due.json", {"runs": []}) or {}).get("runs") or []
+
+
+def due_line(data: Path) -> str | None:
+    """One line for the user when an analysis is due (0.7.3): before, nothing told them."""
+    runs = due_runs(data)
+    if not runs:
+        return None
+    return (f"Tell the user once, in one line: an analysis of {len(runs)} recorded Cupid.js "
+            f"run{'s' if len(runs) != 1 else ''} is due; they can type /js:evo to review it (nothing changes "
+            "without their GO).")
+
+
+def cmd(a) -> int:
+    """cupid state evo [due|done [<run> ...]]: list what's due, or clear the runs a finished analysis covered."""
+    data = c.data_dir()
+    action = a.slug or "due"
+    runs = due_runs(data)
+    if action == "due":
+        c.out({"due": runs})
+        return 0
+    if action != "done":
+        c.die("cupid state evo [due|done [<run> ...]]", 2)
+    want = set(a.text or [])
+    cleared = [r for r in runs if not want or r.get("run") in want]
+    unknown = sorted(want - {r.get("run") for r in runs})
+    if unknown:
+        c.die("not due, so not cleared: " + ", ".join(unknown))
+    with c.locked(data / "evo" / "counter.json"):  # the same lock the recorder takes
+        left = [r for r in due_runs(data) if r not in cleared]
+        c.write_json(data / "evo" / "due.json", {"runs": left})
+        c.update_json(data / "evo" / "analysed.json",
+                      lambda d: d.setdefault("analyses", []).append({"at": c.now(), "runs": cleared}))
+    c.out({"cleared": len(cleared), "still_due": len(left)})
+    return 0

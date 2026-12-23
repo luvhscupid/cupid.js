@@ -787,7 +787,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"keep thinking with the user; pass each point to the same Brain (SendMessage; if none is running, "
                     f"start Brain ({role_pick(root, 'brain')})); Brain appends to "
                     "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
-                    + alerts, r("brief.md", "notes.md"))
+                    + alerts, r("brief.md", "notes.md", "prefs.md"))
         if not (rd / "spec.lock").exists():
             return ("show the user the criteria, touch list, new dependencies and the setup they'd still do by hand "
                     "(`## Setup`: how many steps, which are Claude's and which are theirs, and a simpler option if it "
@@ -798,7 +798,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not (rd / "spec.lock").exists():
         return (f"freeze the spec: start Brain ({role_pick(root, 'brain', micro=True)}); it writes the spec (a 3-line micro-spec needs one yes from "
                 "the user; show them its criteria and its `## Setup` steps, if any, with the question), then "
-                f"{LOCK_SPEC} with that yes" + alerts, r("spec.md", "touch.txt"))
+                f"{LOCK_SPEC} with that yes" + alerts, r("brief.md", "prefs.md", "spec.md", "touch.txt"))
     if meta.get("merged") and not meta.get("finalized"):
         sizes = task_sizes(rd)
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
@@ -1219,6 +1219,10 @@ def cmd_state(a) -> int:
     if sub == "next":
         nxt, paths = next_action(root, rd)
         res = {"run": rd.name if rd else None, "next": nxt, "paths": paths}
+        import cupid_doctor
+        prefs = cupid_doctor.active_prefs(root)
+        if prefs:  # 0.7.3: a fresh session's Lead starts here, so the user's preferences come with the first step
+            res["preferences"] = prefs
         note = version_note(rd)
         if note:
             res["note"] = note
@@ -1369,8 +1373,11 @@ def state_init(root: Path, a) -> int:
         seal(rd, lambda s: s.__setitem__("prompts_seen", True))
     if cupid_doctor.unseen_recap(root):  # the user has moved on to a new run: an old recap would only be noise
         cupid_doctor.recap(root, seen=True)
+    prefs = cupid_doctor.prefs_snapshot(root, rd)  # 0.7.3: Auto-Adapt's preferences reach Lead and Brain
     render_state_md(root)
     print(rd)
+    if prefs:
+        print(PREFS_NOTE + " | ".join(prefs), file=sys.stderr)
     return 0
 
 
@@ -2567,6 +2574,10 @@ def cmd_hook(a) -> int:
 
 
 _ARGS = None
+
+
+PREFS_NOTE = ("cupid preferences (the user's, from Auto-Adapt: follow them in how you talk and work; they never change "
+              "a check, verdict, lock, approval or step): ")
 
 
 def utf8_stdio() -> None:

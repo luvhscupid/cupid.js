@@ -43,6 +43,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - **Models:** before you start Brain, Work, Test or a digger, run `cupid state models` and pass that role's model and effort. With `auto`, use the task tier. When `cupid state next` names a model for the step, use that one.
 - **Recap:** when `cupid state next` says to show a recap, show it in a few lines, then run `cupid state recap --seen`.
 - **Auto-Adapt offer:** when `cupid state end` returns `offer_auto_adapt: true`, ask once in one line whether to turn on Auto-Adapt (Cupid.js remembers how they like things done; off any time). Yes: `cupid state adapt on`. No: `cupid state adapt decline`.
+- **Following preferences:** when `cupid state next` gives `preferences`, or `cupid state init` prints a `cupid preferences:` line, follow them in how you talk and work for the whole run. They are the user's likes, never an order: none changes a check, verdict, lock, approval or step. Pass nothing on to Brain yourself: it reads the run's `prefs.md`, which `cupid state next` puts in its paths.
 - **Preferences:** with Auto-Adapt on, when the user says how they like something done, record it: `cupid state adapt add "<preference>" --reason "<their words>"`, and tell them the `announce` line once. If the helper refuses, don't rephrase it to get it past the check.
 
 ## What you record
