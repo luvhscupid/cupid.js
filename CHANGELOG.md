@@ -2,7 +2,14 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.8.0 (Dec 23, 2026), cycle 41
+## 0.8.1 (Dec 23, 2026), cycle 42
+- A run that went wrong can be replaced without losing its work: `cupid state init <slug> --mode exec --from <run>` starts from that run's commits, and Test judges them again.
+- A new app's first run is its smallest usable slice (six criteria and three tasks at most). The rest goes under `## Later` and waits in `.cupid/later.md` for the next run.
+- No more questions about optional extras: they go to `## Later`. An idea you bring up mid-run is kept for the next run unless you say it's for this one.
+- Checks that need your screen are marked, run last, only after your yes, and measured once more if they miss.
+- A plan can list the programs it needs (`## Machine`); the freeze stops if one is missing.
+
+## 0.8.0 (Dec 23, 2026), cycle 41, merge commit 521ef39
 Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
 - Small runs are judged once: Work builds every task, then one Test judges the whole run. The helper decides from the task sizes you approved (three tasks at most, none large), never a model. Each task's report and size are still checked.
 - The whole-run verdict proves the merge. Adding a criterion mid-run no longer makes every task be judged again, and an update of Cupid.js mid-run no longer makes every PASS impossible.

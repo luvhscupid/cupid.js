@@ -3701,6 +3701,171 @@ class JudgeOnceTests(unittest.TestCase):
         self.assertEqual(cupid_cli.judge_mode(rd), "once")
 
 
+class Release081Tests(unittest.TestCase):
+    """0.8.1, from the win-picker and clip-drop runs: a replacement run keeps the passed work, a new app's first run
+    is a slice, checks that need the user's screen run last with their yes, the plan meets the real machine before the
+    freeze, and ideas that come up mid-run go to a later run instead of a question."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def test_the_plan_meets_the_machine_before_the_freeze(self):
+        assert self.p.cupid("state", "init", "m", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        self.p.write_spec(rd, setup="none\n## Machine\n- python3\n- no-such-tool-cupid-xyz for the build\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no-such-tool-cupid-xyz", r.stderr)
+        self.assertNotIn("python3,", r.stderr)
+        self.p.write_spec(rd, setup="none\n## Machine\n- python3\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_new_apps_first_run_is_a_slice_and_the_rest_waits_in_later(self):
+        self.p.git("rm", "-q", "src/add.py")
+        self.p.git("commit", "-qm", "no code yet")
+        assert self.p.cupid("state", "init", "app", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        acc = "\n".join(f"C{i}: part {i} works" for i in range(1, 8))
+        tasks = "## T1 build it (medium)\nCriteria: " + ", ".join(f"C{i}" for i in range(1, 8)) + "\n"
+        self.p.write_spec(rd, acceptance=acc, tasks=tasks)
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("smallest usable slice", r.stderr)
+        self.assertIn("7 criteria", r.stderr)
+        self.p.write_spec(rd, acceptance="C1: a key opens the list\nC2: picking one starts it",
+                          tasks="## T1 the list (medium)\nCriteria: C1, C2\n",
+                          setup="none\n## Later\n- search box\n- pinned apps\n")
+        r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        later = (self.p.root / ".cupid" / "later.md").read_text()
+        self.assertIn("- search box (from run", later)
+        self.assertIn("- pinned apps", later)
+        # an existing project isn't held to the slice
+        p2 = Project()
+        try:
+            assert p2.cupid("state", "init", "big", "--mode", "exec").returncode == 0
+            p2.write_spec(p2.run, acceptance=acc, tasks=tasks)
+            self.assertEqual(p2.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        finally:
+            p2.close()
+
+    def test_an_idea_mid_run_is_kept_for_the_next_run(self):
+        assert self.p.cupid("state", "init", "x", "--mode", "exec").returncode == 0
+        (self.p.run / "brief.md").write_text("# Brief\n\n## Your words (verbatim)\nfix add\n\n## Why\nnot given\n\n## Limits\nnot given\n")
+        r = self.p.cupid("state", "later", "add", "dark", "mode")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dark mode (said during 001-x)", json.loads(r.stdout)["later"][0])
+        self.assertIn("later.md", json.loads(self.p.cupid("state", "next").stdout)["paths"])
+
+    def screen_run(self, flaky=False):
+        checks = [{"id": "C1", "run": "python3 ../accept/check_add.py"},
+                  {"id": "C2", "run": "python3 ../accept/check_screen.py", "screen": True}]
+        assert self.p.cupid("state", "init", "s", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: add(2, 3) == 5\nC2: the window opens",
+                          tasks="## T1 fix add (medium)\nCriteria: C1, C2\n")
+        assert self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode == 0
+        wt = Path(self.p.cupid("state", "worktree").stdout.strip())
+        (rd / "accept" / "check_add.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        marker = self.p.tmp / "screen-tries"
+        body = ("import sys, os; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n" +
+                (f"m = {str(marker)!r}\nn = int(open(m).read()) if os.path.exists(m) else 0\nopen(m, 'w').write(str(n + 1))\n"
+                 "assert n >= 1, 'the window opened late'\n" if flaky else ""))
+        (rd / "accept" / "check_screen.py").write_text(body)
+        (rd / "accept" / "checks.json").write_text(json.dumps(checks))
+        r = self.p.cupid("lock", "checks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        marker.unlink(missing_ok=True)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        self.p.git("commit", "-qam", "T1 try 1: fix add", cwd=wt)
+        return rd, wt
+
+    def test_a_screen_check_waits_for_the_run_verdict_and_the_users_yes(self):
+        rd, wt = self.screen_run()
+        f = self.p.write_verdict(rd, wt, criteria=[{"id": "C1", "result": "met"}])
+        ev = json.loads((rd / "evidence" / "T1-1.json").read_text())
+        self.assertIn("screen", ev["checks"]["C2"])  # not run for the task
+        self.assertNotIn("exit", ev["checks"]["C2"])
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "valid", self.p.reasons(f))
+        self.assertIn("need the user's screen", json.loads(self.p.cupid("state", "next").stdout)["next"])
+        r = self.p.cupid("verdict", "run", "RUN")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--screen", r.stderr)
+        r = self.p.cupid("verdict", "run", "RUN", "--screen")  # records the question
+        self.assertNotEqual(r.returncode, 0)
+        self.say("yes go ahead, use my screen")
+        r = self.p.cupid("verdict", "run", "RUN", "--screen", "--approved", "yes go ahead, use my screen")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["checks"]["C2"], 0)
+
+    def test_a_screen_check_that_misses_once_is_measured_again(self):
+        rd, wt = self.screen_run(flaky=True)
+        self.p.cupid("verdict", "run", "RUN", "--screen")  # records the question
+        self.say("yes use my screen")
+        r = self.p.cupid("verdict", "run", "RUN", "--screen", "--approved", "yes use my screen")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ev = json.loads((rd / "evidence" / "RUN-1.json").read_text())
+        self.assertEqual(ev["checks"]["C2"]["exit"], 0)
+        self.assertNotEqual(ev["checks"]["C2"]["first_try"]["exit"], 0)
+        self.assertTrue((rd / "evidence" / "RUN-1" / "C2-first.out").is_file())
+
+    def test_a_replacement_run_starts_from_the_passed_work_and_judges_it(self):
+        tasks = "## T1 fix add (medium)\nCriteria: C1\n## T2 docs (tiny)\nCriteria: C2\n"
+        checks = [{"id": "C1", "run": "python3 ../accept/check_add.py"}, {"id": "C2", "run": "python3 ../accept/check_doc.py"}]
+        assert self.p.cupid("state", "init", "first", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        self.p.write_spec(rd, tasks=tasks, acceptance="C1: add(2, 3) == 5\nC2: src/NOTES.md says add adds")
+        assert self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode == 0
+        wt = Path(self.p.cupid("state", "worktree").stdout.strip())
+        (rd / "accept" / "check_add.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        (rd / "accept" / "check_doc.py").write_text("assert 'adds' in open('src/NOTES.md').read()\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps(checks))
+        self.assertEqual(self.p.cupid("lock", "checks").returncode, 0)
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        self.p.git("commit", "-qam", "T1 try 1: fix add", cwd=wt)
+        self.p.write_verdict(rd, wt)
+        (wt / "src" / "NOTES.md").write_text("add adds\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T2 try 1: notes", cwd=wt)
+        self.p.work_report(rd, wt, task="T2")
+        head = self.p.git("rev-parse", "HEAD", cwd=wt)
+        # the first run got stuck on its plan; a new run starts from its commits
+        r = self.p.cupid("state", "init", "second", "--mode", "exec", "--from", rd.name, "--new", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rd2 = self.p.run
+        self.assertEqual(json.loads((rd.joinpath("run.json")).read_text())["status"], "abandoned")
+        self.p.write_spec(rd2, tasks=tasks, acceptance="C1: add(2, 3) == 5\nC2: src/NOTES.md says add adds")
+        assert self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode == 0
+        wt2 = Path(self.p.cupid("state", "worktree").stdout.strip())
+        self.assertEqual(self.p.git("rev-parse", "HEAD", cwd=wt2), head)  # the work came along
+        for f in ("check_add.py", "check_doc.py", "checks.json"):
+            shutil.copy2(rd / "accept" / f, rd2 / "accept" / f)
+        r = self.p.cupid("lock", "checks")  # proven red-first on the base, though the worktree has commits
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        m = json.loads((rd2 / "run.json").read_text())
+        m["judge"] = "each"
+        (rd2 / "run.json").write_text(json.dumps(m))
+        self.assertIn("cupid verdict run T1", json.loads(self.p.cupid("state", "next").stdout)["next"])
+        for t in ("T1", "T2"):  # Test judges the carried work; Work writes nothing
+            ev = self.p.evidence(t)
+            self.assertEqual(ev["problems"], [], t)
+            v = {"task": t, "try": ev["try"], "verdict": "PASS", "evidence": ev["evidence"],
+                 "evidence_sha256": ev["evidence_sha256"], "criteria": [{"id": "C1" if t == "T1" else "C2", "result": "met"}],
+                 "review": [{"claim": "ok", "at": "src/add.py:2"}], "missed": [], "left_to_do": []}
+            (rd2 / "verdict" / f"{t}-{ev['try']}.json").write_text(json.dumps(v))
+        self.p.write_verdict(rd2, wt2, task="RUN", criteria=[{"id": "C1", "result": "met"}, {"id": "C2", "result": "met"}])
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("adds", (self.p.root / "src" / "NOTES.md").read_text())
+
+
 class LearningReachesTheRunTests(unittest.TestCase):
     """0.7.3: Auto-Adapt saved preferences that nothing read, and evo marked analyses due that nobody heard about.
     These tests check that the preferences really reach Lead and Brain, and that a due analysis reaches the user."""

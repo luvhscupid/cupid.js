@@ -764,3 +764,14 @@ The user: win-picker failed twice using only Cupid.js, and clip-drop took too lo
 - A run started before 0.4.8 (no seal) can't be finished by 0.8.0: start a new one.
 
 **Tested:** the 33 replays and the feature script pass on both builds; new self-tests walk judge-once runs start to finish (built task by task, judged once, merged; a FAIL sent back to the owning task with the 3-try stop; the one verdict still catching a lying report and a tiny task over budget; a large task judged each; the mode fixed at the first lock). Not proven without a real run: that Haiku follows the judge-once steps, and how much it saves.
+
+## Cycle 42 (Dec 23, 2026): the rest of the post-mortem (0.8.1)
+
+The second half of the post-mortem's ranked fixes, after 0.8.0 fixed the proof.
+- **Carry passed work:** win-picker's second run started from nothing. `cupid state init --from <run>` branches the new worktree from the old run's tip, keeps the old base for red-first (a throwaway checkout, as for a re-lock), copies Work's reports, and counts the old run's judged commits when Test judges the carried work again. Nothing about the proof changes: every check runs again in the new run.
+- **A new app's first run is a slice:** win-picker 001 planned 27 checks before anything worked. A project with no code in git gets at most 6 criteria and 3 tasks, none large (placeholders), checked by the helper at the freeze; the rest goes to `## Later`, kept in `.cupid/later.md`. No override: a bigger app is built over several runs, each on the merged code before it.
+- **No question about extras:** clip-drop waited 16 minutes on an optional-extras question. Brain writes extras to `## Later` instead; mid-run ideas go there by default (`cupid state later add`).
+- **Screen checks:** checks that need the user's screen were run by Test while the user used the computer, and a near miss failed the try. Now they're marked, deferred to the run verdict, run last after one yes, and measured once more on a miss.
+- **The plan meets the machine:** `## Machine` is checked with `shutil.which` at the freeze.
+- **Weaker:** a screen check that fails once and then passes counts as passed (both results are kept in the evidence). A new app can't be planned whole in one run.
+- **Tested:** 6 new self-tests (machine probe, the slice and `## Later`, a mid-run idea, a screen check deferred and asked for, a near miss measured again, a replacement run that carries two tasks' work, judges it again with no Work and merges); the 33 replays still pass. Not proven without a real run: that Brain keeps a first slice small when the helper doesn't force it (an existing project), and how a real screen check behaves on Windows.

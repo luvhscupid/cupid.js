@@ -271,7 +271,75 @@ def spec_shape_problems(rd: Path) -> list[str]:
     uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
     if tasks and uncovered:
         probs.append(f"criteria no task covers: {', '.join(uncovered)}")
-    return probs + setup_problems(text)
+    if new_app(repo):  # 0.8.1: win-picker's first run planned 27 checks and never landed; a first run is a slice
+        sizes = {t: s for t, s in task_sizes(rd).items()}
+        too = []
+        if len(ids) > FIRST_SLICE["criteria"]:
+            too.append(f"{len(ids)} criteria (at most {FIRST_SLICE['criteria']})")
+        if len(tasks) > FIRST_SLICE["tasks"]:
+            too.append(f"{len(tasks)} tasks (at most {FIRST_SLICE['tasks']})")
+        if "large" in sizes.values():
+            too.append("a task sized large")
+        if too:
+            probs.append("this is a new app, and its first run is its smallest usable slice: the one thing the user "
+                         "asked for working end to end. This plan has " + ", ".join(too) + ". Keep that one thing and "
+                         "put the rest, one line each, under `## Later`; a later run builds it on top")
+    return probs + setup_problems(text) + machine_problems(text)
+
+
+FIRST_SLICE = {"criteria": 6, "tasks": 3}  # PLACEHOLDERS: a new app's first run (0.8.1), to be measured on real runs
+
+
+def new_app(repo: Path) -> bool:
+    """A project with no code yet in git (only docs, config or nothing): its first run is a slice."""
+    if not (repo / ".git").exists():
+        return False
+    files = _git(["ls-files"], cwd=repo, check=False).splitlines()
+    return not any(is_code_file(f) and not f.startswith((".cupid/", "docs/")) for f in files)
+
+
+MACHINE_LINE = re.compile(r"^[-*]\s*`?([A-Za-z0-9_.+-]+)`?(?:\s+(.*))?$")
+
+
+def machine_tools(text: str) -> list[tuple[str, str]]:
+    """`## Machine`: the programs the plan needs on this computer, one per line (`- python3`, `- node 18+ for the
+    build`). Optional; `none` is fine."""
+    sec = spec_section(text, "Machine") or ""
+    out = []
+    for ln in sec.splitlines():
+        m = MACHINE_LINE.match(ln.strip())
+        if m and m.group(1).lower() != "none":
+            out.append((m.group(1), (m.group(2) or "").strip()))
+    return out
+
+
+def machine_problems(text: str) -> list[str]:
+    """0.8.1: the plan is tried against the real machine before the freeze, not discovered missing mid-build."""
+    missing = [t for t, _ in machine_tools(text) if not shutil.which(t)]
+    if not missing:
+        return []
+    return [f"`## Machine` needs {', '.join(missing)}, which this computer doesn't have on its PATH: the user installs "
+            "it first (Lead says how, in one line), or Brain plans with what is there"]
+
+
+def later_ideas(text: str) -> list[str]:
+    """`## Later`: what the user asked for that this run leaves for a later one (0.8.1). Never judged."""
+    sec = spec_section(text, "Later") or ""
+    return [re.sub(r"^[-*]\s*", "", ln.strip()) for ln in sec.splitlines()
+            if ln.strip() and ln.strip().lower() not in ("none", "- none")]
+
+
+def keep_later(root: Path, rd: Path, text: str) -> None:
+    """Add the spec's `## Later` lines to `.cupid/later.md` once each, so the next run starts from them."""
+    ideas = later_ideas(text)
+    if not ideas:
+        return
+    f = C.cupid_dir(root) / "later.md"
+    old = f.read_text(encoding="utf-8") if f.is_file() else "# Later\nWhat earlier runs left for later, newest last. Brain starts a new plan from here.\n"
+    add = [i for i in ideas if f"- {i} " not in old and not old.rstrip().endswith(f"- {i}")
+           and f"- {i}\n" not in old]
+    if add:
+        C.write_text_atomic(f, old.rstrip("\n") + "\n" + "".join(f"- {i} (from run {rd.name})\n" for i in add))
 
 
 def accept_entries(rd: Path) -> list[str]:
@@ -311,7 +379,7 @@ def load_checks(rd: Path) -> dict:
             raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
         if TRIVIAL_CHECK.match(c["run"]):
             raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
-        checks.append({"id": c["id"], "run": c["run"], "kind": kind})
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {})})
     if not any("run" in c for c in checks):
         raise ValueError("every check is manual: at least one criterion has to be a command")
     return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
@@ -422,7 +490,7 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
         die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
     tmp = None
     if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
-        if not force:
+        if not force and not meta.get("from"):  # a run started --from carries commits: prove on the base checkout
             die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
         # Re-lock mid-run (after a SPEC_GAP): prove the new checks on a throwaway checkout of the base commit.
         # It sits beside wt/ so the checks' ../accept/ paths still resolve.
@@ -599,7 +667,9 @@ def work_report_commit(rd: Path, task: str) -> str | None:
 def last_judged_head(rd: Path, wt: Path, head: str) -> str | None:
     """The newest commit an earlier evidence run judged that's still in the history (the start of this try)."""
     best = None
-    for f in sorted((rd / "evidence").glob("*-*.json"), key=lambda p: p.stat().st_mtime):
+    src = (run_meta(rd).get("from") or {}).get("run")  # 0.8.1: a run started --from counts the earlier run's too
+    files = [*((rd.parent / src / "evidence").glob("*-*.json") if src else []), *(rd / "evidence").glob("*-*.json")]
+    for f in sorted(files, key=lambda p: p.stat().st_mtime):
         h = (read_json(f, {}) or {}).get("head")
         if h and h != head and is_ancestor(h, head, wt):
             best = h
@@ -856,8 +926,10 @@ def unclaimed_commits(wt: Path, since: str, head: str, task: str) -> list[str]:
 
 
 def judged_before(rd: Path, task: str, commit: str) -> bool:
-    """Did an earlier evidence run of this task judge this commit?"""
-    for f in (rd / "evidence").glob(f"{task}-*.json"):
+    """Did an earlier evidence run of this task judge this commit (in this run, or the run it started from)?"""
+    src = (run_meta(rd).get("from") or {}).get("run")
+    folders = [rd / "evidence"] + ([rd.parent / src / "evidence"] if src else [])
+    for f in (g for d in folders for g in d.glob(f"{task}-*.json")):
         h = str((read_json(f, {}) or {}).get("head") or "")
         if h and commit and (h.startswith(commit) or commit.startswith(h)):
             return True
@@ -1837,12 +1909,27 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if any(r["exit"] != 0 for r in setup):
         problems.append("setup failed, so the checks below may fail for the wrong reason")
     results = {}
-    for c in spec["checks"]:
-        if "run" in c:
-            results[c["id"]] = {**run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / f"{task}-{n}" /
-                                          f"{c['id']}.out"), "kind": c["kind"]}
-        else:
+    screen = [c for c in spec["checks"] if c.get("screen")]
+    if screen and task == RUN_TASK and not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
+        die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
+            "key is pressed. Ask the user once whether Test may use their screen now, hands off for a minute; on their "
+            'yes: cupid verdict run RUN --screen --approved "<their words>"', 2)
+    for c in [c for c in spec["checks"] if not c.get("screen")] + screen:  # screen checks last (0.8.1)
+        if "run" not in c:
             results[c["id"]] = {"manual": c["manual"]}
+        elif c.get("screen") and task != RUN_TASK:
+            results[c["id"]] = {"screen": "runs in the run verdict, on the user's screen", "kind": c["kind"]}
+        else:
+            out_f = rd / "evidence" / f"{task}-{n}" / f"{c['id']}.out"
+            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"]}
+            if c.get("screen") and res["exit"] != 0:  # a window that opened a moment late: measure once more
+                first = {k: res[k] for k in ("exit", "seconds", "output_sha256", "tail")}
+                os.replace(out_f, out_f.with_name(f"{c['id']}-first.out"))
+                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"], "screen": True,
+                       "first_try": first}
+            elif c.get("screen"):
+                res["screen"] = True
+            results[c["id"]] = res
     if _git(["rev-parse", "HEAD^{tree}"], cwd=wt) != tree or \
             _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
         problems.append("running the checks changed tracked files in the worktree")
@@ -2105,6 +2192,7 @@ def cmd_lock(a) -> int:
         write_json(rd / "spec.lock", lock)
         seal_file(rd, "spec.lock", rd / "spec.lock")
         log_step(rd, f"decision: spec frozen (user: {lock['approved'][:120]})")
+        keep_later(root, rd, spec.read_text(encoding="utf-8"))
         out(lock)
         return 0
     if a.what == "checks":
@@ -2188,12 +2276,19 @@ def _glob(rel: str, g: str) -> bool:
 
 
 def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
-    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it."""
+    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it,
+    except screen checks (0.8.1), which only the run verdict runs."""
     all_ids = [c["id"] for c in spec["checks"]]
     if task == RUN_TASK:
         return all_ids
-    mapped = task_criteria(rd).get(task)
-    return mapped if mapped else all_ids
+    screen = screen_ids(spec)
+    mapped = task_criteria(rd).get(task) or all_ids
+    return [c for c in mapped if c not in screen]
+
+
+def screen_ids(spec: dict) -> set[str]:
+    """Checks that need the user's screen: a window must open, a key must be pressed (0.8.1)."""
+    return {c["id"] for c in spec["checks"] if c.get("screen")}
 
 
 def check_verdict(path: Path, rd: Path, root: Path) -> dict:
@@ -2263,7 +2358,8 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         manual_ids = {c["id"] for c in spec["checks"] if "manual" in c}
         given = {c.get("id"): c for c in data["criteria"] if isinstance(c, dict)}
         need = required_criteria(rd, task, spec)
-        if not need:
+        screen_only = task != RUN_TASK and not need and bool(set(task_criteria(rd).get(task) or []) & screen_ids(spec))
+        if not need and not screen_only:  # a task proven only by screen checks waits for the run verdict
             reasons.append("PASS with no criteria (empty evidence)")
         for cid in need:
             c = given.get(cid)
@@ -2295,7 +2391,7 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         for cid, r in ev.get("checks", {}).items():  # a keep check that broke is a regression, whatever the task
             if r.get("kind") == "keep" and r.get("exit") != 0 and cid not in need:
                 reasons.append(f"{cid} (keep) broke: exit {r.get('exit')!r}")
-        if not [c for c in need if c not in manual_ids]:
+        if not [c for c in need if c not in manual_ids] and not screen_only:
             reasons.append("PASS needs at least one criterion proven by a check")
         reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
         if data["missed"]:

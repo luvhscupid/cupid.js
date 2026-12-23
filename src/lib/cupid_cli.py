@@ -826,6 +826,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     meta = run_meta(rd)
     r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
     alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+    plan_from = ([f"runs/{meta['from']['run']}/spec.md"] if meta.get("from") else []) + \
+        (["later.md"] if (cupid_dir(root) / "later.md").is_file() else [])  # 0.8.1: where a new plan starts
     empty = brief_problems(rd)
     if empty and not (rd / "spec.md").exists():
         return brief_fix(rd, empty) + alerts, r("brief.md")
@@ -834,7 +836,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"keep thinking with the user; pass each point to the same Brain (SendMessage; if none is running, "
                     f"start Brain ({role_pick(root, 'brain')})); Brain appends to "
                     "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
-                    + alerts, r("brief.md", "notes.md", "prefs.md"))
+                    + alerts, r("brief.md", "notes.md", "prefs.md") + plan_from)
         if not (rd / "spec.lock").exists():
             return ("show the user the criteria, touch list, new dependencies and the setup they'd still do by hand "
                     "(`## Setup`: how many steps, which are Claude's and which are theirs, and a simpler option if it "
@@ -845,7 +847,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not (rd / "spec.lock").exists():
         return (f"freeze the spec: start Brain ({role_pick(root, 'brain', micro=True)}); it writes the spec (a 3-line micro-spec needs one yes from "
                 "the user; show them its criteria and its `## Setup` steps, if any, with the question), then "
-                f"{LOCK_SPEC} with that yes" + alerts, r("brief.md", "prefs.md", "spec.md", "touch.txt"))
+                f"{LOCK_SPEC} with that yes" + alerts, r("brief.md", "prefs.md", "spec.md", "touch.txt") + plan_from)
     if meta.get("merged") and not meta.get("finalized"):
         sizes = task_sizes(rd)
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
@@ -896,6 +898,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
               for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
     work_since = head != meta.get("base") and head not in judged  # a commit nobody has judged yet
+    try:
+        scr = sorted(screen_ids(load_checks(rd)))
+    except (ValueError, OSError):
+        scr = []
+    alerts = (f" {len(scr)} check(s) need the user's screen ({', '.join(scr)}): before the run verdict, ask them once "
+              "whether Test may use it now, hands off for a minute, and pass their yes as cupid verdict run RUN "
+              '--screen --approved "<their words>".' if scr else "") + alerts
 
     def work_packet(task: str, fails: int, evidence: str, n: int) -> tuple[str, list[str]]:
         se = task_side_effects(rd).get(task)
@@ -1384,6 +1393,21 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "later":  # 0.8.1: an idea for a later run, kept where the next plan starts (cupid state later add ...)
+        f = cupid_dir(root) / "later.md"
+        if a.slug == "add":
+            idea = " ".join(a.text or []).strip()
+            if not idea:
+                die('give the idea: cupid state later add "<the user\'s idea, in their words>"', 2)
+            ensure_cupid_dir(root)
+            old = f.read_text(encoding="utf-8") if f.is_file() else ("# Later\nWhat earlier runs left for later, newest "
+                                                                     "last. Brain starts a new plan from here.\n")
+            write_text_atomic(f, old.rstrip("\n") + f"\n- {idea[:300]} (said during {rd.name if rd else 'no run'})\n")
+        elif a.slug not in (None, "list"):
+            die("cupid state later [list | add \"<idea>\"]", 2)
+        lines = [ln[2:] for ln in (f.read_text(encoding="utf-8").splitlines() if f.is_file() else []) if ln.startswith("- ")]
+        out({"later": lines, "file": str(f)})
+        return 0
     if sub == "tokens":  # the active run, or a named one: cupid state tokens [run]
         st = read_json(state_file(root), {}) or {}
         name = a.slug or st.get("active") or st.get("last")
@@ -1475,6 +1499,9 @@ def state_init(root: Path, a) -> int:
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
     cur = active_run(root)
+    src = carried_run(root, a) if getattr(a, "from_run", None) else None
+    if src and cur and cur.name == src.name:  # replacing the active run with one built on its work
+        a.new = True
     if cur and getattr(a, "new", False) and not a.resume and idle_hours(cur) * 60 < NEW_GUARD_MINUTES \
             and not getattr(a, "force", False):
         die(f"run {cur.name} changed {idle_hours(cur) * 60:.0f} minutes ago, so it may still be running in another "
@@ -1526,6 +1553,14 @@ def state_init(root: Path, a) -> int:
                 "handoff_format": cupid_doctor.merged(root)[0].get("handoff_format") or "auto",
                 "write_less": cupid_doctor.merged(root)[0].get("write_less", True) is not False}
         meta["windows"] = [[meta["started"], None]]  # Lead's tokens count from here (0.6.1)
+        if src:  # 0.8.1: a replacement run starts from the earlier run's work instead of from nothing
+            old = run_meta(src)
+            meta["from"] = {"run": src.name, "branch": old["branch"], "base": old["base"],
+                            "head": _git(["rev-parse", old["branch"]], cwd=root)}
+            for f in (src / "work").glob("*.md"):  # Work's reports: facts about commits the new run carries
+                shutil.copy2(f, rd / "work" / f.name)
+            meta.setdefault("log", []).append({"at": now(), "step": f"started from run {src.name}'s work "
+                                                                    f"({meta['from']['head'][:8]}); Test judges it here"})
     save_meta(rd, meta)
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
@@ -1538,6 +1573,22 @@ def state_init(root: Path, a) -> int:
     if prefs:
         print(PREFS_NOTE + " | ".join(prefs), file=sys.stderr)
     return 0
+
+
+def carried_run(root: Path, a) -> Path:
+    """The run whose work a new run starts from (`--from`): it must have a branch with commits and not be merged."""
+    name = a.from_run
+    runs = cupid_dir(root) / "runs"
+    src = runs / str(name)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", str(name)) or not src.is_dir():
+        die(f"--from takes a run name from .cupid/runs/ (like 002-win-picker): {name!r}", 2)
+    m = run_meta(src)
+    if m.get("merged"):
+        die(f"run {name} is already merged: its work is in your branch, so a new run starts from there without --from")
+    if not m.get("branch") or not m.get("base") or not _git(["rev-parse", "--verify", "-q", m["branch"]], cwd=root,
+                                                             check=False):
+        die(f"run {name} has no worktree branch, so there is no work to carry over: start a new run without --from")
+    return src
 
 
 def first_commit_fix(root: Path) -> str:
@@ -1893,7 +1944,10 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
     if not base:
         die("the repository has no commit yet, and a run branches from one: " + first_commit_fix(root))
     base_branch = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, check=False)
-    _git(["worktree", "add", "-b", branch, str(wt), base], cwd=root)
+    start = base
+    if meta.get("from"):  # 0.8.1: the earlier run's commits come along; checks are still proven on its base
+        start, base = meta["from"]["head"], meta["from"]["base"]
+    _git(["worktree", "add", "-b", branch, str(wt), start], cwd=root)
     meta.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch)
     save_meta(rd, meta)
     print(wt)
@@ -2299,6 +2353,10 @@ from cupid_verdict import (  # noqa: E402,F401
     spec_shape_problems,
     accept_entries,
     load_checks,
+    screen_ids,
+    machine_tools,
+    later_ideas,
+    new_app,
     manifest_state,
     run_setup,
     lock_checks,
@@ -2579,6 +2637,8 @@ def approval_action(a) -> str | None:
         return "lock touch " + a.path.strip().replace("\\", "/")
     if cmd == "verdict" and sub == "run" and getattr(a, "extra_try", False):
         return f"verdict run {a.file} --extra-try"
+    if cmd == "verdict" and sub == "run" and getattr(a, "screen", False):
+        return "verdict run RUN --screen"  # 0.8.1: Test takes over the user's screen for a minute
     if cmd == "state" and sub == "init" and a.resume:
         return f"state init --resume {a.resume}"
     if cmd == "state" and sub == "settings" and a.slug == "set" and len(a.text) == 2 and a.text[0] == "home" \
@@ -2792,7 +2852,7 @@ def main(argv=None) -> int:
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
-                                              "compare", "setup"])
+                                              "compare", "setup", "later"])
     # evo:begin (private build only; tools/release.py cuts this block)
     next(x for x in s._actions if x.dest == "sub").choices.append("evo")
     # evo:end
@@ -2800,6 +2860,7 @@ def main(argv=None) -> int:
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
     s.add_argument("--resume")
+    s.add_argument("--from", dest="from_run", help="start a new run from an earlier run's passed work (0.8.1)")
     s.add_argument("--status", default="stopped")
     s.add_argument("--reason")
     s.add_argument("--note", help="setup done: what Claude did for its step, no secret in it")
@@ -2835,6 +2896,7 @@ def main(argv=None) -> int:
     vd.add_argument("action", choices=["check", "run", "reuse", "fix"])
     vd.add_argument("file", nargs="?")
     vd.add_argument("--extra-try", action="store_true")
+    vd.add_argument("--screen", action="store_true", help="run the checks that need the user's screen (their yes)")
     vd.add_argument("--approved")
     vd.set_defaults(fn=cmd_verdict)
 
