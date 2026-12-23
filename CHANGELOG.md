@@ -5,7 +5,8 @@ Every release of the `js` plugin. The why behind each one is in [docs/design-evo
 ## 0.7.1 (Dec 22, 2026), cycle 38
 - Claude can start `/js:read` and `/js:doctor` right after you say yes, as it can `/js:think` and `/js:exec`. Never on its own. A yes to run doctor is a yes to look: trusting a folder, installing a tool, moving the home and every other change still need your own ask. `/js:install` stays typed only.
 
-## 0.7.0 (Dec 22, 2026), cycle 37
+## 0.7.0 (Dec 23, 2026), cycle 37, merge commit 1cabf2a
+macOS untested: GitHub had no Mac machine for its CI job in three tries; Linux and Windows passed.
 Built isn't set up.
 - Every spec has a `## Setup` section: what you'd still do by hand to get the result working (accounts, keys, sign-ins, terms, app settings, a first real try), each step marked as Claude's or yours, the real try last, and a simpler option when the service is what causes the steps. `none` is fine. The lock refuses a spec without it, or with a step that looks like it holds a secret.
 - Lead shows the setup beside the criteria before you approve, so you can pick something simpler.
