@@ -1,4 +1,4 @@
-# Self-tests on Linux, Windows and macOS for every push and pull request, plus a linter and a coverage floor. The manifest validator needs the claude CLI,
+# Self-tests on Linux and Windows (the systems Cupid.js is tested on; macOS isn't) for every push and pull request, plus a linter and a coverage floor. The manifest validator needs the claude CLI,
 # which CI doesn't install, so tools/validate.sh runs it on a developer's machine before a push.
 name: ci
 on:
@@ -14,9 +14,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]  # an older and a current Python
-        include:
-          - os: macos-latest  # macOS ships bash 3.2: the launcher must keep working on it
-            python: "3.13"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

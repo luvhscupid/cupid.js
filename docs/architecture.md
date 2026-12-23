@@ -74,4 +74,4 @@ The hooks stop mistakes early, but no gate depends on them: if a hook doesn't fi
 
 ## Builds
 
-`src/` is the private build. `tools/release.py` makes `public/js/`, which the marketplace serves. `tools/selftest.py` holds the self-tests; CI runs them on Linux, Windows and macOS, with a linter and a coverage floor.
+`src/` is the private build. `tools/release.py` makes `public/js/`, which the marketplace serves. `tools/selftest.py` holds the self-tests; CI runs them on Linux and Windows (macOS isn't tested), with a linter and a coverage floor.

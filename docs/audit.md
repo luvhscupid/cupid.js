@@ -174,7 +174,7 @@ Each lesson in the project's lessons file, checked against this release: **enfor
 | Measure before redesigning | process | |
 | Test every loosening with an attack; don't trust an editable field; a missing seal isn't a new run; beware the easy fix; never write over a file you couldn't read | enforced | seal, sealed judging mode, `update_json` refusing unreadable files, `PYTHONPYCACHEPREFIX`; threat model |
 | Say what isn't covered | in the threat model | docs/threat-model.md |
-| Green on Linux isn't proof for the PC | enforced in part | CI on Windows and macOS; Git Bash, encoding and locks still only seen on the PC |
+| Green on Linux isn't proof for the PC | enforced in part | CI on Windows and Linux; Git Bash, encoding and locks still only seen on the PC |
 | Test delivery, not storage | enforced for preferences and evo | LearningReachesTheRunTests, features.py |
 | Turn each real failure into a replay | process | replays folder |
 
