@@ -163,7 +163,7 @@ class Project:
 
     # A full exec run up to Work's commit, used by the verdict and hook tests.
     def exec_run(self, fix=True, tasks="## T1 fix add (medium)\nCriteria: C1\n", checks=None,
-                 acceptance="C1: add(2, 3) == 5", touch="src/\n", setup="none\n"):
+                 acceptance="C1: add(2, 3) == 5", touch="src/\n", setup="none\n", judge="each"):
         assert self.cupid("state", "init", "fix-add", "--mode", "exec").returncode == 0
         rd = self.run
         self.write_spec(rd, tasks=tasks, acceptance=acceptance, touch=touch, setup=setup)
@@ -176,6 +176,10 @@ class Project:
             checks or [{"id": "C1", "run": "python3 ../accept/check_add.py"}]))
         r = self.cupid("lock", "checks")
         assert r.returncode == 0, r.stdout + r.stderr
+        if judge:  # most tests walk the per-task path; a one-task run would be judged once (JudgeOnceTests)
+            m = json.loads((rd / "run.json").read_text())
+            m["judge"] = judge
+            (rd / "run.json").write_text(json.dumps(m))
         if fix:
             (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
             self.git("commit", "-qam", "T1: fix add", cwd=wt)
@@ -2377,9 +2381,17 @@ class Round3Tests(unittest.TestCase):
 
     def test_planted_evidence_and_a_relocked_spec_are_refused(self):
         rd, wt = self.passed_run()
-        (rd / "evidence" / "T1-9.json").write_text("{}")
-        self.assertIn("evidence/T1-9.json wasn't written by the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
-        (rd / "evidence" / "T1-9.json").unlink()
+        ev = rd / "evidence" / "T1-9.json"
+        ev.write_text(json.dumps({**json.loads((rd / "evidence" / "T1-1.json").read_text()), "try": 9}))
+        v = {**json.loads((rd / "verdict" / "T1-1.json").read_text()), "try": 9, "evidence": "evidence/T1-9.json",
+             "evidence_sha256": cupid_sha(ev)}
+        (rd / "verdict" / "T1-9.json").write_text(json.dumps(v))
+        self.assertIn("evidence/T1-9.json has no seal", self.p.reasons(rd / "verdict" / "T1-9.json"))
+        # 0.8.0: a planted record can't make a verdict, so it no longer blocks the sound ones (an update mid-run
+        # left unsealed records from the older version, and every PASS after it was refused)
+        self.assertEqual(self.p.reasons(rd / "verdict" / "T1-1.json"), "")
+        ev.unlink()
+        (rd / "verdict" / "T1-9.json").unlink()
         lock = json.loads((rd / "spec.lock").read_text())
         lock["approved"] = "someone else"
         (rd / "spec.lock").write_text(json.dumps(lock))
@@ -2404,13 +2416,16 @@ class Round3Tests(unittest.TestCase):
         (rd / "run.json").write_text(json.dumps(meta))
         self.assertIn("extra tries for T1 were added outside the helper", self.p.reasons(rd / "verdict" / "T1-1.json"))
 
-    def test_a_run_from_before_the_seal_still_works(self):
+    def test_run_json_cant_switch_the_seal_off(self):
+        # 0.8.0: before, a run.json without schema_version (or 0) skipped every seal check, so an edited run.json
+        # let wrong code merge on altered evidence. A run really from before 0.4.8 can't be finished now.
         rd, wt = self.passed_run()
         meta = json.loads((rd / "run.json").read_text())
         meta.pop("schema_version")
         (rd / "run.json").write_text(json.dumps(meta))
+        self.assertEqual(self.p.verdict(rd / "verdict" / "T1-1.json")[0], 0)  # the seal is still there: fine
         shutil.rmtree(self.p.data / "seals")
-        self.assertEqual(self.p.verdict(rd / "verdict" / "T1-1.json")[0], 0)
+        self.assertIn("helper's own record of this run", self.p.reasons(rd / "verdict" / "T1-1.json"))
 
     # -- checks run with an environment allowlist
     def test_checks_dont_see_the_sessions_secrets_unless_allowed(self):
@@ -3575,6 +3590,115 @@ class AskLessTests(unittest.TestCase):
         lead = (SRC / "skills" / "lead" / "SKILL.md").read_text()
         self.assertIn("With no flags, `cupid state next` says `cupid state merge`: run it without asking", lead)
         self.assertIn("merge only on their yes", lead)
+
+
+class JudgeOnceTests(unittest.TestCase):
+    """0.8.0: clip-drop took too long for a small app, partly because every task got its own Test session before the
+    run verdict judged everything again. A small run (the helper decides from tasks.md, never a model) is now built
+    task by task and judged once, by one fresh Test, on the whole tree. These runs go start to finish."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def nxt(self):
+        r = self.p.cupid("state", "next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["next"]
+
+    def two_tasks(self, sizes=("medium", "medium")):
+        tasks = "## T1 add (" + sizes[0] + ")\nCriteria: C1\n## T2 sub (" + sizes[1] + ")\nCriteria: C2\n"
+        checks = [{"id": "C1", "run": "python3 ../accept/check_add.py"}, {"id": "C2", "run": "python3 ../accept/check_sub.py"}]
+        assert self.p.cupid("state", "init", "two", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        self.p.write_spec(rd, tasks=tasks, acceptance="C1: add(2, 3) == 5\nC2: sub(5, 3) == 2")
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        wt = Path(self.p.cupid("state", "worktree").stdout.strip())
+        (rd / "accept" / "check_add.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\nassert add(2, 3) == 5\n")
+        (rd / "accept" / "check_sub.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom sub import sub\nassert sub(5, 3) == 2\n")
+        (rd / "accept" / "checks.json").write_text(json.dumps(checks))
+        r = self.p.cupid("lock", "checks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return rd, wt
+
+    def build(self, rd, wt, task, files, n=1):
+        for rel, text in files.items():
+            (wt / rel).write_text(text)
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", f"{task} try {n}: build", cwd=wt)
+        head = self.p.git("rev-parse", "HEAD", cwd=wt)
+        changed = self.p.git("show", "--name-only", "--format=", "HEAD", cwd=wt).split()
+        (rd / "work" / f"{task}-{n}.md").write_text(f"commit: {head}\nfiles changed: {', '.join(changed)}\n")
+
+    def run_verdict(self, rd, verdict="PASS", criteria=None):
+        ev = self.p.evidence("RUN")
+        v = {"task": "RUN", "try": ev["try"], "verdict": verdict, "evidence": ev["evidence"],
+             "evidence_sha256": ev["evidence_sha256"],
+             "criteria": criteria or [{"id": "C1", "result": "met"}, {"id": "C2", "result": "met"}],
+             "review": [{"claim": "add adds", "at": "src/add.py:2"}], "missed": [] if verdict == "PASS" else ["sub"],
+             "left_to_do": []}
+        f = rd / "verdict" / f"RUN-{ev['try']}.json"
+        f.write_text(json.dumps(v))
+        return ev, f
+
+    def test_a_small_run_is_built_task_by_task_then_judged_once_and_merges(self):
+        rd, wt = self.two_tasks()
+        self.assertEqual(json.loads((rd / "run.json").read_text())["judge"], "once")
+        self.assertIn("Task T1 try 1", self.nxt())
+        self.build(rd, wt, "T1", {"src/add.py": "def add(a, b):\n    return a + b\n"})
+        self.assertIn("Task T2 try 1", self.nxt())  # no Test between the tasks
+        self.build(rd, wt, "T2", {"src/sub.py": "def sub(a, b):\n    return a - b\n"})
+        self.assertIn("cupid verdict run RUN", self.nxt())
+        ev, f = self.run_verdict(rd)
+        self.assertEqual(ev["problems"], [])
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "valid")
+        self.assertIn("cupid state merge", self.nxt())
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(list((rd / "verdict").glob("T*.json")))  # one Test session for the whole run
+
+    def test_a_failed_run_verdict_sends_the_owning_task_back_to_work_and_counts_its_tries(self):
+        rd, wt = self.two_tasks()
+        self.build(rd, wt, "T1", {"src/add.py": "def add(a, b):\n    return a + b\n"})
+        self.build(rd, wt, "T2", {"src/sub.py": "def sub(a, b):\n    return a + b\n"})  # wrong
+        ev, f = self.run_verdict(rd, "FAIL", [{"id": "C1", "result": "met"}, {"id": "C2", "result": "not_met"}])
+        self.assertEqual(self.p.verdict(f)[1]["results"][0]["status"], "valid")
+        nxt = self.nxt()
+        self.assertIn("Task T2 try 2", nxt)
+        self.assertIn("FAIL evidence: evidence/RUN-1.json", nxt)
+        for n in (2, 3):  # two more wrong tries use up the run's 3
+            self.build(rd, wt, "T2", {"src/sub.py": f"def sub(a, b):\n    return a + b + {n}\n"}, n=n)
+            self.run_verdict(rd, "FAIL", [{"id": "C1", "result": "met"}, {"id": "C2", "result": "not_met"}])
+            self.p.verdict(rd / "verdict" / f"RUN-{n}.json")
+        self.assertIn("failed 3 times", self.nxt())
+        r = self.p.cupid("verdict", "run", "RUN")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--extra-try", r.stderr)
+
+    def test_the_one_verdict_still_checks_every_tasks_report_and_size(self):
+        rd, wt = self.two_tasks(sizes=("tiny", "medium"))
+        self.build(rd, wt, "T1", {"src/add.py": "def add(a, b):\n    return a + b\n" + "X = 1\n" * 80})
+        self.build(rd, wt, "T2", {"src/sub.py": "def sub(a, b):\n    return a - b\n"})
+        (rd / "work" / "T2-1.md").write_text("commit: " + self.p.git("rev-parse", "HEAD", cwd=wt) +
+                                              "\nfiles changed: src/other.py\n")  # a report that lies
+        ev = self.p.evidence("RUN")
+        self.assertIn("Work's report and git disagree", " ".join(ev["problems"]))
+        self.assertTrue(any("T1 is sized tiny" in x for x in ev.get("flags", [])), ev.get("flags"))
+        self.assertFalse(any("T2 is sized" in x for x in ev.get("flags", [])))
+
+    def test_a_large_task_or_more_than_three_get_a_verdict_each(self):
+        rd, wt = self.two_tasks(sizes=("large", "medium"))
+        self.assertEqual(json.loads((rd / "run.json").read_text())["judge"], "each")
+        self.build(rd, wt, "T1", {"src/add.py": "def add(a, b):\n    return a + b\n"})
+        self.assertIn("cupid verdict run T1", self.nxt())
+
+    def test_the_way_a_run_is_judged_is_fixed_when_its_checks_are_first_locked(self):
+        rd, wt = self.two_tasks()
+        (rd / "tasks.md").write_text((rd / "tasks.md").read_text().replace("(medium)", "(large)"))
+        import cupid_cli
+        self.assertEqual(cupid_cli.judge_mode(rd), "once")
 
 
 class LearningReachesTheRunTests(unittest.TestCase):

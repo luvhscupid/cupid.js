@@ -275,8 +275,11 @@ def spec_shape_problems(rd: Path) -> list[str]:
 
 
 def accept_entries(rd: Path) -> list[str]:
+    """What accept.lock holds: every file in accept/ and its hash. `__pycache__` folders are left out: running a
+    check by hand writes one, and checks never read them (run_cmd points Python's cache at an empty folder), so
+    neither a leftover nor planted bytecode there can change what a check does."""
     acc = rd / "accept"
-    files = sorted(p for p in acc.rglob("*") if p.is_file())
+    files = sorted(p for p in acc.rglob("*") if p.is_file() and "__pycache__" not in p.relative_to(acc).parts)
     return [f"{sha256_file(p)}  {p.relative_to(acc).as_posix()}" for p in files]
 
 
@@ -463,12 +466,18 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
         return 1
     if lockf.exists():
         n = len(list(rd.glob("accept.lock.v*"))) + 1
+        old_lock = sha256_file(lockf)
+        meta.setdefault("accept_history", []).append(old_lock)
+        seal(rd, lambda s: s.setdefault("accept_history", []).append(old_lock))
         shutil.move(str(lockf), rd / f"accept.lock.v{n}")
         meta.setdefault("log", []).append({"at": now(), "step": f"checks re-locked with --force (old lock kept as v{n})"})
     write_json(rd / "evidence" / "base.json", {"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt),
                                                "head": meta.get("base"), "checks": base_runs, "at": now()})
     lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
     meta["accept_lock"] = sha256_file(lockf)
+    if meta.get("judge") not in ("once", "each"):  # fixed at the first lock; a run never switches mid-way
+        judged = any((rd / "verdict").glob("*.json")) if (rd / "verdict").is_dir() else False
+        meta["judge"] = "each" if judged else C.planned_judge(rd)
     sl = read_json(rd / "spec.lock", {}) or {}
     meta["accept_spec_at"] = sl.get("at")  # which freeze these checks serve
     if "freeze" in sl:
@@ -770,6 +779,106 @@ def code_line_count(wt: Path, since: str) -> int:
         parts = ln.split("\t")
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and is_code_file(parts[2]):
             total += int(parts[0]) + int(parts[1])
+    return total
+
+
+def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: dict,
+                    actual: set[str] | None) -> list[str]:
+    """Work's report against the facts: a commit line, the files git says changed (`actual`; None skips that
+    comparison), the skills it had to read, a skill's evidence files, and side effects. Never trust a self-report."""
+    problems = []
+    text = read_work_report(report) if report else ""
+    if not report:
+        problems.append(f"no Work report for {task} (work/{task}-<try>.md)")
+    elif not re.search(r"^commit:\s*\S+", text, flags=re.M):
+        problems.append(f"Work's report {report.name} has no `commit:` line")
+    else:
+        fm = re.search(r"^files changed:\s*(.*)$", text, flags=re.M | re.I)
+        if actual is None:
+            pass  # judged again with no new Work, or no commit to compare with
+        elif not fm:
+            problems.append(f"Work's report {report.name} has no `files changed:` line")
+        else:
+            said = set()
+            for x in fm.group(1).split(","):
+                x = x.strip().strip("`").strip().replace("\\", "/")
+                if not x or x == "none":
+                    continue
+                parts = x.split()  # "a.py b.py" without commas: split, unless the whole name is a real file
+                said.update([x] if x in actual or len(parts) == 1 or not all(q in actual for q in parts) else parts)
+            if said != actual:
+                problems.append("Work's report and git disagree on the files changed: report "
+                                f"{sorted(said)[:6]}, git {sorted(actual)[:6]}")
+    skipped, reg = overrides(meta), registry()
+    work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
+    m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
+    read = {skill_ref(x) for x in (m.group(1).split(",") if m else []) if x.strip()}
+    unread = [s for s in work_skills if s not in read]
+    if unread:
+        problems.append(f"Work's report doesn't confirm reading required skills: {', '.join(unread)}")
+    for s in work_skills:
+        for key in reg.get(s, {}).get("evidence_keys", []):
+            km = re.search(rf"^evidence {re.escape(key)}:\s*(\S+)", text, flags=re.M)
+            found = km and any((base_ / km.group(1)).resolve().exists() and is_inside((base_ / km.group(1)), base_)
+                               for base_ in (wt, rd))
+            if not found:
+                problems.append(f"skill {s} needs evidence `{key}`: Work's report has no `evidence {key}: <path>` "
+                                "to an existing file")
+    if task in task_side_effects(rd) and not re.search(r"^side effects:\s*(done|not-done)\b", text, flags=re.M | re.I):
+        problems.append(f"{task} has side effects ({task_side_effects(rd)[task]}): Work's report must say "
+                        "`side effects: done` or `side effects: not-done`")
+    return problems
+
+
+def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
+    """Files changed by the commits named "<task> try <n>" (None when there is no such commit)."""
+    log = _git(["log", "--format=%H%x09%s", f"{base}..HEAD"], cwd=wt, check=False) if base else ""
+    mine = [h for h, _, subj in (ln.partition("\t") for ln in log.splitlines())
+            if re.match(rf"{re.escape(task)} try {re.escape(n)}\b", subj.strip())]
+    if not mine:
+        return None
+    files: set[str] = set()
+    for h in mine:
+        files |= {f for f in _git(["show", "--name-only", "--format=", h], cwd=wt, check=False).splitlines() if f}
+    return files
+
+
+def unclaimed_commits(wt: Path, since: str, head: str, task: str) -> list[str]:
+    """Commits in since..head not named as another task's try ("T2 try 1: ..."), as "<short hash> <subject>"."""
+    log = _git(["log", "--format=%h%x09%s", f"{since}..{head}"], cwd=wt, check=False)
+    out = []
+    for ln in log.splitlines():
+        h, _, subj = ln.partition("\t")
+        m = re.match(r"(T\d+) try\b", subj.strip())
+        if not m or m.group(1) == task:
+            out.append(f"{h} {subj.strip()[:60]}")
+    return out
+
+
+def judged_before(rd: Path, task: str, commit: str) -> bool:
+    """Did an earlier evidence run of this task judge this commit?"""
+    for f in (rd / "evidence").glob(f"{task}-*.json"):
+        h = str((read_json(f, {}) or {}).get("head") or "")
+        if h and commit and (h.startswith(commit) or commit.startswith(h)):
+            return True
+    return False
+
+
+def task_line_count(wt: Path, base: str, task: str) -> int | None:
+    """Code lines this task's own commits changed (Work names them "<task> try <n>: ...", see commit_command).
+    None when no commit carries the name, and the caller counts the range instead. 0.8.0: judging T2 again after
+    T3 no longer counts T3's lines as T2's."""
+    log = _git(["log", "--format=%H%x09%s", f"{base}..HEAD"], cwd=wt, check=False) if base else ""
+    mine = [h for h, _, subj in (ln.partition("\t") for ln in log.splitlines())
+            if re.match(rf"{re.escape(task)} try\b", subj.strip())]
+    if not mine:
+        return None
+    total = 0
+    for h in mine:
+        for ln in _git(["show", "--numstat", "--format=", h], cwd=wt, check=False).splitlines():
+            parts = ln.split("\t")
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and is_code_file(parts[2]):
+                total += int(parts[0]) + int(parts[1])
     return total
 
 
@@ -1290,7 +1399,8 @@ def red_first_work_tests(rd: Path, wt: Path, since: str, tests: list[str]) -> tu
         return [], ["pytest isn't installed for the helper's Python or on PATH, so Work's tests weren't run on the "
                     "old code (pip install pytest)"]
     timeout = float(load_checks(rd).get("timeout", 300))
-    env = {**check_env(), "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1"}  # the same allowlist as checks
+    env = {**check_env(), "CUPID_NESTED": "1", "PYTHONDONTWRITEBYTECODE": "1",  # the same allowlist as checks
+           "PYTHONPYCACHEPREFIX": str(C.fresh_pycache())}
 
     def pytest(cwd: Path, key: str) -> int | str:
         try:
@@ -1540,11 +1650,26 @@ def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> t
         if extra:
             problems.append("dependencies added that deps.txt doesn't declare: " + ", ".join(extra[:5]))
     size = task_sizes(rd).get(task)
-    lines = code_line_count(wt, since) if since else 0
+    own = task_line_count(wt, run_meta(rd).get("base", ""), task)
+    lines = own if own is not None else (code_line_count(wt, since) if since else 0)
     if size in DIFF_BUDGET and lines > DIFF_BUDGET[size]:
-        flags.append(f"{task} is sized {size} but changed {lines} lines of code (budget {DIFF_BUDGET[size]}, a "
-                     "placeholder): ask the user whether that's expected before merging")
+        flags.append(size_flag(task, size, lines))
     return problems, flags
+
+
+def size_flag(task: str, size: str, lines: int) -> str:
+    return (f"{task} is sized {size} but changed {lines} lines of code (budget {DIFF_BUDGET[size]}, a "
+            "placeholder): ask the user whether that's expected before merging")
+
+
+def task_size_flags(rd: Path, wt: Path, base: str) -> list[str]:
+    """Judge once: each task's own commits against its size budget."""
+    out = []
+    for t, size in task_sizes(rd).items():
+        lines = task_line_count(wt, base, t)
+        if size in DIFF_BUDGET and lines is not None and lines > DIFF_BUDGET[size]:
+            out.append(size_flag(t, size, lines))
+    return out
 
 
 def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
@@ -1591,6 +1716,10 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     acc = verify_accept(rd)
     if not acc["ok"]:
         die(acc["detail"])
+    sp = seal_path(rd)
+    if sp.exists() and read_json(sp) is None:  # read_json already tried for a second: stop before the checks run
+        die(f"the helper's own record of this run ({sp}) is there but can't be read right now. Nothing was changed: "
+            "close whatever holds it (an antivirus scan, an editor) and run the same command again")
     if task != RUN_TASK and task not in task_ids(rd) and task_ids(rd):
         die(f"{task} is not a task in tasks.md")
     if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
@@ -1617,9 +1746,20 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         if d.get("verdict") == "PASS" and ev.get("head") and not is_ancestor(ev["head"], head, wt):
             problems.append(f"{t}'s passed commit {ev['head'][:8]} is no longer in the history (reset or rebase?)")
     reported = work_report_commit(rd, task) if task != RUN_TASK else None
-    if reported and not head.startswith(reported) and not reported.startswith(head[:len(reported)]):
+    at_report = bool(reported) and (head.startswith(reported) or reported.startswith(head[:len(reported)]))
+    # Judging a task again with no new Work (after an update, a re-lock or a later task): its report was checked
+    # when its commit was judged, and later commits belong to other tasks. 0.8.0: this no longer asks Work for a
+    # report it has no reason to write.
+    rejudge = bool(reported) and not at_report and judged_before(rd, task, reported) and is_ancestor(reported, head, wt)
+    if reported and not at_report and not rejudge:
         problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
-    if task != RUN_TASK:
+    if rejudge:  # only other tasks' tries may sit on top: a commit nobody reported must surface
+        stray = unclaimed_commits(wt, reported, head, task)
+        if stray:
+            problems.append(f"commits after {task}'s reported commit {reported[:8]} that no task's try claims: "
+                            + "; ".join(stray[:3]) + ". Work makes them a try of a task (\"<task> try <n>: ...\") "
+                            "with a report, before Test judges")
+    if task != RUN_TASK or C.judge_mode(rd, meta) == "once":  # judge once: the run verdict carries the 3 tries
         fails = counted_fails(rd, task)
         allowed = 3 + int(meta.get("extra_tries", {}).get(task, 0))
         if fails >= allowed and not getattr(C._ARGS, "extra_try", False):
@@ -1654,59 +1794,44 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     deps = (rd / "deps.txt").read_text(encoding="utf-8").strip() if (rd / "deps.txt").exists() else ""
     if manifests and not deps:
         problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
+    text, once_flags = "", []
     if task != RUN_TASK:
-        report = sorted((rd / "work").glob(f"{task}-*.md"),
-                        key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
+        report = C.work_reports(rd, task)
         text = read_work_report(report[-1]) if report else ""
-        if not report:
-            problems.append(f"no Work report for {task} (work/{task}-<try>.md)")
-        elif not re.search(r"^commit:\s*\S+", text, flags=re.M):
-            problems.append(f"Work's report {report[-1].name} has no `commit:` line")
-        else:
-            # Never trust a self-report: the files Work says it changed must be what git says changed.
-            fm = re.search(r"^files changed:\s*(.*)$", text, flags=re.M | re.I)
-            if not fm:
-                problems.append(f"Work's report {report[-1].name} has no `files changed:` line")
-            else:
-                since = last_judged_head(rd, wt, head) or base
-                actual = set(changed_files(wt, since)) if since else set()
-                said = set()
-                for x in fm.group(1).split(","):
-                    x = x.strip().strip("`").strip().replace("\\", "/")
-                    if not x or x == "none":
-                        continue
-                    parts = x.split()  # "a.py b.py" without commas: split, unless the whole name is a real file
-                    said.update([x] if x in actual or len(parts) == 1 or not all(q in actual for q in parts) else parts)
-                if said != actual:
-                    problems.append("Work's report and git disagree on the files changed: report "
-                                    f"{sorted(said)[:6]}, git {sorted(actual)[:6]}")
-        skipped, reg = overrides(meta), registry()
-        work_skills = [s for s in run_skills(rd) if s not in skipped and "work" in reg.get(s, {}).get("roles", ["work"])]
-        m = re.search(r"^skills read:\s*(.*)$", text, flags=re.M | re.I)
-        read = {skill_ref(x) for x in (m.group(1).split(",") if m else []) if x.strip()}
-        unread = [s for s in work_skills if s not in read]
-        if unread:
-            problems.append(f"Work's report doesn't confirm reading required skills: {', '.join(unread)}")
-        for s in work_skills:
-            for key in reg.get(s, {}).get("evidence_keys", []):
-                km = re.search(rf"^evidence {re.escape(key)}:\s*(\S+)", text, flags=re.M)
-                found = km and any((base_ / km.group(1)).resolve().exists() and is_inside((base_ / km.group(1)), base_)
-                                   for base_ in (wt, rd))
-                if not found:
-                    problems.append(f"skill {s} needs evidence `{key}`: Work's report has no `evidence {key}: <path>` "
-                                    "to an existing file")
-        if task in task_side_effects(rd) and not re.search(r"^side effects:\s*(done|not-done)\b", text,
-                                                            flags=re.M | re.I):
-            problems.append(f"{task} has side effects ({task_side_effects(rd)[task]}): Work's report must say "
-                            "`side effects: done` or `side effects: not-done`")
+        since = last_judged_head(rd, wt, head) or base
+        problems += report_problems(rd, wt, task, report[-1] if report else None, meta,
+                                    None if rejudge else (set(changed_files(wt, since)) if since else set()))
+    elif C.judge_mode(rd, meta) == "once":
+        # Judge once: no task was judged on the way, so the run verdict checks each task's report here, against the
+        # commits that try made (Work names them "<task> try <n>: ...").
+        for t in task_ids(rd):
+            reps = C.work_reports(rd, t)
+            if not reps:
+                problems.append(f"no Work report for {t} (work/{t}-<try>.md): every task is built before the run "
+                                "verdict")
+                continue
+            rc = work_report_commit(rd, t)
+            if rc and not is_ancestor(rc, head, wt):
+                problems.append(f"Work's report {reps[-1].name} names commit {rc[:8]}, which isn't in the run's history")
+            n_try = re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1"
+            files = try_files(wt, base, t, n_try)
+            if files is None:
+                once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
+                                  "compared with git")
+            problems += report_problems(rd, wt, t, reps[-1], meta, files)
     flags = []
     if task != RUN_TASK:
         WORK_TESTS.clear()
-        fp, flags = ficent_code(rd, wt, task, head, text if report else "")
+        fp, flags = ficent_code(rd, wt, task, head, text)
         problems += fp
     elif base:
         fp, flags = ficent_run(rd, wt, base)
         problems += fp
+        if C.judge_mode(rd, meta) == "once":  # what each task's verdict would have checked, once, on the whole run
+            WORK_TESTS.clear()
+            fp, ff = ficent_code(rd, wt, RUN_TASK, head, "")
+            problems += fp
+            flags += once_flags + ff + task_size_flags(rd, wt, base)
     n = run_try(rd, task) + 1
     setup = run_setup(rd, wt, spec)
     if any(r["exit"] != 0 for r in setup):
@@ -1724,12 +1849,17 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if not verify_accept(rd)["ok"]:
         problems.append("running the checks changed the locked checks")
     ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
+          "cupid_version": __import__("cupid_doctor").plugin_version(), **({"judged_again": reported} if rejudge else {}),
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),
           **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {})}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
-    seal_file(rd, "evidence", f)
+    try:
+        seal_file(rd, "evidence", f)
+    except BaseException:  # an unsealed record would only be refused later: take it back, the try can run again
+        f.unlink(missing_ok=True)
+        raise
     out({"evidence": f"evidence/{f.name}", "evidence_sha256": sha256_file(f), "try": n,
          "checks": {k: v.get("exit", "manual") for k, v in results.items()}, "problems": problems,
          **({"work_tests": {k: WORK_TESTS[k] for k in ("on_old_code", "on_work_commit", "red_first", "skipped", "runner")
@@ -1995,11 +2125,20 @@ def cmd_lock(a) -> int:
     return 0 if r["ok"] else 1
 
 
+def earlier_locks(rd: Path) -> set[str]:
+    """Hashes of the locks the checks had before a re-lock: sealed by the helper since 0.8.0, and the kept
+    accept.lock.v<n> files of a run re-locked before that."""
+    sealed = (read_json(seal_path(rd), {}) or {}).get("accept_history") or []
+    kept = [sha256_file(p) for p in rd.glob("accept.lock.v*") if p.is_file()]
+    return {str(h) for h in [*sealed, *(run_meta(rd).get("accept_history") or []), *kept] if h}
+
+
 def verify_accept(rd: Path) -> dict:
     lockf = rd / "accept.lock"
     if not lockf.exists():
         return {"ok": False, "detail": "checks not locked (no accept.lock)"}
-    want = [ln for ln in lockf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    want = [ln for ln in lockf.read_text(encoding="utf-8").splitlines()  # a lock from before 0.8.0 may list
+            if ln.strip() and "__pycache__" not in ln.split("  ", 1)[-1].split("/")]  # bytecode: never read now
     if want != accept_entries(rd):
         return {"ok": False, "detail": "accept/ changed since it was locked"}
     return {"ok": True, "accept_lock": sha256_file(lockf)}
@@ -2070,7 +2209,7 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
             reasons.append(f"field {key} missing or not {typ.__name__}")
     if verdict not in VERDICTS:
         reasons.append(f"verdict must be one of {sorted(VERDICTS)}")
-    ev, evf = None, None
+    ev, evf, earlier = None, None, False
     if verdict in ("PASS", "FAIL") and not reasons:
         evf = (rd / str(data.get("evidence", ""))).resolve()
         want = (rd / "evidence" / f"{task}-{data.get('try')}.json").resolve()
@@ -2099,10 +2238,17 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         if not acc["ok"]:
             reasons.append(acc["detail"])
         elif ev and ev.get("accept_lock") != acc["accept_lock"]:
-            reasons.append("the evidence was made under a different lock of the checks")
+            if ev.get("accept_lock") in earlier_locks(rd):
+                earlier = True  # sound when it was made; a re-lock (new criterion, revised plan) came after it
+            else:
+                reasons.append("the evidence was made under a lock of the checks this run never had")
 
     if verdict in ("PASS", "FAIL"):
-        reasons += seal_problems(rd)
+        reasons += seal_problems(rd, cited={f"{task}-{data.get('try')}.json"})
+    if earlier and not reasons:  # 0.8.0: it no longer blocks anything; only the run verdict, made now, decides
+        return {"file": str(path), "verdict": verdict, "status": "superseded",
+                "reasons": ["made under an earlier lock of the checks (they were re-locked since); the run verdict, "
+                            "judged under the current lock, decides"]}
     sealed_locks = (read_json(seal_path(rd), {}) or {}).get("locked") or {}
     if verdict == "PASS" and not reasons and "FAIL" in (run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}"),
                                                         sealed_locks.get(f"{task}-{data.get('try')}")):

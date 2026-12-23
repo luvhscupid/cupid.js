@@ -232,6 +232,7 @@ def read_prefs(path: Path) -> list[dict]:
 
 
 PREF_CAP, PREF_CHARS = 10, 800  # what reaches Lead and Brain stays short: the newest ten, 800 characters at most
+PREF_MAX = 200  # one preference: a sentence or two
 
 
 def active_prefs(root: Path) -> list[str]:
@@ -243,8 +244,8 @@ def active_prefs(root: Path) -> list[str]:
     for path in (prefs_file(root, True), prefs_file(root, False)):
         for r in reversed(read_prefs(path)):
             t = r["text"]
-            if GUARDED.search(t) or t in out:
-                continue
+            if GUARDED.search(t) or t in out or len(t) > PREF_MAX:
+                continue  # 0.8.0: one over-long line (edited by hand) is skipped, not every older one with it
             if len(out) >= PREF_CAP or size + len(t) > PREF_CHARS:
                 return out
             out.append(t)
@@ -292,6 +293,9 @@ def adapt(root: Path, action: str, text: str, source: str | None, project: bool)
             C.die("Auto-Adapt is off; turn it on first, on the user's word: cupid state adapt on")
         if not text.strip():
             C.die('give the preference: cupid state adapt add "<preference>" --reason "<where it came from>"')
+        if len(text.strip()) > PREF_MAX:
+            C.die(f"a preference is a sentence or two ({len(text.strip())} characters; at most {PREF_MAX}): split it, "
+                  "or keep the part the user said")
         hit = GUARDED.search(text)
         if hit:
             C.die(f"refused: a preference can't touch a protection ({hit.group(0)!r}). Preferences shape how Lead "
@@ -940,6 +944,9 @@ def cmd(root: Path, a) -> int:
         return 0
     if sub == "adapt":
         C.out(adapt(root, arg or "list", " ".join(rest), a.reason, a.project))
+        rd = C.active_run(root)
+        if rd and (arg or "list") != "list":  # the running Brain's copy follows the change at once
+            prefs_snapshot(root, rd)
         return 0
     if sub == "recap":
         C.out(recap(root, a.seen))

@@ -38,7 +38,7 @@ Turn each criterion into an executable check that runs from the worktree root (`
 - Reply with the lock hash.
 
 ## Pass 3: verdict
-1. `cupid verdict run <task>` (or `cupid verdict run RUN` for the run verdict Lead asks for at the end). The helper runs every locked check against Work's commit and writes `evidence/<task>-<try>.json` with exit codes and raw output. You never type an exit code; you read them.
+1. `cupid verdict run <task>` (or `cupid verdict run RUN` for the run verdict Lead asks for at the end; in a small run judged once, that is the only verdict, and its evidence also checks each task's report and size). The helper runs every locked check against Work's commit and writes `evidence/<task>-<try>.json` with exit codes and raw output. You never type an exit code; you read them.
 2. Review the diff against the spec and `touch.txt`, citing `file:line` for each claim. Every cited line must exist in the judged commit: the helper checks it. Read raw output from the `.out` files the evidence names, never a compressed copy.
 3. Write `verdict/<task>-<try>.json` (same try number as the evidence):
 ```json

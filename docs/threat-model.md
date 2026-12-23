@@ -17,7 +17,11 @@ Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and 
 | A role edits the checks, evidence, run state or seal with Edit/Write | Prevented | per-role write lists; nobody edits `seals/` | `test_no_role_edits_the_checks_evidence_or_seal_with_the_edit_tools`, `Review3Tests.test_no_role_and_not_lead_can_edit_the_seal` |
 | Work writes outside its worktree through a link | Prevented | the hook resolves the real path | `test_work_cant_write_outside_its_worktree_through_a_link` |
 | Work commits a link that points out of the project | Detected | the evidence run refuses links that leave the worktree | `test_a_committed_link_out_of_the_project_is_refused` |
-| A hand-written PASS with no evidence | Detected | the merge checks every task verdict | `test_a_forged_pass_with_no_evidence_or_hand_made_evidence_never_merges` |
+| A hand-written PASS with no evidence | Detected | the merge refuses while any task's latest verdict is invalid, and the run verdict is the proof | `test_a_forged_pass_with_no_evidence_or_hand_made_evidence_never_merges` |
+| run.json edited to look like a run from before the seal (schema_version 0, version fields removed), then evidence altered | Detected (0.8.0) | run.json no longer decides whether the seal applies; a run with no seal can't pass | `Round3Tests.test_run_json_cant_switch_the_seal_off`, replay `bug_forged_schema_zero` |
+| Bytecode planted in `accept/__pycache__` to fake a check | Prevented (0.8.0) | checks run with Python's cache in an empty folder elsewhere, so it's never loaded | replay `guard_poisoned_pycache` |
+| A commit after a task's reported commit, judged again with no new report | Detected (0.8.0) | any commit not named as another task's try is a problem in the evidence | replay `guard_b_unreported_change` |
+| A task Test failed, outvoted by a later whole-run PASS | Detected (0.8.0) | a latest task FAIL blocks the merge | replay `guard_a_fail_not_outvoted` |
 | Evidence rewritten, hash recomputed into the verdict | Detected | the seal outside the project holds the real hash | `test_evidence_rewritten_with_a_recomputed_hash_is_caught` |
 | Evidence planted, spec.lock rewritten, FAIL lock removed, extra tries added by hand | Detected | the seal | `Round3Tests` seal tests |
 | The checks edited after the lock to prove nothing | Detected | accept.lock hashes every check file | `test_the_checks_edited_after_the_lock_are_caught` |
