@@ -525,6 +525,8 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     wt = rd / "wt"
     if not wt.exists():
         die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
+    if not meta.get("base"):  # 0.8.2: a stop between `git worktree add` and its record
+        die("the worktree's record wasn't saved (a stop in the middle): run `cupid state worktree` again, then this")
     tmp = None
     if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
         if not force and not meta.get("from"):  # a run started --from carries commits: prove on the base checkout
@@ -612,6 +614,8 @@ def _prove_and_lock(root: Path, rd: Path, spec: dict, wt: Path, before: tuple) -
             judged = any(f.name != "spec-check.json" for f in (rd / "verdict").glob("*.json")) \
                 if (rd / "verdict").is_dir() else False  # 0.8.1: the spec check's note isn't a verdict
             keep = m.get("judge") if not lost or m.get("judge") == "each" else None
+            if lost and keep is None and C.verify_frozen_tasks(rd):  # 0.8.2: the frozen plan's sizes decide, as at
+                keep = C.planned_judge(rd)  # the first lock; switching to task by task mid-run asked for built work again
             s["judge"] = keep if keep in ("once", "each") else "each" if judged else C.planned_judge(rd)
         m["judge"] = s["judge"]
         m["accept_lock"] = s["accept.lock"] = sha256_bytes(new_lock.encode())
@@ -882,21 +886,20 @@ def read_work_report(f: Path) -> str:
     return canonical_report(f.read_text(encoding="utf-8", errors="replace"))
 
 
-def counted_fails(rd: Path, task: str) -> int:
-    """FAILs that count toward the 3 tries (D5). One whose checks all passed and whose only evidence problems were
+def counted_fail(rd: Path, f: Path) -> bool:
+    """A FAIL that counts toward the 3 tries (D5). One whose checks all passed and whose only evidence problems were
     Work's report format doesn't count: fixing a typo in the report must not cost correct code a try."""
-    n = 0
-    for f in (rd / "verdict").glob(f"{task}-*.json"):
-        v = read_json(f, {}) or {}
-        if v.get("verdict") != "FAIL":
-            continue
-        ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
-        probs = ev.get("problems") or []
-        checks_ok = bool(ev.get("checks")) and all(c.get("exit", 0) == 0 for c in ev["checks"].values())
-        if checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM) for x in probs):
-            continue
-        n += 1
-    return n
+    v = read_json(f, {}) or {}
+    if v.get("verdict") != "FAIL":
+        return False
+    ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
+    probs = ev.get("problems") or []
+    checks_ok = bool(ev.get("checks")) and all(c.get("exit", 0) == 0 for c in ev["checks"].values())
+    return not (checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM) for x in probs))
+
+
+def counted_fails(rd: Path, task: str) -> int:
+    return sum(counted_fail(rd, f) for f in (rd / "verdict").glob(f"{task}-*.json"))
 
 
 def kept_names(rd: Path) -> set[str]:
@@ -1973,14 +1976,18 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         if stray:
             problems.append(f"{STRAY_PROBLEM} (after {task}'s reported commit {reported[:8]}): " + "; ".join(stray[:3]))
     once = task == RUN_TASK and C.judge_mode(rd, meta) == "once"
-    over = [t for t in task_ids(rd) if C.task_tries(rd, t) > 3 + extra_tries(meta, sealed, t)] if once else []
+    tries = {t: C.task_tries(rd, t) for t in task_ids(rd)} if once else {}
+    over = [t for t, n in tries.items() if n > 3 + extra_tries(meta, sealed, t)]
     if over and not getattr(C._ARGS, "extra_try", False):  # judge once: each task still has its own 3 tries
         die(f"{', '.join(over)} used its 3 tries (D5). Ask the user; on their yes: cupid verdict run RUN --extra-try "
             '--approved "<their words>"')
-    if over:
+    # 0.8.2: the yes is given at the three-try stop, before the fourth try exists, as in 0.8.0: the tasks at their
+    # limit get one more (0.8.1 granted only past the limit, so the yes was taken and nothing changed)
+    limit = [t for t, n in tries.items() if n >= 3 + extra_tries(meta, sealed, t)]
+    if limit and getattr(C._ARGS, "extra_try", False):
         if not getattr(C._ARGS, "approved", None):
             die("--extra-try needs --approved \"<the user's words>\"", 2)
-        grant_try(rd, over, C._ARGS.approved)
+        grant_try(rd, limit, C._ARGS.approved)
     if task != RUN_TASK:
         fails = counted_fails(rd, task)
         allowed = 3 + extra_tries(meta, sealed, task)
@@ -2461,6 +2468,37 @@ def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
 def screen_ids(spec: dict) -> set[str]:
     """Checks that need the user's screen: a window must open, a key must be pressed (0.8.1)."""
     return {c["id"] for c in spec["checks"] if c.get("screen")}
+
+
+# 0.8.2: every reason a verdict can be refused has an owner, and `cupid state next` sends it there. Before, a PASS
+# refused for something only Work could fix (an unused import, a file outside the touch list) sent a fresh Test for
+# ever. `user`: the run stops and Lead tells the user (tampering, a changed plan or checks, a broken environment);
+# `work`: Work fixes the code or its report; `test`: a fresh Test judges again. Order matters: the first match wins.
+# A reason with no owner fails the self-tests (RefusalOwnerTests), so a new refusal can't be added without one.
+REFUSAL_OWNERS = [
+    (r"evidence: (the worktree no longer contains the base|\S+'s passed commit .* is no longer in the history)", "user"),
+    (r"evidence: (deps\.txt changed after the spec|touch\.txt was edited by hand|running the checks changed|"
+     r"dependency manifests changed but the spec declares|setup failed)", "user"),
+    (r"evidence: (T\d+: )?(no Work report|Work's report|Work's facts report|commits that no task's try claims)", "report"),
+    (r"evidence: ", "work"),
+    (r"(evidence_sha256 doesn't match|\S+: raw output .* (is missing|changed after)|the evidence was made under a lock|"
+     r"accept/ changed|accept\.lock|spec\.lock|run\.json|the helper's|evidence/\S+ was|extra tries for|"
+     r"FAIL locks removed|the touch list's hash|checks\.json|no accept|.*(changed|deleted) outside the helper)", "user"),
+    (r"(\S+: not met|\S+: claimed met, but the evidence shows exit|\S+ \(keep\) broke|"
+     r"\S+ try \S+ already has a FAIL verdict)", "work"),
+    (r"(field \S+ missing|verdict must be one of|no evidence file|evidence must be evidence/|evidence is for|"
+     r"\S+ doesn't match the evidence|\S+: missing from the verdict|\S+: result must be one of|\S+ is locked as manual|"
+     r"\S+: only criteria locked as manual|PASS with no criteria|\S+: met needs|PASS needs|PASS with items in missed|"
+     r"review cites|evidence/\S+ has no seal|made under an earlier lock)", "test"),
+]
+
+
+def refusal_owner(reason: str) -> str | None:
+    """Who can fix a refused verdict's reason: user, work, report (Work, its report only, no try) or test."""
+    for pat, owner in REFUSAL_OWNERS:
+        if re.match(pat, reason):
+            return owner
+    return None
 
 
 def check_verdict(path: Path, rd: Path, root: Path, pair: tuple | None = None) -> dict:

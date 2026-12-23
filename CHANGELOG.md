@@ -14,6 +14,17 @@ Integrity and concurrency repairs. No new command, and no change to how a run go
 - Don't run an older version of Cupid.js on the same project at the same time: it doesn't see the new locks.
 - Tested on Linux and Windows only, by your choice: CI no longer runs on macOS, and the docs no longer say it's tested there. Nothing was removed for macOS.
 - Combined with 0.8.1 (which never merged on its own): the whole run.json is sealed, now in the same write of the seal, which comes first; if a helper stops between the two, run.json still matches the hash before and the same command again finishes the write. A lock made by a version before 0.4.8 was never sealed, so an update mid-run no longer reads it as "two different locks" (the repair alone refused the PASS there, the same shape as the fault that broke win-picker).
+- Fixed (found by an independent check of 0.8.2 before it merged, which followed every step with ordinary small mistakes from Work):
+  - A mistake only Work can fix (unused code, a file outside the touch list, a test that proves nothing) refused Test's PASS and then asked for a fresh Test for ever. Every reason a verdict can be refused now has an owner (Work, Test, Lead or you), and `cupid state next` sends it there. A test reads the helper's own code, so a new refusal with no owner fails the suite.
+  - A commit Work reworded after its report: the report fix named the old commit for ever. It names the commit in the history now.
+  - Work answering a FAIL with "my code is fine" and no new commit was sent back for ever, because tries counted commits. Each such answer is a try now.
+  - "One more try" did nothing in a small run: your yes was taken and no try granted (0.8.1 granted it only past the limit). The three-try stop now also gives the command to use.
+  - Recovering a lost record after the run verdict switched the run to task-by-task judging and asked Work to build a finished task again, for ever. It keeps the judging mode of the plan you froze.
+  - A stop during `state rebase`, `state worktree` or `state merge`, right after git's own step: `cupid state next` now says to run it again, and that finishes it.
+  - A stop between the helper's two writes (its record, then run.json) asked you to settle it, though running the same command again would do. `cupid state next` now names that command, so an unattended run doesn't stop for it.
+  - Smaller: a small run's FAIL over unused code in task 2 sent Work to task 1; a rebase before a task was built sent Test to judge that task, costing it a try; `state merge` run directly didn't refuse a tasks.md edited after the freeze; after a rebase at the end of a run judged task by task, `next` gave no command.
+- `cupid state next` stops and asks you when it would give the same step a third time for the same reason with the code, the plan, the locks and the tries unchanged, whatever else changed. No paid step can repeat for ever. Its repeat warning now compares those, not the files a step writes itself.
+- Known limit: a stop in the middle of `state end` can leave the run ended without its recap.
 
 ## 0.8.1 (Dec 23, 2026), cycle 42
 - A run that went wrong can be replaced without losing its work: `cupid state init <slug> --mode exec --from <run>` starts from that run's commits, and Test judges them again.

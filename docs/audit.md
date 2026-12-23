@@ -29,8 +29,16 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | a wrong report in a run judged each | report fix, merge |
 | a rebase in the middle of a small run | report hashes updated, merge |
 | every field of run.json edited in turn | refused, and no helper write records it |
+| an unused import, or a file outside the touch list, with Test saying PASS anyway (2 and 4 tasks) | the refused PASS goes to Work, which fixes it, then merge (0.8.2) |
+| a commit rewritten after its report (2 and 4 tasks) | the report fix names the commit in the history, merge (0.8.2) |
+| Work answers each FAIL with no new commit (2 and 4 tasks) | each answer is a try: the three-try stop after three (0.8.2) |
+| a Test that writes the same bad verdict again and again | stops for the user on the third, and goes on after their decision (0.8.2) |
+| three tries used in a small run, the user says one more | Work gets a fourth (0.8.2) |
+| a FAIL over unused code in task 2 of a small run | goes to task 2 (0.8.2) |
+| the record lost after the run verdict, recovered with a yes | keeps judging once, no Work, merge (0.8.2) |
+| the helper stopped between its two writes (re-lock, touch, step), after git's worktree, rebase or merge | `next` says to run the same command again, which finishes it with no question (0.8.2) |
 | every walk | fails if `state next` gives the same step twice with nothing changed |
-| replays | 25 bug replays and 25 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
+| replays | 34 bug replays and 25 guards, among them win-picker 001 and clip-drop 001 whole and four that walk packets to the letter |
 
 ## Modes
 
@@ -145,7 +153,7 @@ Each lesson in the project's lessons file, checked against this release: **enfor
 | Follow the instructions word for word in a test | enforced in the tests | LiteralWalkTests, the walking replays, the repeat guard in `state next` |
 | Start with the smallest thing the user can use | enforced for a new app only; role text for an existing project | `spec_shape_problems` (6 criteria, 3 tasks, none large); Brain's first-slice rule |
 | Tie proof only to what decides whether the code works | enforced | run verdict as proof, superseded task verdicts; replays `bug_update_mid_run`, `bug_win_picker_001` |
-| Every refusal needs a next step that can work | enforced for the run's steps; not for every command's own error | `evidence_fix`, BLOCKED stop, D5 stop, repeat guard; walk tests |
+| Every refusal needs a next step that can work | enforced for the run's steps; not for every command's own error | every verdict refusal has an owner (`REFUSAL_OWNERS`, `RefusalOwnerTests` reads the source), `evidence_fix`, BLOCKED stop, D5 stop with its command, repeat guard and the three-time limit, "run it again" after a stop in the middle; walk tests |
 | The builder doesn't clear its own release | process, outside the helper | the separate checker and replays |
 | Look at the real machine before freezing | enforced when the plan lists `## Machine`; role text to list it | `machine_problems` at the freeze; preflight's first-commit check |
 | Every task has a check a machine can run | enforced | lock refuses an all-manual task (Fixes061Tests) |

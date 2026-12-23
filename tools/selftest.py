@@ -5174,10 +5174,12 @@ class LiteralWalkTests(unittest.TestCase):
         r = self.p.cupid("state", "next")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
-        self.assertNotIn("repeat", res, f"`state next` gave the same step twice with nothing changed: {res['next'][:200]}")
+        if not getattr(self, "sloppy", 0):  # a Test made to repeat its mistake is the one case the guard should see
+            self.assertNotIn("repeat", res, f"`state next` gave the same step twice with nothing changed: {res['next'][:200]}")
         return res["next"]
 
-    def work(self, text, wrong, blocked, lie, stop_before_report, own_message=None, stray=None):
+    def work(self, text, wrong, blocked, lie, stop_before_report, own_message=None, stray=None, mistake=None,
+             amend=None):
         task, n = re.search(r"Task (T\d+) try (\d+)", text).groups()
         report = re.search(r"report: (work/\S+\.md)", text).group(1)
         if blocked.pop(task, False):
@@ -5186,14 +5188,29 @@ class LiteralWalkTests(unittest.TestCase):
         commit = re.search(r'commit with: (cd .*?"[^"]*<what>[^"]*")', text).group(1)
         diff = re.search(r'(cd "[^"]*" && git diff --name-only \S+ HEAD)', text).group(1)
         k = task[1:]
+        if int(n) > 1 and task in getattr(self, "stubborn", ()):  # "my code is fine": no commit, the same report again
+            prev = sorted((self.rd / "work").glob(f"{task}-*.md"), key=lambda f: int(f.stem.split("-")[1]))[-1]
+            (self.rd / report).write_text(prev.read_text())
+            return task
+        evm = re.search(r"FAIL evidence: (evidence/\S+\.json)", text)
+        if evm and (self.rd / evm.group(1)).is_file():  # Work reads its evidence and undoes what it names
+            for prob in json.loads((self.rd / evm.group(1)).read_text()).get("problems") or []:
+                m = re.search(r"files changed outside the touch list: (.*)$", prob)
+                for f in (m.group(1).split(", ") if m else []):
+                    self.p.git("rm", "-q", "-f", f.strip(), cwd=self.wt)
         bad = wrong.get(task, 0) > 0
         wrong[task] = wrong.get(task, 0) - 1
-        (self.wt / "src" / f"p{k}.py").write_text(f"def value():\n    return {0 if bad else k}\n# try {n}\n")
+        extra = (mistake or {}).pop(task, None)
+        (self.wt / "src" / f"p{k}.py").write_text(("import os\n\n\n" if extra == "unused" else "")
+                                                  + f"def value():\n    return {0 if bad else k}\n# try {n}\n")
+        if extra == "outside":
+            (self.wt / "extra.txt").write_text("x\n")
         q = self.sh(commit.replace("<what>", "make it"))
         if "already has a commit" not in text:
             self.assertEqual(q.returncode, 0, q.stdout + q.stderr)
         if (own_message or {}).pop(task, False):  # Work words the commit its own way
             self.p.git("commit", "-q", "--amend", "-m", f"feat: add p{k}", cwd=self.wt)
+        rewrite = (amend or {}).pop(task, False)
         if stop_before_report.pop(task, False):
             return task  # Work stopped after its commit: a fresh Lead resumes from `state next`
         files = self.sh(diff).stdout.split()
@@ -5201,6 +5218,8 @@ class LiteralWalkTests(unittest.TestCase):
             files = ["src/other.py"]
         (self.rd / report).write_text(f"commit: {self.p.git('rev-parse', 'HEAD', cwd=self.wt)}\n"
                                       f"files changed: {', '.join(files) or 'none'}\n")
+        if rewrite:  # Work tidies its commit after reporting it: the reported id vanishes
+            self.p.git("commit", "-q", "--amend", "-m", f"{task} try {n}: tidied", cwd=self.wt)
         if (stray or {}).pop(task, False):  # then a commit nobody claims, the way a tidy-up slips in
             f = self.wt / "src" / f"p{k}.py"
             f.write_text(f.read_text() + "# tidied\n")  # inside the touch list: only the claim is missing
@@ -5214,23 +5233,30 @@ class LiteralWalkTests(unittest.TestCase):
         ev = json.loads(r.stdout)
         crits = [f"C{t[1:]}" for t in (self.ids if task == "RUN" else [task])]
         res = {c: "met" if ev["checks"].get(c) == 0 else "not_met" for c in crits}
-        ok = all(v == "met" for v in res.values()) and not ev["problems"]
+        ok = all(v == "met" for v in res.values()) and (not ev["problems"] or getattr(self, "lenient", False))
         v = {"task": task, "try": ev["try"], "verdict": "PASS" if ok else "FAIL", "evidence": ev["evidence"],
              "evidence_sha256": ev["evidence_sha256"], "criteria": [{"id": c, "result": x} for c, x in res.items()],
              "review": [{"claim": "read it", "at": "src/p1.py:2"}],
              "missed": [] if ok else [f"{c} not met" for c, x in res.items() if x != "met"] + ev["problems"][:2],
              "left_to_do": []}
+        if getattr(self, "sloppy", 0):  # a Test that forgets the diff review, again and again
+            self.sloppy -= 1
+            v["review"] = []
         (self.rd / "verdict" / f"{task}-{ev['try']}.json").write_text(json.dumps(v))
         return task, v["verdict"]
 
     def walk(self, wrong=None, blocked=None, lie=None, stop_before_report=None, own_message=None, stray=None,
-             limit=40):
+             limit=40, mistake=None, amend=None, lenient=False, sloppy=0, stubborn=(), stop_at_merge=False):
         """Follow `state next` until the merge or a stop for the user. Returns (end, steps)."""
         wrong, blocked, lie = dict(wrong or {}), dict(blocked or {}), dict(lie or {})
         stop_before_report, own_message, stray = dict(stop_before_report or {}), dict(own_message or {}), dict(stray or {})
+        mistake, amend, self.lenient, self.sloppy = dict(mistake or {}), dict(amend or {}), lenient, sloppy
+        self.stubborn = stubborn
         steps = []
         for _ in range(limit):
             text = self.nxt()
+            if text.startswith("stop:"):  # a stop for the user comes first, whatever step it quotes
+                return "stopped", steps
             if "report fix" in text:
                 f = re.search(r"write (work/\S+\.md)", text).group(1)
                 c = re.search(r"`commit: ([0-9a-f]+)`", text).group(1)
@@ -5250,7 +5276,8 @@ class LiteralWalkTests(unittest.TestCase):
                 rep.write_text(body)
                 steps.append("claim " + rep.name)
             elif re.search(r"Task T\d+ try \d+", text):
-                steps.append("work " + self.work(text, wrong, blocked, lie, stop_before_report, own_message, stray))
+                steps.append("work " + self.work(text, wrong, blocked, lie, stop_before_report, own_message, stray,
+                                                 mistake, amend))
             elif "Work answered BLOCKED on" in text:
                 t = re.search(r"BLOCKED on (T\d+)", text).group(1)
                 self.assertIn(f'cupid state step \\"decision {t}', json.dumps(text))
@@ -5259,12 +5286,18 @@ class LiteralWalkTests(unittest.TestCase):
                 steps.append("decide " + t)
             elif re.search(r"cupid verdict run (T\d+|RUN)", text) and "fresh Test" in text:
                 steps.append("test %s %s" % self.judge(text))
+            elif text.startswith("cupid state merge") and stop_at_merge:
+                return "merge", steps
+            elif "state rebase again" in text:  # never on a plain walk; the kill tests take this step themselves
+                return "rebase again", steps
             elif text.startswith("cupid state merge"):
                 r = self.p.cupid("state", "merge")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 return "merged", steps
             elif "(D5)" in text:
                 return "d5", steps
+            elif text.startswith("stop:"):
+                return "stopped", steps
             else:
                 self.fail(f"a step the walk can't follow: {text[:300]}\nsteps so far: {steps}")
         self.fail(f"no end after {limit} steps: {steps[-8:]}")
@@ -5443,6 +5476,181 @@ class LiteralWalkTests(unittest.TestCase):
         self.assertTrue(checks)
         nxt = self.nxt()
         self.assertNotIn("--screen", nxt)  # no screen checks here, and never in a Work packet
+
+    KILL = """import os, subprocess, sys
+sys.path.insert(0, sys.argv.pop(1))
+how, at = sys.argv.pop(1), sys.argv.pop(1)
+if how == "write":  # stop right after the Nth file the helper replaces (the seal, a lock, run.json...)
+    n, real = [0], os.replace
+    def rep(a, b, *x, **y):
+        real(a, b, *x, **y)
+        n[0] += 1
+        if n[0] == int(at):
+            os._exit(137)
+    os.replace = rep
+else:  # stop right after a git step
+    real = subprocess.run
+    def run(a, *x, **y):
+        z = real(a, *x, **y)
+        if isinstance(a, (list, tuple)) and at in list(map(str, a)) and "remove" not in a:
+            os._exit(137)
+        return z
+    subprocess.run = run
+sys.argv[0] = "cupid"
+import cupid_cli
+sys.exit(cupid_cli.main())
+"""
+
+    def killed(self, how, at, *args):
+        r = subprocess.run([sys.executable, "-c", self.KILL, str(SRC / "lib"), how, str(at), *args], cwd=self.p.root,
+                           env=self.p.env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(r.returncode, 137, r.stdout + r.stderr)
+
+    def follow_rerun(self, text):
+        m = re.search(r"(?:asks nothing new: |run )(cupid state (?:worktree|rebase|merge)|cupid \S.*)$", text) \
+            if "again" in text else None
+        return m
+
+    def test_a_stop_in_the_middle_of_a_command_needs_no_user(self):
+        """0.8.2: the checker stopped the helper at every write. Between the record and run.json, after git's own
+        rebase, worktree or merge: `next` says to run the same command again, and that finishes it, with no
+        question for the user. An unattended run doesn't stop for a few milliseconds of bad luck."""
+        cases = [("re-lock", 1, ("lock", "checks", "--force", "--approved", "yes prove them again")),
+                 ("re-lock", 3, ("lock", "checks", "--force", "--approved", "yes prove them again")),
+                 ("touch", 1, ("lock", "touch", "lib/", "--approved", "yes widen it")),
+                 ("step", 1, ("state", "step", "decision: keep going"))]
+        for name, at, args in cases:
+            with self.subTest(command=name, write=at):
+                self.p.close()
+                self.p = Project()
+                self.start(1)
+                self.killed("write", at, *args)
+                text = self.nxt()
+                self.assertTrue(text.startswith("a helper command stopped halfway"), text)
+                self.assertNotRegex(text.split("asks nothing new")[0], r"tell the user|ask the user")
+                cmd = text.split("asks nothing new: ", 1)[1]
+                r = self.sh(f'cd "{self.p.root.as_posix()}" && PATH="{(SRC / "bin").as_posix()}:$PATH" {cmd}')
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertFalse(self.nxt().startswith("a helper command stopped halfway"))
+        self.p.close()
+        self.p = Project()  # worktree: stopped after `git worktree add`, before its record
+        assert self.p.cupid("state", "init", "w", "--mode", "exec").returncode == 0
+        rd = self.p.run
+        self.p.write_spec(rd, what="- [core, build] p1 gives 1", acceptance="C1: p1.value() == 1",
+                          tasks="## T1 make p1 (medium)\nCriteria: C1\n")
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.killed("git", "worktree", "state", "worktree")
+        self.assertIn("run cupid state worktree again", self.nxt())
+        self.assertEqual(self.p.cupid("state", "worktree").returncode, 0)
+        self.assertNotIn("again", self.nxt())
+
+    def test_a_stop_during_rebase_or_merge_is_finished_by_running_it_again(self):
+        for n in (2, 4):
+            with self.subTest(tasks=n):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(limit=40, stop_at_merge=True)
+                self.assertEqual(end, "merge", steps)
+                (self.p.root / "README.md").write_text("the user's own change\n")
+                self.p.git("commit", "-qam", "the user's own commit")
+                self.killed("git", "rebase", "state", "rebase")
+                self.assertIn("run cupid state rebase again", self.nxt())
+                self.assertEqual(self.p.cupid("state", "rebase").returncode, 0)
+                end, steps = self.walk(limit=40, stop_at_merge=True)
+                self.assertEqual(end, "merge", steps)
+                self.killed("git", "merge", "state", "merge")
+                self.assertIn("run cupid state merge again", self.nxt())
+                r = self.p.cupid("state", "merge")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(json.loads((self.rd / "run.json").read_text()).get("merge_commit"))
+                self.assertEqual(self.p.git("log", "--merges", "--oneline").count("cupid: merge run"), 1)
+
+    def test_one_more_try_in_a_small_run_gives_a_fourth(self):
+        """0.8.1 granted the extra try only past the limit, so the user's yes at the three-try stop changed nothing."""
+        self.start(2)
+        end, steps = self.walk(wrong={"T1": 99}, limit=30)
+        self.assertEqual(end, "d5", steps)
+        text = self.nxt()
+        self.assertIn("cupid verdict run RUN --extra-try", text)  # the command comes with the question
+        r = self.p.cupid("verdict", "run", "RUN", "--extra-try", "--approved", "yes, one more")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Task T1 try 4", self.nxt())
+
+    def test_a_fail_over_a_later_tasks_code_goes_to_that_task(self):
+        """A small run's FAIL with every criterion met, over unused code in T2's file, goes to T2, not T1."""
+        self.start(2)
+        end, steps = self.walk(mistake={"T2": "unused"}, limit=6)
+        self.assertIn("work T2", steps[steps.index("test RUN FAIL"):] if "test RUN FAIL" in steps else steps, steps)
+        self.assertNotIn("work T1", steps[steps.index("test RUN FAIL"):] if "test RUN FAIL" in steps else [], steps)
+
+    def test_merge_refuses_tasks_edited_after_the_freeze(self):
+        self.start(2)
+        end, steps = self.walk(stop_at_merge=True)
+        self.assertEqual(end, "merge", steps)
+        with open(self.rd / "tasks.md", "a") as f:
+            f.write("\n(edited)\n")
+        r = self.p.cupid("state", "merge")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("tasks.md changed after the spec was frozen", r.stdout)
+
+    def test_a_record_recovered_after_the_run_verdict_lands(self):
+        """Losing the helper's record after the run verdict, then recovering it with the user's yes, kept judging
+        once: it switched to task by task and asked Work to build a finished task again, for ever."""
+        self.start(2)
+        end, steps = self.walk(stop_at_merge=True)
+        self.assertEqual(end, "merge", steps)
+        next((Path(self.p.env["CUPID_DATA_DIR"]) / "seals").glob("*.json")).unlink()
+        r = self.p.cupid("lock", "checks", "--force", "--approved", "yes record it again")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        end, steps = self.walk()
+        self.assertEqual(end, "merged", steps)
+        self.assertFalse([x for x in steps if x.startswith("work")], steps)
+
+    def test_a_mistake_work_can_fix_goes_back_to_work_even_when_test_says_pass(self):
+        """0.8.2: an unused import or a file outside the touch list refused the PASS, and `next` sent a fresh Test for
+        ever. Now Work gets its evidence, whatever Test wrote, and the run lands once Work fixes it."""
+        for n, what, lenient in ((2, "unused", True), (2, "outside", True), (4, "unused", True), (4, "outside", False)):
+            with self.subTest(tasks=n, mistake=what, test_says_pass=lenient):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(mistake={"T1": what}, lenient=lenient)
+                self.assertEqual(end, "merged", steps)
+                self.assertGreaterEqual(sum(s == "work T1" for s in steps), 2, steps)
+
+    def test_a_commit_rewritten_after_its_report_is_named_anew(self):
+        for n in (2, 4):
+            with self.subTest(tasks=n):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(amend={"T1": True})
+                self.assertEqual(end, "merged", steps)
+
+    def test_work_that_changes_nothing_after_a_fail_uses_its_tries(self):
+        """0.8.2: tries counted distinct commits, so Work answering a FAIL with no new commit was sent back for ever.
+        Each such answer is a try now: three FAILs end in the three-try stop, in either judging mode."""
+        for n in (2, 4):
+            with self.subTest(tasks=n):
+                self.p.close()
+                self.p = Project()
+                self.start(n)
+                end, steps = self.walk(wrong={"T1": 99}, stubborn=("T1",), limit=30)
+                self.assertEqual(end, "d5", steps)
+                self.assertLessEqual(sum(s == "work T1" for s in steps), 3, steps)
+
+    def test_a_test_that_keeps_writing_a_bad_verdict_is_stopped(self):
+        """The hard limit: the same step for the same reason, with nothing in the code, plan or locks changed, stops and
+        asks the user. No paid step can repeat for ever."""
+        self.start(2)
+        end, steps = self.walk(sloppy=99, limit=12)
+        self.assertEqual(end, "stopped", steps)
+        self.assertLessEqual(sum(s.startswith("test RUN") for s in steps), 3, steps)
+        r = self.p.cupid("state", "step", "decision: go on, one more try (user: go on)")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.sloppy = 0
+        self.assertIn("fresh Test", self.nxt())  # the user's decision lets the run go on
 
     def test_a_stray_commit_shows_in_a_small_run(self):
         self.start(2)
@@ -6142,6 +6350,64 @@ class PairedReadTests(IntegrityCase):
         m, _ = self.agree()
         self.assertEqual((m["extra_tries"], self.C.fail_locks(m)), ({"T1": 9}, {"T1-8", "T1-9"}))
         self.assertEqual(sum(x["step"] == "note" for x in m["log"]), 9)
+
+
+
+class RefusalOwnerTests(unittest.TestCase):
+    """0.8.2: every reason a verdict can be refused has an owner, so `cupid state next` can send it to whoever fixes
+    it. This reads the helper's own source: a new refusal added without an owner fails here."""
+
+    def literals(self, path, funcs, lists):
+        import ast
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        found = []
+
+        def text(node):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            if isinstance(node, ast.JoinedStr):
+                return "".join(v.value if isinstance(v, ast.Constant) else "T1" for v in node.values)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+                left = text(node.left)
+                return left if left is not None else None
+            return None
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in funcs):
+            for n in ast.walk(fn):
+                args = []
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "append" \
+                        and isinstance(n.func.value, ast.Name) and n.func.value.id in lists:
+                    args = n.args[:1]
+                elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id in lists \
+                        and isinstance(n.value, (ast.List, ast.ListComp)):
+                    args = [n.value.elts[0]] if isinstance(n.value, ast.List) and n.value.elts else \
+                        [n.value.elt] if isinstance(n.value, ast.ListComp) else []
+                for a in args:
+                    t = text(a)
+                    if t:
+                        found.append((fn.name, t))
+        return found
+
+    def test_every_refusal_has_an_owner(self):
+        import cupid_cli  # noqa: F401  (cupid_cli loads cupid_verdict; importing that first is circular)
+        import cupid_verdict as V
+        lib = SRC / "lib"
+        evidence = self.literals(lib / "cupid_verdict.py", {"evidence_run", "report_problems", "red_first_work_tests",
+                                                           "red_first_js", "ficent_code", "ficent_run"}, {"problems"})
+        direct = self.literals(lib / "cupid_verdict.py", {"check_verdict"}, {"reasons"}) + \
+            self.literals(lib / "cupid_cli.py", {"seal_problems"}, {"problems"})
+        self.assertGreater(len(evidence), 25)
+        self.assertGreater(len(direct), 20)
+        cases = [(f, "evidence: " + t) for f, t in evidence] + [(f, t) for f, t in direct if not t.startswith("evidence: ")]
+        orphans = [f"{f}: {t[:90]}" for f, t in cases if V.refusal_owner(t) is None]
+        self.assertEqual(orphans, [], "a refusal with no owner: add it to REFUSAL_OWNERS in cupid_verdict.py")
+        for t, want in (("evidence: code added but never used: src/p1.py:1 os", "work"),
+                        ("evidence: files changed outside the touch list: extra.txt", "work"),
+                        ("evidence: T1: Work's report T1-1.md names commit abc, which isn't in the run's history", "report"),
+                        ("evidence: touch.txt was edited by hand; widen it only with cupid lock touch", "user"),
+                        ("C1: claimed met, but the evidence shows exit 1", "work"),
+                        ("PASS needs a diff review: a list of {claim, at: file:line}", "test"),
+                        ("evidence_sha256 doesn't match the evidence file (edited after the run?)", "user")):
+            self.assertEqual(V.refusal_owner(t), want, t)
 
 
 if __name__ == "__main__":

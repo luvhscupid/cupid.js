@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -343,6 +344,21 @@ def stamp_meta(rd: Path, sealed: dict, text: str) -> None:
         die(TAMPERED_META.format(run=rd.name))
     sealed["run_json_prev"] = sha256_file(f) if f.is_file() else None
     sealed["run_json"] = sha256_bytes(text.encode())
+    sealed["pending"] = CURRENT_CMD[:400]  # 0.8.2: what to run again if this write stops before run.json
+
+
+CURRENT_CMD = ""
+
+
+def stopped_halfway(rd: Path) -> str:
+    """The command whose write stopped between the seal and run.json (0.8.2): run.json is still the one before, the
+    seal already has the next. The same command again finishes it, so no user is needed."""
+    s = read_seal(rd)[0]
+    f = rd / "run.json"
+    if not isinstance(s, dict) or not s.get("pending") or not f.is_file() or not s.get("run_json"):
+        return ""
+    h = sha256_file(f)
+    return str(s["pending"]) if h == s.get("run_json_prev") and h != s["run_json"] else ""
 
 
 def write_json(p: Path, obj) -> None:
@@ -954,6 +970,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     meta = run_meta(rd)
     r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
     alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+    half = stopped_halfway(rd)
+    if half:
+        return (f"a helper command stopped halfway, between its two writes. Run it again exactly as before; it "
+                f"finishes the job and asks nothing new: {half}" + alerts, [])
+    if meta.get("branch") and not meta.get("merged") and merged_in_git(root, meta):
+        return ("the merge is in git but wasn't recorded (a stop in the middle): run cupid state merge again; it "
+                "records it and merges nothing twice" + alerts, [])
     plan_from = ([f"runs/{meta['from']['run']}/spec.md"] if meta.get("from") else []) + \
         (["later.md"] if (cupid_dir(root) / "later.md").is_file() else [])  # 0.8.1: where a new plan starts
     empty = brief_problems(rd)
@@ -1007,6 +1030,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not wt.exists():
         return ("cupid state preflight && cupid state worktree (one Bash call; if preflight flags something, fix it "
                 "first: D12 pauses)" + alerts, [])
+    if not meta.get("branch") or not meta.get("base"):  # 0.8.2: stopped between `git worktree add` and the record
+        return ("the worktree was made but its record wasn't saved (a stop in the middle): run cupid state worktree "
+                "again; it repairs the record from git" + alerts, [])
     gap = spec_gap_open(rd)
     if gap is not None:
         return ("Test's spec check found a SPEC_GAP (verdict/spec-check.json): " + (gap or "see the file") + ". "
@@ -1041,6 +1067,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 f"finish and commit. If it's gone, start a fresh Work ({role_pick(root, 'work', size=run_size(rd))}) with the same task packet plus: partial edits "
                 "in those files, keep or redo them. Nothing is reset automatically" + alerts, r("ledger.md"))
     head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+    # 0.8.2: a rebase stopped between git's step and the helper's (the reports and the base not yet moved): the run
+    # branch already sits on a newer commit of your branch than run.json's base. Running it again finishes it.
+    root_head = _git(["rev-parse", "HEAD"], cwd=root, check=False)
+    if meta.get("base") and root_head and root_head != meta["base"] and is_ancestor(meta["base"], root_head, root) \
+            and is_ancestor(root_head, head, wt):
+        return ("a rebase was stopped halfway (the run branch is on your branch's new commit, the helper's notes "
+                "aren't yet): run cupid state rebase again; it finishes the job" + alerts, [])
     judged = {(read_json(rd / "evidence" / f"{t}-{run_try(rd, t)}.json", {}) or {}).get("head")
               for t in list(task_ids(rd)) + [RUN_TASK] if run_try(rd, t)}
     work_since = head != meta.get("base") and head not in judged  # a commit nobody has judged yet
@@ -1089,6 +1122,38 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 f'files changed for the report: cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
 
+    def more_try(task: str) -> str:  # 0.8.2: the command comes with the question, not after the yes
+        return (f'On their yes to one more try: cupid verdict run {task if judge_mode(rd) != "once" else RUN_TASK} '
+                '--extra-try --approved "<their words>"')
+
+    def refused(task: str, vpath: Path, reasons: list[str]) -> tuple[str, list[str]]:
+        """0.8.2: a verdict the helper refused goes to whoever can fix the reason, never to a fresh Test by habit."""
+        evf = rd / "evidence" / f"{task}-{run_try(rd, task)}.json"
+        owners = {refusal_owner(x) or "user" for x in reasons}  # no owner known: the user decides, never a loop
+        why = "; ".join(reasons)[:240]
+        if "user" in owners:
+            return (f"stop: {task}'s verdict is refused for a reason only the user can settle ({why}). Tell the user "
+                    "what it says; nothing more is judged until it's settled. If they want the run to go on with the "
+                    f'checks proven again: {FORCE_LOCK} (run it once without --approved first, so the question is '
+                    "recorded)" + alerts, r(f"verdict/{vpath.name}"))
+        if "report" in owners:
+            fix = evidence_fix(rd, wt, evf, None if task == RUN_TASK else task)
+            if fix:
+                return fix_step(root, rd, fix) + alerts, r(f"evidence/{evf.name}")
+            owners.add("work")
+        if "work" in owners:
+            t = task if task != RUN_TASK else task_for_reasons(rd, wt, reasons, read_json(vpath, {}) or {})
+            tries = task_tries(rd, t)
+            if tries >= 3 + int(meta.get("extra_tries", {}).get(t, 0)):
+                return (f"{t} used {tries} tries (D5) and its verdict is still refused ({why}): stop and give the user "
+                        f"options (more tries, change the spec, stop the run). {more_try(t)}" + alerts,
+                        r(f"verdict/{vpath.name}"))
+            return work_packet(t, tries, f"evidence/{evf.name}", len(work_reports(rd, t)) + 1)
+        return (f"{task}'s verdict was refused for how it was written, not for the code ({why}): start a fresh Test "
+                f"({role_pick(root, 'test', size=run_size(rd))}) to judge it again and avoid that: cupid verdict run "
+                f"{task}, then verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts,
+                r("accept/checks.json"))
+
     for t in task_ids(rd) or ["T1"]:  # Work's BLOCKED isn't built, in either mode (0.8.1)
         reps = work_reports(rd, t)
         if reps and work_blocked(rd, reps[-1]):  # 0.8.1: in a small run earlier tasks' commits are unjudged
@@ -1116,10 +1181,12 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             fix = evidence_fix(rd, wt, rd / "evidence" / f"{t}-{run_try(rd, t)}.json", t) if not work_since else None
             if fix:
                 return fix_step(root, rd, fix) + alerts, r(f"evidence/{t}-{run_try(rd, t)}.json")
-            if work_since or chk["status"] == "invalid":
-                return (f"{t}'s latest verdict is {tv.get('verdict')} ({chk['status']}): start a fresh Test "
+            if work_since:
+                return (f"{t}'s latest verdict is {tv.get('verdict')} and its code changed since: start a fresh Test "
                         f"({role_pick(root, 'test', size=run_size(rd))}) to judge it again: cupid verdict run {t}, "
                         f"then verdict/{t}-<try>.json" + alerts, r("tasks.md", "accept/checks.json"))
+            if chk["status"] == "invalid":
+                return refused(t, lv[t], chk["reasons"])
             if tv.get("verdict") == "FAIL":
                 return work_packet(t, counted_fails(rd, t), f"evidence/{t}-{run_try(rd, t)}.json",
                                    task_tries(rd, t) + 1)
@@ -1146,12 +1213,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 tries = task_tries(rd, task)
                 if tries >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
                     return (f"{task} failed {tries} tries (D5): stop and give the user options (more tries, change the "
-                            "spec, stop the run)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+                            f"spec, stop the run). {more_try(RUN_TASK)}" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
                 return work_packet(task, tries, f"evidence/{run_ev.name}", tries + 1)
-            why = "; ".join(check_verdict(lv[RUN_TASK], rd, root)["reasons"])[:200]
-            return (f"the run verdict doesn't count ({why}) and no code changed since: start a fresh Test "
-                    f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run RUN, then verdict/RUN-<try>.json"
-                    + screen + alerts, r("accept/checks.json"))
+            return refused(RUN_TASK, lv[RUN_TASK], check_verdict(lv[RUN_TASK], rd, root)["reasons"])
     for task in task_ids(rd) or ["T1"] if judge_mode(rd) != "once" else []:
         v = read_json(lv[task], {}) if task in lv else None
         if v and v.get("verdict") == "PASS":
@@ -1160,15 +1224,17 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 continue  # valid, or superseded/stale: sound when made; the run verdict decides
             # 0.8.0: a PASS that stopped counting (an older version's evidence, a broken seal) is never "done".
             # Its code didn't change, so only Test runs again; Work isn't asked for anything.
-            fix = evidence_fix(rd, wt, rd / "evidence" / f"{task}-{run_try(rd, task)}.json", task)
-            if fix:  # 0.8.1: unless only Work's report (or an unclaimed commit) is wrong: judging again can't fix that
-                return fix_step(root, rd, fix) + alerts, r(f"evidence/{task}-{run_try(rd, task)}.json")
-            return (f"{task}'s PASS no longer counts ({'; '.join(chk['reasons'])[:160]}), and its code is unchanged: "
-                    f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) to judge it again: "
-                    f"cupid verdict run {task}, then verdict/{task}-<try>.json citing that evidence (no new Work "
-                    "report is needed)" + alerts, r("tasks.md", "accept/checks.json"))
+            if work_since:  # Work changed it since: Test judges the new commit
+                return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, "
+                        f"then verdict/{task}-<try>.json citing that evidence" + alerts,
+                        r("tasks.md", "accept/checks.json"))
+            return refused(task, lv[task], chk["reasons"])
         fails = counted_fails(rd, task)
-        if work_since:
+        built = [f for f in work_reports(rd, task) if not read_work_report(f).lstrip().startswith("BLOCKED")]
+        mine = re.match(rf"{re.escape(task)} try\b", _git(["log", "-1", "--format=%s"], cwd=wt, check=False))
+        if (work_since and (built or mine)) or (v and report_since(rd, task, lv[task])) or (not v and built):
+            # 0.8.2: a new commit that isn't this task's (an earlier task's, moved by a rebase) doesn't make an
+            # unbuilt task judgeable: Test would spend a try on nothing
             return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
                     f"verdict/{task}-<try>.json citing that "
                     "evidence" + alerts, r("tasks.md", "accept/checks.json"))
@@ -1182,7 +1248,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return fix_step(root, rd, fix) + alerts, r(f"evidence/{task}-{run_try(rd, task)}.json")
         if fails >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
             return (f"{task} failed {fails} tries (D5): stop and give the user options (more tries, change the spec, "
-                    "stop the run)" + alerts, r(f"verdict/{lv[task].name}"))
+                    f"stop the run). {more_try(task)}" + alerts, r(f"verdict/{lv[task].name}"))
         evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
         return work_packet(task, fails, evidence, run_try(rd, task) + 1)
     if RUN_TASK not in lv or (read_json(lv[RUN_TASK], {}) or {}).get("verdict") != "PASS":
@@ -1195,6 +1261,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "verdict: cupid verdict run RUN)" + screen + alerts, [])
         return (f"every task passed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + screen + alerts, r("accept/checks.json"))
+    rchk = check_verdict(lv[RUN_TASK], rd, root)
+    if rchk["status"] == "invalid" and not work_since:  # 0.8.2: a refused run PASS goes to whoever can fix it
+        return refused(RUN_TASK, lv[RUN_TASK], rchk["reasons"])
+    if work_since:  # Work fixed what the run verdict was refused for: a fresh Test judges the new tree, once
+        return (f"the code changed since the run verdict: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+                "for the run verdict: cupid verdict run RUN, then verdict/RUN-<try>.json covering every criterion"
+                + screen + alerts, r("accept/checks.json"))
     problems = merge_problems(root, rd)
     if problems:
         return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
@@ -1475,28 +1548,51 @@ def work_reports(rd: Path, task: str) -> list[Path]:
     return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
 
 
-def repeated_step(rd: Path, step: str) -> bool:
-    """True when `state next` gives the same step as last time and none of the run's files or commits changed:
-    following a step must always change something, so this is a loop (or a step Lead didn't take)."""
+STEP_LIMIT = 3  # the same step for the same reason, with the code, plan and locks unchanged, this many times: stop
+
+
+def _fp(parts: list[str]) -> str:
+    return sha256_bytes("\n".join(parts).encode())
+
+
+def repeated_step(rd: Path, step: str) -> str:
+    """'' normally; 'repeat' when `state next` gives the same step as last time and nothing that matters changed;
+    'limit' when it has given the same step for the same reason STEP_LIMIT times with the code, the plan and the
+    locks unchanged, whatever else changed (0.8.2). What matters: the worktree's commit, the plan and the locks, Work's
+    reports, the decisions logged, and the step's own words (which carry its reasons). Not the evidence and verdict
+    files a repeated Test step writes itself, which made every repeat look like a change."""
+    if re.search(r"^stop:|\(D5\)|\b(give|tell|ask) the user\b", step, re.I):
+        return ""  # a step that already waits on the user costs nothing and can't loop: asking again is fine
     wt = rd / "wt"
-    parts = [step, _git(["rev-parse", "HEAD"], cwd=wt, check=False) if wt.exists() else ""]
-    for name in ("run.json", "spec.lock", "accept.lock", "tasks.md", "touch.txt", "alerts.md"):
+    code = [_git(["rev-parse", "HEAD"], cwd=wt, check=False) if wt.exists() else ""]
+    for name in ("spec.md", "spec.lock", "accept.lock", "tasks.md", "touch.txt", "deps.txt"):
         f = rd / name
-        parts.append(f"{name}:{f.stat().st_mtime_ns}:{f.stat().st_size}" if f.is_file() else name)
-    for d in ("work", "verdict", "evidence"):
-        for f in sorted((rd / d).glob("*")) if (rd / d).is_dir() else []:
-            parts.append(f"{d}/{f.name}:{f.stat().st_mtime_ns}:{f.stat().st_size}")
-    fp = sha256_bytes("\n".join(parts).encode())
-    mark = rd / ".last-next"
+        code.append(f"{name}:{sha256_file(f)}" if f.is_file() else name)
+    decisions = [e.get("at", "") for e in run_meta(rd).get("log") or []
+                 if isinstance(e, dict) and str(e.get("step", "")).startswith("decision")]
+    code.append(f"decisions:{len(decisions)}")
+    # tries used: each is capped by the three-try stop (D5), so counting them as progress can't make a loop endless,
+    # and the Test that judges each new try isn't a repeat
+    code.append("tries:" + ",".join(str(task_tries(rd, t)) for t in task_ids(rd)))
+    reports = [f"{f.name}:{sha256_file(f)}" for f in sorted((rd / "work").glob("*.md"))] if (rd / "work").is_dir() else []
+    key = re.sub(r"\b[0-9a-f]{7,40}\b|(?<!T)\d+", "#", step)[:300]
+    # what a step writes itself (evidence, verdicts) is activity, not progress: it tells a step done to no effect
+    # (counted) from the same step only read again (not counted; Lead may ask `next` as often as it likes)
+    activity = [f.name for d in ("evidence", "verdict") for f in sorted((rd / d).glob("*.json"))] \
+        if (rd / "evidence").is_dir() or (rd / "verdict").is_dir() else []
+    now_fp, code_fp = _fp(code + reports + activity + [key]), _fp(code)
+    mark = rd / ".next-steps.json"
+    st = read_json(mark, {}) or {}
+    same = st.get("last") == now_fp
+    seen = st.setdefault("counts", {}).get(key) or {}
+    n = seen.get("n", 0) if same else seen.get("n", 0) + 1 if seen.get("code") == code_fp else 1
+    st["counts"][key] = {"n": max(n, 1), "code": code_fp}
+    st["last"] = now_fp
     try:
-        same = mark.read_text(encoding="utf-8").strip() == fp
-    except OSError:
-        same = False
-    try:
-        mark.write_text(fp + "\n", encoding="utf-8")
+        write_json(mark, st)
     except OSError:
         pass
-    return same
+    return "limit" if n >= STEP_LIMIT else "repeat" if same else ""
 
 
 def work_blocked(rd: Path, report: Path) -> bool:
@@ -1530,16 +1626,32 @@ def try_start(wt: Path, head: str, task: str, n: int) -> str:
 
 def task_tries(rd: Path, task: str) -> int:
     """How many tries Work has made at a task: distinct commits its reports name (a report fixed for the same
-    commit is no new try)."""
-    commits = set()
+    commit is no new try), and, 0.8.2, a report that names the same commit again after a FAIL that counts: Work
+    answering "my code is fine" is a try, or it was sent back for ever with nothing used up."""
+    commits: set[str] = set()
+    n, last = 0, 0.0
     carried = set((run_meta(rd).get("from") or {}).get("reports") or [])  # 0.8.1: an earlier run's tries don't count
+    fails = [f.stat().st_mtime for name in (task, RUN_TASK) for f in (rd / "verdict").glob(f"{name}-*.json")
+             if counted_fail(rd, f)] if (rd / "verdict").is_dir() else []
     for f in work_reports(rd, task):
         if f.name in carried:
             continue
         m = re.search(r"^commit:\s*`?([0-9a-f]{7,40})", read_work_report(f), re.M)
-        if m:  # a report with no commit (BLOCKED) built nothing, so it's no try
-            commits.add(m.group(1)[:7])
-    return len(commits)
+        if not m:  # a report with no commit (BLOCKED) built nothing, so it's no try
+            continue
+        c, t = m.group(1)[:7], f.stat().st_mtime
+        if c not in commits or any(last < x < t for x in fails):
+            n += 1
+        commits.add(c)
+        last = t
+    return n
+
+
+def report_since(rd: Path, task: str, vpath: Path | None) -> bool:
+    """Work wrote a report for the task after its latest verdict (a report fix, or "my code is fine" with no new
+    commit): a fresh Test judges that, rather than Work being sent the same packet again."""
+    reps = [f for f in work_reports(rd, task) if not read_work_report(f).lstrip().startswith("BLOCKED")]
+    return bool(reps and vpath and vpath.is_file() and reps[-1].stat().st_mtime > vpath.stat().st_mtime)
 
 
 TASK_PREFIX = re.compile(r"^(T\d+): ")
@@ -1565,6 +1677,13 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
             c = work_report_commit(rd, t) or ""
             if "but the worktree is at" in body and ev.get("head"):  # Work committed more without reporting it
                 c = str(ev["head"])
+            head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+            if c and not is_ancestor(c, head, wt):  # 0.8.2: the commit was rewritten after the report (an amend):
+                # name the one in the history now, or the fix would write the vanished id again, for ever
+                log = _git(["log", "--format=%H%x09%s", f"{run_meta(rd).get('base', '')}..HEAD"], cwd=wt, check=False)
+                now = [h for h, _, subj in (ln.partition("\t") for ln in log.splitlines())
+                       if re.match(rf"{re.escape(t)} try\b", subj.strip())]
+                c = now[0] if now else ""
             subj = _git(["log", "-1", "--format=%s", c], cwd=wt, check=False) if c else ""
             km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())
             n = km.group(1) if km else re.sub(r"\D", "", work_reports(rd, t)[-1].stem.rsplit("-", 1)[-1]) or "1"
@@ -1573,7 +1692,11 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
                 files = {f for f in _git(["show", "--name-only", "--format=", c], cwd=wt, check=False).splitlines() if f}
             if not c or files is None:
                 continue
-            return {"kind": "report", "task": t, "why": body, "commit": c, "files": sorted(files)}
+            named = sorted(h for h in reported_commits(rd, t, latest_only=True) | {c}
+                           if is_ancestor(h, head, wt))  # the commits the files come from
+            return {"kind": "report", "task": t, "why": body, "commit": c, "files": sorted(files),
+                    "show": f'cd "{wt.as_posix()}" && git show --name-only --format= '
+                            + " ".join(x[:12] for x in named) + " | sort -u"}
     return None
 
 
@@ -1583,15 +1706,33 @@ def fix_step(root: Path, rd: Path, fix: dict) -> str:
         t = fix["task"]
         n = len(work_reports(rd, t)) + 1
         return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no try: "
-                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with exactly these two lines: "
-                f"`commit: {fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`. Then a fresh "
-                "Test judges again")
+                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with `commit: "
+                f"{fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`, those two lines, the "
+                f"files exactly as {fix['show']} prints them. Then a fresh Test judges again")
     cs = ", ".join(fix["commits"]) or "see the evidence"
     return (f"the worktree has commits that no task's try claims and no Work report names ({cs}). Ask {who} which task "
             "each belongs to, and have it add a line `also: <hash>` to that task's latest Work report and its files "
             "to that report's `files changed:` (no code change, no try). A commit that belongs to no task: Work "
             f"reverts it (cd \"{(rd / 'wt').as_posix()}\" && git revert --no-edit <hash>) and names the revert in the "
             "same way. Then a fresh Test judges again")
+
+
+def task_for_reasons(rd: Path, wt: Path, reasons: list[str], rv: dict) -> str:
+    """The task a refused run verdict's Work-owned reason belongs to: one it names ("T2: ..."), else the task whose
+    try last changed a file it names, else the task that owns a failed criterion, else the first."""
+    ids = task_ids(rd) or ["T1"]
+    for x in reasons:
+        m = re.search(r"\b(T\d+)\b", x)
+        if m and m.group(1) in ids:
+            return m.group(1)
+    base = run_meta(rd).get("base", "")
+    for x in reasons:
+        for path in re.findall(r"([\w./-]+\.\w+)", x):
+            subj = _git(["log", "-1", "--format=%s", f"{base}..HEAD", "--", path.split(":")[0]], cwd=wt, check=False)
+            m = re.match(r"(T\d+) try\b", subj.strip())
+            if m and m.group(1) in ids:
+                return m.group(1)
+    return failing_task(rd, rv) if rv else ids[0]
 
 
 def failing_task(rd: Path, rv: dict) -> str:
@@ -1608,7 +1749,10 @@ def failing_task(rd: Path, rv: dict) -> str:
     for t in task_ids(rd):
         if bad & set(mapping.get(t, [])):
             return t
-    return (task_ids(rd) or ["T1"])[0]
+    # 0.8.2: every criterion met, the FAIL is over a problem in the code (unused code in src/p2.py): the task whose
+    # try last changed that file, not the first task
+    probs = [str(x) for x in ev.get("problems") or []] + [str(x) for x in rv.get("missed") or []]
+    return task_for_reasons(rd, rd / "wt", probs, {}) if probs else (task_ids(rd) or ["T1"])[0]
 
 
 def task_criteria(rd: Path) -> dict[str, list[str]]:
@@ -1692,7 +1836,14 @@ def cmd_state(a) -> int:
         note = version_note(rd)
         if note:
             res["note"] = note
-        if rd and repeated_step(rd, nxt):  # 0.8.1: a loop nobody foresaw shows itself the second time round
+        rep = repeated_step(rd, nxt) if rd else ""
+        if rep == "limit":  # 0.8.2: never a paid step for ever, whatever changed in between
+            res["next"] = (f"stop: this step has come back {STEP_LIMIT} times for the same reason while the code, the plan "
+                           "and the locks stayed the same, so doing it again won't help. Tell the user what keeps "
+                           "happening, in a few lines, and ask how to go on; once they answer, log it with cupid state "
+                           f'step "decision: <their words>" and ask for the next step again. The step was: {nxt[:300]}')
+            res["paths"] = []
+        elif rep == "repeat":  # 0.8.1: a loop nobody foresaw shows itself the second time round
             res["repeat"] = ("this is the step you were given last time, and nothing in the run changed since. If you "
                              "did it and it didn't take, don't do it again: tell the user what happened and stop")
         size = lambda: len(json.dumps(res).encode("utf-8"))  # noqa: E731
@@ -2470,6 +2621,9 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
                             f"Test judges {t} again (cupid verdict run {t})")
         elif r["verdict"] != "PASS":  # Test said no to this task; a later run PASS can't outvote it
             problems.append(f"{t}'s latest verdict is {r['verdict']}: Work needs another try, then Test judges {t} again")
+    if not verify_frozen_tasks(rd):  # 0.8.2: `state merge` run directly refused this only through `next`
+        problems.append("tasks.md changed after the spec was frozen: its sizes decide how much is judged; put it "
+                        "back, or freeze the spec again with the user's yes")
     if RUN_TASK not in lv:
         problems.append("no run verdict: Test must judge the final tree (cupid verdict run RUN)")
     else:
@@ -2491,18 +2645,34 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
     return problems
 
 
+def merged_in_git(root: Path, meta: dict) -> str:
+    """The merge commit `cupid state merge` made for this run, if git has it on the current branch."""
+    mc = _git(["log", "-1", "--merges", "--format=%H", "--fixed-strings", f"--grep=cupid: merge run {meta.get('id')}"],
+              cwd=root, check=False)
+    tip = _git(["rev-parse", "--verify", "-q", str(meta.get("branch"))], cwd=root, check=False)
+    return mc if mc and tip and is_ancestor(tip, mc, root) else ""
+
+
 def state_merge(root: Path, rd: Path, meta: dict) -> int:
-    problems = merge_problems(root, rd)
-    if problems:
-        out({"merged": False, "problems": problems})
-        return 1
     ev = read_json(rd / "evidence" / f"{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", {}) or {}
-    before = _git(["rev-parse", "HEAD"], cwd=root)
-    _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
-          f"cupid: merge run {meta['id']}"], cwd=root)
-    landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
+    # 0.8.2: a merge stopped after git's merge, before its record: git already has it, so running it again records it
+    done_mc = "" if meta.get("merged") or not meta.get("branch") else merged_in_git(root, meta)
+    if done_mc:
+        before = _git(["rev-parse", f"{done_mc}^1"], cwd=root)
+        landed = _git(["rev-parse", f"{done_mc}^{{tree}}"], cwd=root)
+        print("the merge was already in git (a stop before its record); recording it now", file=sys.stderr)
+    else:
+        problems = merge_problems(root, rd)
+        if problems:
+            out({"merged": False, "problems": problems})
+            return 1
+        before = _git(["rev-parse", "HEAD"], cwd=root)
+        _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
+              f"cupid: merge run {meta['id']}"], cwd=root)
+        done_mc = _git(["rev-parse", "HEAD"], cwd=root)
+        landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     matches = landed == ev.get("tree_hash")
-    done = {"merged": now(), "merge_commit": _git(["rev-parse", "HEAD"], cwd=root),  # what `cupid state rollback` reverts
+    done = {"merged": now(), "merge_commit": done_mc,  # what `cupid state rollback` reverts
             "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches}
     sizes = task_sizes(rd)
     if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
@@ -2572,6 +2742,14 @@ def state_rebase(root: Path, rd: Path, meta: dict) -> int:
     # the new ones for them (same subject and author time), or a small run asked for a report fix for ever.
     new_by = {(t, subj): h for h, t, subj in (x for x in span() if len(x) == 3)}
     moved_to = {h: new_by[(t, subj)] for h, t, subj in old_span if (t, subj) in new_by and new_by[(t, subj)] != h}
+    # 0.8.2: also from what the reports name, so running it again after a stop between git's rebase and the report
+    # update (old_span is already the new commits then) still finds the new hashes
+    wt_head = _git(["rev-parse", "HEAD"], cwd=wt, check=False)
+    for c in reported_commits(rd):
+        if c and not any(o.startswith(c) for o in moved_to) and not is_ancestor(c, wt_head, wt):
+            ident = _git(["log", "-1", "--format=%at%x09%s", c], cwd=wt, check=False).split("\t")
+            if len(ident) == 2 and tuple(ident) in new_by:
+                moved_to[c] = new_by[tuple(ident)]
     for f in sorted((rd / "work").glob("*.md")) if (rd / "work").is_dir() else []:
         text = f.read_text(encoding="utf-8", errors="replace")
         new_text = re.sub(r"^(\s*\W*(?:commit|also)\W*:\s*`?)([0-9a-f]{7,40})",
@@ -2810,6 +2988,7 @@ from cupid_verdict import (  # noqa: E402,F401
     try_files,
     reported_commits,
     STRAY_PROBLEM,
+    refusal_owner,
     changed_files,
     work_report_commit,
     last_judged_head,
@@ -2827,6 +3006,7 @@ from cupid_verdict import (  # noqa: E402,F401
     canonical_report,
     report_format,
     read_work_report,
+    counted_fail,
     counted_fails,
     kept_names,
     task_start,
@@ -3359,6 +3539,8 @@ def main(argv=None) -> int:
     hk.set_defaults(fn=cmd_hook)
 
     a = ap.parse_args(argv)
+    global CURRENT_CMD
+    CURRENT_CMD = "cupid " + " ".join(shlex.quote(x) for x in (sys.argv[1:] if argv is None else argv))
     global _ARGS
     _ARGS = a
     if a.cmd == "state" and a.sub == "step":
