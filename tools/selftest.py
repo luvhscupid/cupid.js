@@ -5183,7 +5183,9 @@ class LiteralWalkTests(unittest.TestCase):
         return rd, wt
 
     def sh(self, cmd):
-        return subprocess.run(["bash", "-c", cmd], env=self.p.env, capture_output=True, text=True)
+        # shutil.which finds Git Bash on Windows; a bare "bash" there is System32's WSL launcher (CI found this)
+        return subprocess.run([shutil.which("bash") or "bash", "-c", cmd], env=self.p.env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
 
     def nxt(self):
         r = self.p.cupid("state", "next")
