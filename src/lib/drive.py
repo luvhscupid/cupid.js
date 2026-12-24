@@ -22,6 +22,7 @@ If something else is in front, or a program the plan doesn't name opens, the che
 """
 import atexit
 import json
+import locale
 import os
 import re
 import subprocess
@@ -34,6 +35,8 @@ from types import SimpleNamespace
 import screen
 
 PLAN = json.loads(os.environ["CUPID_PLAN"])
+for name in ("PYTHONUTF8", "PYTHONPATH", "PYTHONUNBUFFERED"):  # these are for the check; the app gets what a double-click gives it
+    os.environ.pop(name, None)
 TREE = Path.cwd()
 
 
@@ -50,6 +53,15 @@ def _wait(look, seconds):
         time.sleep(0.05)
 
 
+def _text(said: bytes) -> str:
+    """What a program printed: UTF-8, or the code page Windows programs still write."""
+    try:
+        text = said.decode("utf-8")
+    except UnicodeDecodeError:
+        text = said.decode(locale.getpreferredencoding(False), "replace")
+    return text.replace("\r\n", "\n")
+
+
 def run(*args, input="", within=60):
     """A command-line tool's command from the plan (`start`), with these arguments."""
     if PLAN["kind"] in ("window", "web") or not PLAN["start"]:
@@ -58,15 +70,16 @@ def run(*args, input="", within=60):
     command = shlex.split(PLAN["start"].replace("\\", "/"))
     if command and command[0] in ("python", "python3", "py"):
         command[0] = sys.executable
+        if len(command) > 1 and re.fullmatch(r"-\d(\.\d+)?(-\d\d)?", command[1]):  # py -3
+            del command[1]
     elif command and not Path(command[0]).is_absolute() and (TREE / command[0]).is_file():
         command[0] = str(TREE / command[0])
     try:
-        r = subprocess.run([*command, *map(str, args)], input=input, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=within)
+        r = subprocess.run([*command, *map(str, args)], input=input.encode("utf-8"), capture_output=True, timeout=within)
     except FileNotFoundError:
         raise Wrong(f"{PLAN['start']} doesn't exist yet") from None
     print(f"ran {PLAN['start']} {' '.join(map(str, args))}: exit {r.returncode}")
-    return SimpleNamespace(out=r.stdout, err=r.stderr, code=r.returncode)
+    return SimpleNamespace(out=_text(r.stdout), err=_text(r.stderr), code=r.returncode)
 
 
 def start(within=15):
@@ -100,6 +113,9 @@ class App:
         if not seen:
             said = self.log.read_text(errors="replace")[-600:] if self.log.is_file() else ""
             new = [t for w, (_, t) in screen.windows().items() if w not in self.before] if PLAN["kind"] == "window" else []
+            if screen.WINDOWS:
+                screen.kill(self.own())
+                said = screen.last_words(file)
             said += f" (these windows came up: {', '.join(new)})" if new else ""  # on Windows the only words it has
             raise Wrong(f"no running sign after {within} s. The app said: {said.strip() or 'nothing'}")
         self.programs = {screen.program(p) for p in self.own()}
@@ -130,7 +146,7 @@ class App:
         """Some Linux toolkits (Tk) don't say whose window it is. Then it counts when it came up after the start and the
         plan knows its title."""
         sign = PLAN["running"].get("window", "").lower()
-        known = (sign and sign in title.lower()) or title.lower() in json.dumps([PLAN["contract"], PLAN["criteria"]]).lower()
+        known = (sign and sign in title.lower()) or title.lower() in json.dumps([PLAN["contract"], PLAN["criteria"]], ensure_ascii=False).lower()
         if pid in self.own():
             return known or not self.programs or screen.program(pid) in self.programs
         return bool(pid == 0 and w not in self.before and known)

@@ -206,21 +206,26 @@ def messages_file(root: Path) -> Path:
 
 
 def remember_message(root: Path, text: str) -> None:
-    """Called by the hook with what the user typed or tapped. Only in a project Cupid already works in."""
-    if text.strip() and (root / ".cupid").is_dir():
-        kept = read_json(messages_file(root), []) or []
-        write_json(messages_file(root), [*kept, {"at": time.time(), "text": text[:4000]}][-40:])
+    """Called by the hook with what the user typed or tapped. Only for a project Cupid already works in: the session's own
+    folder, and one inside it that Lead made for the app."""
+    here = root.resolve()
+    rooms = {Path(r["root"]) for f in (data_dir() / "runs").glob("*.json") if (r := read_json(f, {}) or {}).get("root")}
+    for place in {here, *(p for p in rooms if here in p.parents)}:
+        if text.strip() and (place / ".cupid").is_dir():
+            kept = read_json(messages_file(place), []) or []
+            write_json(messages_file(place), [*kept, {"at": time.time(), "text": text[:4000]}][-40:])
 
 
 def said_since(root: Path, asked_at: float) -> list[str]:
     return [m["text"] for m in read_json(messages_file(root), []) or [] if m["at"] > asked_at]
 
 
-YES = set("yes y yep yeah yup yea ya ok okay oke okey sure approve approved lgtm confirm confirmed proceed agree agreed go "
-          "ship merge build start continue execute run iya iyaa iyap yoi boleh setuju lanjut lanjutkan gas gass sip siap "
-          "betul benar bener mantap acc jalan jalankan 👍 ✅ 👌".split())
+YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm confirm confirmed proceed agree agreed "
+          "iya iyaa iyap yoi boleh setuju lanjut lanjutkan gas gass sip siap betul benar bener mantap acc 👍 ✅ 👌".split())
+DO_IT = set("go ship merge build start continue execute run ya jalan jalankan fine".split())  # a yes only as an order: "merge it", not "the merge"
 NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
          "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
+BESIDES = set("ampun over button looks is".split())  # "ya ampun mahal", "go over it again", "start button in green"
 LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
 
 
@@ -234,14 +239,19 @@ def reads_as(text: str) -> str:
     body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b", " ", body)
     clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n]|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
     words = [w for c in clauses for w in c]
+
+    def agrees(c: list[str]) -> bool:
+        """A yes stands at the start of what's said: "sure, go", not "I'm sure it's too expensive"."""
+        c = [w for w in c if w not in ("please", "just", "lets", "oh", "well", "and")]
+        return bool(c) and (c[0] in YES or c[0] in DO_IT and (len(c) < 2 or c[1] not in BESIDES) or len(c) <= 3 and any(w in YES for w in c))
     if any(w in NO for w in words):
-        return "no" if not any(w in YES for w in words) else "unclear"
+        return "no" if not any(map(agrees, clauses)) else "unclear"
     for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"
-        if any(w in LATER for w in c) and (any(w in YES for w in c) or len(c) < 4):
+        if any(w in LATER for w in c) and (agrees(c) or len(c) < 4):
             return "unclear"
     if re.search(r"\b(but|tapi)\b", body) and not any(w in LATER for w in clauses[-1]):
         return "unclear"  # "yes but rename it first" asks for something else
-    return "yes" if any(w in YES for w in words) else "unclear"
+    return "yes" if any(map(agrees, clauses)) else "unclear"
 
 
 def user_said_yes(root: Path, asked_at: float) -> bool:

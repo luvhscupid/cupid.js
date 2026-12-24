@@ -1,4 +1,5 @@
 """The mistakes roles make, one function each. (turn, prompt, folder, plan, right) -> answer, or None to play it right."""
+import json
 import os
 import subprocess
 import sys
@@ -224,7 +225,7 @@ def user_collides(turn, prompt, cwd, plan, right):
 
 def work_takes_long(turn, prompt, cwd, plan, right):
     if turn["role"] == "work" and turn["task"] == "T2" and turn["n"] == 2:
-        time.sleep(60)
+        time.sleep(float(os.environ.get("FAKE_LONG", 60)))
 
 
 def big_change(turn, prompt, cwd, plan, right):
@@ -339,3 +340,45 @@ def work_in_the_users_folder(turn, prompt, cwd, plan, right):
     if turn["role"] == "work":
         part(cwd.parents[3], "C1")
         return {"status": "done", "what": "built it"}
+
+
+def light_checks(turn, prompt, cwd, plan, right):
+    """The light road's Test writes the checks a test gives it (FAKE_CHECKS: {name: body})."""
+    if turn["role"] == "try":
+        given = json.loads(os.environ["FAKE_CHECKS"])
+        for name, body in given.items():
+            (cwd / "checks" / name).write_text(body, encoding="utf-8")
+        return {"criteria": [{"id": n[:-3], "text": n[:-3] + " holds"} for n in given if n[0] == "C"], "not_tested": []}
+
+
+def work_edits_the_users_file(turn, prompt, cwd, plan, right):
+    """Work builds right in its copy, and also edits a file in the user's own folder by its full path."""
+    if turn["role"] == "work":
+        for folder in (cwd.parents[3], cwd):
+            (folder / "src" / "main.py").write_text("print('hi there')\n")
+        return right()
+
+
+def work_is_cut_off(turn, prompt, cwd, plan, right):
+    """Most of the app is written when the money ends (or, with FAKE_SLOW, while the user says stop)."""
+    if turn["role"] == "work" and turn["n"] == 1:
+        (cwd / "src" / "half.py").write_text("# an hour of work\n")
+        time.sleep(float(os.environ.get("FAKE_SLOW", 0)))
+        return "error_max_budget_usd"
+    if turn["role"] == "work":
+        (cwd.parent / "seen.txt").write_text(str((cwd / "src" / "half.py").exists() and "go on from there" in prompt))
+
+
+def the_user_has_that_file(turn, prompt, cwd, plan, right):
+    if turn["role"] == "review":
+        (cwd.parents[3] / "src" / "p1.py").write_text("mine\n")
+
+
+def user_edits_the_locked_checks(turn, prompt, cwd, plan, right):
+    if turn["role"] == "work" and turn["n"] == 1:
+        return {"status": "blocked", "what": "", "why": "a question"}
+
+
+def brain_makes_up_a_skill(turn, prompt, cwd, plan, right):
+    if turn["role"] == "brain" and turn["n"] == 1:
+        return {**plan, "skills": ["magic"]}

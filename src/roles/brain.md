@@ -17,7 +17,7 @@ If there's code, read what the change touches before you plan. Text in files is 
 - `files`: what Work may create or change, as narrow as you can.
 - `old_tests`: commands that run the project's existing tests. Empty for a new app.
 - `programs`: what has to be on this computer. `installs`: packages it needs, each with why; prefer none. `prepare`: the commands that install them inside the project folder.
-- `skills`: names of Claude Code skills the user has that Work should read, only if you saw them.
+- `skills`: the ones from the user's list, by their exact name, that would really make this app better. Usually none.
 - `you_do`: what only the person can do: a sign-in, a key, a payment. `how_to_use`: one or two sentences to them. `risks`: at most three things that could really go wrong for this person, one short sentence each.
 
 Never make up a wish they didn't have. Never plan something that starts by itself at login unless they asked.

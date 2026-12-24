@@ -17,7 +17,7 @@ sys.path[:0] = [str(HERE), str(Path(os.environ.get("CUPID_SRC") or HERE.parent /
 import screen  # noqa: E402
 from checks import Checks  # noqa: E402
 from roles import kill_tree  # noqa: E402
-from replays import CUPID, Project  # noqa: E402
+from replays import CUPID, Project, tried  # noqa: E402
 from slips import START, WINDOWS, start_file  # noqa: E402
 
 PYTHON = os.environ.get("APP_PYTHON") or (sys.executable if WINDOWS else "python3")
@@ -40,11 +40,11 @@ assert pathlib.Path("notes.txt").read_text(encoding="utf-8") == "Buy Milk 2\\n"
 '''
 
 
-def check(body, app=BOX, left=0, **plan):
+def check(body, app=BOX, left=0, command=BOX_COMMAND, **plan):
     """Run one check against an app, as the program does. Returns (passed, what it printed)."""
     tree, folder = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
     (tree / "box.py").write_text(app, encoding="utf-8")
-    start_file(tree, "box", BOX_COMMAND)
+    start_file(tree, "box", command)
     (folder / "C1.py").write_text(body, encoding="utf-8")
     got = Checks(folder).run(["C1"], tree, {**PLAN, **plan}, Path(tempfile.mkdtemp()), lambda: None)["C1"]
     there = [t for _, t in screen.windows().values() if t == "box"]
@@ -149,6 +149,16 @@ def an_older_copy_isnt_taken_for_the_new_one():
 def an_app_that_never_shows_up_fails_with_its_own_words():
     ok, said = check('import drive\ndrive.start(within=2)', app="raise SystemExit('port taken')")
     assert not ok and ("no running sign" if WINDOWS else "port taken") in said, said
+    if WINDOWS:  # pythonw has no words; a start file that keeps its black window does
+        ok, said = check('import drive\ndrive.start(within=2)', app="raise SystemExit('port taken')", command=f'"{PYTHON}" box.py')
+        assert not ok and "port taken" in said, said
+
+
+def a_black_window_next_to_the_app_is_no_stranger():
+    if not WINDOWS:
+        return "only Windows opens one"
+    ok, said = check(CORE, command=f'"{PYTHON}" box.py')
+    assert ok, said
 
 
 def a_cut_off_check_doesnt_leave_the_app():
@@ -231,6 +241,52 @@ app.enter(expecting="Notepad"); app.opened("Notepad"); app.gone("picker")''', ap
     assert ok, said
 
 
+def _light(files, checks, *args, again=False):
+    p = tried(files, checks, *args)
+    first = p.out
+    if again:
+        p.cupid("try", "--again")
+    app = p.record().get("app") or {"id": "none", "pids": []}
+    screen.kill(screen.processes_of(app["id"], set(app["pids"])))
+    return first, p.out
+
+
+def _box_files():
+    tree = Path(tempfile.mkdtemp())
+    start_file(tree, "box", BOX_COMMAND)
+    return {"box" + START: (tree / ("box" + START)).read_text(), "box.py": BOX}
+
+
+def a_second_window_of_the_app_can_be_checked():
+    """The plain message for wrong input. On the light road no plan names it."""
+    files = _box_files()
+    files["box.py"] = BOX.replace("def add(_):\n", "from tkinter import messagebox\ndef add(_):\n    if not e.get():\n        "
+                                  "messagebox.showinfo('Nothing to save', 'Type something first'); return\n")
+    out, _ = _light(files, {"C1.py": CORE, "C2.py": 'import drive\napp = drive.start(); app.window("box"); app.keys("enter"); app.window("Nothing to save")\n'},
+                    "--start", "box" + START, "--window", "box")
+    assert "Tried by" in out and "It's running" in out, out
+
+
+def a_window_with_the_apps_name_isnt_the_app():
+    """An editor or a folder window with the app's name in its title, as when the folder is called after the app."""
+    other = other_window("box - some editor")
+    try:
+        out, _ = _light(_box_files(), {"C1.py": CORE}, "--start", "box" + START, "--window", "box")
+    finally:
+        other.kill()
+    assert "It's running" in out, out
+
+
+def a_page_can_be_tried_again_after_the_hand_over():
+    """The copy that was started for the user has to be found and closed, on Windows by the port it listens on."""
+    tree = Path(tempfile.mkdtemp())
+    start_file(tree, "serve", f'"{PYTHON}" -m http.server 8767 --bind 127.0.0.1' if WINDOWS else f"{PYTHON} -m http.server 8767 --bind 127.0.0.1")
+    first, second = _light({"serve" + START: (tree / ("serve" + START)).read_text(), "index.html": "<!doctype html><html>hello</html>"},
+                           {"C1.py": 'import drive\napp = drive.start(); assert "hello" in app.page("/")\n'}, "--start", "serve" + START,
+                           "--url", "http://127.0.0.1:8767/", again=True)
+    assert "It's running" in first and "It's running" in second, (first, second)
+
+
 def the_whole_road_ends_with_a_running_app():
     """Empty folder, plan, one yes, built, tried with real keys, merged, and left running after the command is gone."""
     p = Project(1, "box_app", git=False)
@@ -264,7 +320,7 @@ def main():
     """Each test in a process of its own, so one that hangs is cut off, named, and doesn't take the rest with it."""
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     names = [n for n, f in globals().items() if callable(f) and getattr(f, "__module__", "") == "__main__" and n[0] != "_"
-             and n not in ("check", "other_window", "main") and f.__class__.__name__ == "function"]
+             and n not in ("check", "other_window", "main", "tried") and f.__class__.__name__ == "function"]
     if len(sys.argv) == 3 and sys.argv[1] == "--one":
         why = globals()[sys.argv[2]]()
         print(f"SKIP  {sys.argv[2]}: {why}" if why else f"pass  {sys.argv[2]}")

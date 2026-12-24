@@ -261,6 +261,21 @@ def start(file: Path, app_id: str, log: Path, minimized: bool = False) -> int:
                                 start_new_session=True, env={**env, MARK: app_id}).pid
 
 
+def last_words(file: Path) -> str:
+    """Windows keeps nothing of what a double-clicked file printed. When it didn't start, run it once more, unseen, and listen."""
+    if not WINDOWS or file.suffix.lower() not in (".cmd", ".bat"):
+        return ""
+    with tempfile.TemporaryFile() as out:
+        p, pids = subprocess.Popen(["cmd", "/c", str(file)], cwd=file.parent, stdin=subprocess.DEVNULL, stdout=out, stderr=out, **NO_CONSOLE), set()
+        end = time.monotonic() + 6
+        while p.poll() is None and time.monotonic() < end:
+            pids |= processes_of("", {p.pid})
+            time.sleep(0.1)
+        kill(processes_of("", pids | {p.pid}))
+        out.seek(0)
+        return out.read().decode("utf-8", "replace").strip()[-600:]
+
+
 def processes_of(app_id: str, known: set[int]) -> set[int]:
     """The app's living processes: on Linux those carrying its mark, on Windows the known ones and their children
     (call it now and then while the app runs, so a launcher that ends early doesn't lose its children)."""
@@ -298,6 +313,16 @@ def born(pid: int) -> int:
     ok = kernel32.GetProcessTimes(handle, *map(ctypes.byref, times))
     kernel32.CloseHandle(handle)
     return (times[0].dwHighDateTime << 32 | times[0].dwLowDateTime) if ok else 0
+
+
+def serving(url: str) -> set[int]:
+    """Windows: the process that listens on this address's port. Explorer started it, so nobody else can say its number."""
+    port = re.search(r":(\d+)", url.split("//")[-1])
+    if not WINDOWS or not port:
+        return set()
+    lines = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", **NO_CONSOLE).stdout.splitlines()
+    # local address, foreign address with port 0 when it listens (the word for that is translated), ..., the process
+    return {int(c[-1]) for c in map(str.split, lines) if len(c) > 3 and c[1].endswith(":" + port.group(1)) and c[2].endswith(":0") and c[-1].isdigit()}
 
 
 def program(pid: int) -> str:

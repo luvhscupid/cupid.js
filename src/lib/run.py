@@ -19,7 +19,7 @@ from pathlib import Path
 import screen
 import tools
 from checks import Checks, run_command
-from plan import SCHEMA, allowed, has_code, machine, plan_hash, problems, show, tracked_files
+from plan import SCHEMA, allowed, has_code, machine, plan_hash, problems, show, skills_here, tracked_files
 from roles import CHECKS_ANSWER, REPAIR_ANSWER, REVIEW_ANSWER, WORK_ANSWER, Team
 from store import (PLUGIN, WINDOWS, Stop, cap, cupid_dir, git, git_ok, head, identity, load_record, remove_tree, save_record,
                    said_since, settings, user_said_yes, write_json, write_text)
@@ -110,6 +110,8 @@ class Run:
         self.save(state="planning", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False)
         facts = (f"Computer: {'Windows' if WINDOWS else 'Linux'}. Project folder: {self.root}\n{machine()}\n"
                  f"{'The project has code. Read what the change touches before you plan.' if has_code(self.root) else 'The folder has no code yet: this is a new app.'}\n")
+        skills = [f"- {name}: {what}" for name, (_, what) in skills_here(self.root).items()][:40]
+        facts += "The user's Claude Code skills:\n" + "\n".join(skills) + "\n" if skills else ""
         ask = f"{facts}\nWhat the user wants, from Lead:\n{words}\n"
         if change:
             ask = f"{facts}\nThe current plan:\n{json.dumps(self.plan, indent=1)}\n\nWhat has to change, from Lead:\n{words}\n" \
@@ -170,6 +172,17 @@ class Run:
             bad.append("standin/ is empty: make the smallest fake of the app that passes the checks, so we know they can pass")
         return bad
 
+    def new_checks(self) -> str:
+        """The locked checks were touched. The plan is still the one with the user's yes, so Test writes its checks again."""
+        for name in ("checks", "standin"):
+            remove_tree(self.folder / "test" / name)
+            (self.folder / "test" / name).mkdir()
+        gaps = self._write_checks(False)
+        if gaps:
+            raise Stop("Test can't check this plan any more: " + listed(gaps), "Shall I plan it differently?", "checks")
+        self.save(locked="", checks_hash=self.checks.hash())
+        return self.build()
+
     # ------------------------------------------------------------ building
 
     def build(self, fix: str = "") -> str:
@@ -198,6 +211,7 @@ class Run:
         if not head(self.root):
             git(self.root, "add", "-A", "--", ".", *NOT_CODE)
             git(self.root, *identity(self.root), "commit", "-q", "--allow-empty", "-m", "Start")
+        self._ask_about_strayed()
         status = git(self.root, "status", "--porcelain", "-uall", check=False).splitlines()
         # git() strips the first line's leading space, so split instead of slicing; new files matter only where the plan writes
         loose = [ln.split(maxsplit=1)[1] for ln in status if not ln.startswith("??") or allowed(ln[3:], self.plan)]
@@ -224,10 +238,10 @@ class Run:
         if self.rec.get("locked"):
             if self.checks.hash() != self.rec["locked"]:
                 raise Stop("The checks were changed after they were locked, and not by Test. I won't judge the app with them.",
-                           "Shall I make the plan and its checks again?", "tampered")
+                           "Shall I have Test write them again?", "tampered")
             return
         if self.rec["checks_hash"] and self.checks.hash() != self.rec["checks_hash"]:
-            raise Stop("The checks aren't the ones that belong to the plan you saw.", "Shall I make the plan again?", "tampered")
+            raise Stop("The checks aren't the ones that belong to the plan you saw.", "Shall I have Test write them again?", "tampered")
         for n in range(TRIES + 1):
             bad = self._check_problems() or self._prove()
             if not bad:
@@ -317,8 +331,8 @@ class Run:
     def _work(self, what: str, title: str, task: str = "") -> bool:
         """One turn of Work, committed by the program. Returns whether anything changed."""
         criteria = "\n".join(f"- {c['id']}: {c['text']}" for c in self.plan["criteria"])
-        skills = [str(p) for s in self.plan["skills"] for p in (self.root / ".claude" / "skills" / s / "SKILL.md",
-                                                               Path.home() / ".claude" / "skills" / s / "SKILL.md") if p.is_file()]
+        here = skills_here(self.root)
+        skills = [str(here[s][0]) for s in self.plan["skills"] if s in here]
         prompt = (f"Your folder, and the only place you write: {self.wt}. It's a copy; the user's own project around it isn't yours.\n"
                   f"{self.plan['name']}: {self.plan['summary']}\nHow it's started: {self.plan['start'] or 'it is not started by itself'}\n"
                   f"{CMD_START if WINDOWS and self.plan['kind'] in ('window', 'web') else ''}"
@@ -327,9 +341,16 @@ class Run:
                   + "\n- ".join(self.plan["contract"] or ["none"]) + f"\nYou may create or change only: {', '.join(self.plan['files'])}\n"
                   f"Not in this version: {'; '.join(self.plan['not_now']) or 'nothing'}\n"
                   + (f"Read first: {', '.join(skills)}\n" if skills else "") + f"\n{what}")
-        loose = self._loose()
-        answer, session = self.team.ask("work", "work", prompt, self.wt, WORK_ANSWER, "Read,Glob,Grep,Write,Edit,Bash", writes=True,
-                                        commands=True, session=self.rec.get("session", ""))
+        loose = self._loose() | self._touched()
+        if self.rec.pop("unfinished", None):
+            prompt += "\n\nYou were cut off in the middle of this. What you had written is in your folder: go on from there."
+        try:
+            answer, session = self.team.ask("work", "work", prompt, self.wt, WORK_ANSWER, "Read,Glob,Grep,Write,Edit,Bash", writes=True,
+                                            commands=True, session=self.rec.get("session", ""))
+        except Stop:  # the money ended, or the user said stop: what's there is paid for
+            self._bring_home(loose)
+            self.save(unfinished=self._commit(f"Unfinished: {title}"))
+            raise
         self.save(session=session)
         self._bring_home(loose)
         changed = self._commit(title, task)
@@ -353,6 +374,29 @@ class Run:
                 (self.wt / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(kept, self.wt / f)
             self.say(f"Work wrote {f} in your own folder; I moved it to its copy")
+        touched = self._touched() - before
+        if touched:  # theirs to decide: it could be the user's own edit from this very moment
+            self.save(strayed=sorted(touched | set(self.rec.get("strayed", []))))
+
+    def _touched(self) -> set[str]:
+        """Files the project already has, with changes nobody committed."""
+        return set(git(self.root, "diff", "--name-only", "HEAD", check=False).splitlines())
+
+    def _ask_about_strayed(self) -> None:
+        still = sorted(self._touched() & set(self.rec.get("strayed", [])))
+        if still:
+            raise Stop(f"While Work was building, {', '.join(still)} changed in your own folder too. Work was meant to change only its copy, so "
+                       "that's most likely its doing, unless you edited it just now. It's in the way of the merge.",
+                       f"Shall I put those changes aside (kept in {self.folder / 'strayed'}) and go on?", "strayed")
+
+    def put_aside(self) -> None:
+        for f in sorted(self._touched() & set(self.rec.get("strayed", []))):
+            kept = self.folder / "strayed" / f
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            if (self.root / f).exists():
+                shutil.copy2(self.root / f, kept)
+            git(self.root, "checkout", "HEAD", "--", f)
+        self.save(strayed=[])
 
     def _executable(self, tree: Path) -> None:
         start = tree / self.plan["start"]
@@ -450,7 +494,7 @@ class Run:
         wrong = self.prepare(tree)
         for n, cmd in enumerate(self.plan["old_tests"]):
             got = run_command(cmd, tree, self.folder / "out" / "gate" / f"old-{n + 1}.txt", self.tick)
-            wrong += [] if got["ok"] else [f"a test the project already had fails now, `{cmd}`:\n{got['tail']}"]
+            wrong += [] if got["ok"] else [f"a test the project already had fails now, `{cmd}`:\n{got['tail']}\nAll of it: {got['log']}"]
         shown = self.checks.on_screen(self.plan)
         wrong += self._failing([c for c in self.checks.ids if c not in shown], tree, "gate")
         if shown and not wrong:
@@ -484,7 +528,7 @@ class Run:
         parts = [f"the part \"{title}\" ({i})" for i, title in tasks] if lines > BIG and len(tasks) > 1 and not earlier else ["the whole change"]
         diff = self.folder / "out" / "change.diff"
         write_text(diff, git(self.wt, "diff", base, commit) + "\n")
-        pictures = sorted((self.folder / "out" / "gate").glob("*.png"))[:6]
+        pictures = [p for p in sorted((self.folder / "out" / "gate").glob("*.png")) if p.read_bytes()[:4] == b"\x89PNG"][-6:]
         looks: list[dict] = []
         tree, found = self.tree(commit, "review"), {"faults": [], "extra_code": [], "not_tested": [], "read": []}
         for part in parts:
@@ -549,9 +593,15 @@ class Run:
             raise Stop("It passes every check, but this isn't covered by your yes:\n- " + "\n- ".join(points), "Shall I merge it like this?", "merge")
 
     def _merge(self, commit: str) -> None:
+        self._ask_about_strayed()
+        added = git(self.wt, "diff", "--name-only", "--diff-filter=A", self._base(commit), commit).splitlines()
+        theirs = [f for f in added if (self.root / f).exists()]  # git would write over it without a word when it's an ignored file
+        if theirs:
+            raise Stop(f"It passes, but you have a {theirs[0]} of your own, which isn't in git, exactly where a new file has to go. I won't write over it.",
+                       "Can you move or rename it, and then say go on?", "retry")
         ok, text = git_ok(self.root, "merge", "--ff-only", commit)
         if not ok:
-            raise Stop(f"It passes, but git couldn't merge it into `{self.rec['onto']}`: {text[:400]}", "Shall I try again?", "merge")
+            raise Stop(f"It passes, but git couldn't merge it into `{self.rec['onto']}`: {text[:400]}", "Shall I try again?", "retry")
         self.say(f"merged into {self.rec['onto']}")
         self.drop(self.wt)
         git(self.root, "branch", "-D", self.rec["branch"], check=False)
@@ -595,10 +645,12 @@ class Run:
             time.sleep(0.1)
         if seen and title:
             pids |= {p for w, (p, t) in screen.windows().items() if w not in before and title in t.lower()}
+        if seen and self.plan["running"].get("url"):
+            pids |= screen.serving(self.plan["running"]["url"])
         pids = sorted(screen.processes_of(app_id, pids))
         self.save(app={"id": app_id, "pids": pids, "born": [screen.born(p) for p in pids]})
-        return {"running": seen, "why": "" if seen else "it didn't show its running sign within 20 s"
-                + (f". It said: {log.read_text(errors='replace').strip()[-400:]}" if log.is_file() and log.stat().st_size else "")}
+        said = "" if seen else screen.last_words(file) or (log.read_text(errors="replace").strip()[-400:] if log.is_file() else "")
+        return {"running": seen, "why": "" if seen else "it didn't show its running sign within 20 s" + (f". It said: {said}" if said else "")}
 
     def _result(self, hand: dict, review: dict, minutes: int) -> str:
         """What Lead tells the user. Every line comes from something this process did or saw."""
@@ -626,6 +678,9 @@ class Run:
                              ("Went without", self.rec.get("without") or [])):
             if items:
                 out.append(f"{label}: " + listed(items))
+        pictures = [str(p) for c in self.checks.ids for p in sorted((self.folder / "out" / "gate").glob(f"{c}-*.png"))[-1:]]
+        if pictures:
+            out.append("Only Test has looked at it so far. Look at these pictures yourself, as the user would, before you say it looks right: " + ", ".join(pictures))
         out.append(f"The roles used ${self.rec.get('spent', 0):.2f} at list price in {self.rec.get('calls', 0)} calls; building took {minutes} minutes. "
                    "That leaves out this chat itself.")
         text = "\n".join(out)
@@ -648,7 +703,7 @@ def new_run(root: Path, words: str) -> dict:
     slug = "-".join(re.findall(r"[a-z0-9]+", words.lower())[:4]) or "run"
     (runs / f"{number:03d}-{slug}").mkdir()
     old = load_record(root)
-    return {"run": f"{number:03d}-{slug}", "limit": cap(root), "spent": 0, "app": old.get("app")}
+    return {"run": f"{number:03d}-{slug}", "root": str(root), "limit": cap(root), "spent": 0, "app": old.get("app")}
 
 
 def guarded(run: Run, work) -> str:
@@ -713,6 +768,10 @@ def cmd_go(root: Path, fix: bool) -> str:
                    "If they want something changed: cupid plan --change" + (" or cupid go --fix." if state == "asking" else "."))
     if state == "asking" and rec["kind"] == "merge":
         rec["accepted"] = rec["points"]
+    if state == "asking" and rec["kind"] == "strayed":
+        run.put_aside()
+    if state == "asking" and rec["kind"] == "tampered":
+        return guarded(run, run.new_checks)
     if state == "asking" and rec["kind"] == "money":
         rec["limit"] = run.team.limit = round(rec["limit"] + cap(root), 2)
     return guarded(run, run.build)
@@ -755,8 +814,9 @@ def cmd_status(root: Path) -> str:
     state = {"planning": "planning", "planned": "the plan waits for the user's yes", "building": "building", "asking": "waiting for the user",
              "done": "done", "dropped": "ended without merging",
              "trying": "trying the app", "tried": "tried, on the light road"}[rec["state"]]
-    if rec["state"] in ("planning", "building") and not alive(root):
-        state = "it was cut off. `cupid go` carries on where it was" if rec["state"] == "building" else "planning was cut off. Start it again"
+    if rec["state"] in ("planning", "building", "trying") and not alive(root):
+        state = {"building": "it was cut off. `cupid go` carries on where it was", "planning": "planning was cut off. Start it again",
+                 "trying": "the try was cut off. " + ("`cupid try --again` starts it again" if rec.get("locked") else "Start it again")}[rec["state"]]
     now = root / ".cupid" / "now.txt"
     return f"{rec['run']}: {state}. ${rec.get('spent', 0):.2f} of ${rec['limit']:.2f} used.\n" + (now.read_text(encoding="utf-8") if now.is_file() else "") \
         + (f"{rec.get('said', '')}\nQuestion: {rec['question']}" if rec["state"] == "asking" and rec.get("question") else "")

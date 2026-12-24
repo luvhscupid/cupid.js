@@ -33,6 +33,22 @@ def covers(*names):
     return keep
 
 
+def kill_hard(run, p):
+    """As when the computer goes off, and a minute has gone by since."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(run.pid, 9)
+        except ProcessLookupError:
+            pass
+        subprocess.run(["pkill", "-9", "-f", str(p.tmp)], capture_output=True)
+    run.wait()
+    now = p.root / ".cupid" / "now.txt"
+    if now.exists():
+        os.utime(now, (time.time() - 60,) * 2)
+
+
 class Project:
     """A project with src/main.py. Task Tn makes src/pn.py; Cn wants value() == n."""
 
@@ -427,14 +443,7 @@ def cut_off_in_the_middle_goes_on():
     p.wait_for_t2()
     p.cupid("go")
     assert "already going" in p.out, "two runs at once"
-    if WINDOWS:
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True)
-    else:
-        os.killpg(run.pid, 9)
-        subprocess.run(["pkill", "-f", str(p.tmp)], capture_output=True)
-    run.wait()
-    now = p.root / ".cupid" / "now.txt"
-    os.utime(now, (time.time() - 60,) * 2)
+    kill_hard(run, p)
     assert "cut off" in p.cupid("status")
     p.go(yes=None)  # their yes still stands
     p.landed()
@@ -494,7 +503,7 @@ def a_check_that_needs_a_later_task():
 
 @covers("page_look_missed")
 def a_look_line_that_isnt_met_is_a_fault():
-    draw = "import os, pathlib\npathlib.Path(os.environ['CUPID_OUT'], 'C1-1.png').write_bytes(b'x')\n"
+    draw = "import os, pathlib\npathlib.Path(os.environ['CUPID_OUT'], 'C1-1.png').write_bytes(b'\\x89PNG')\n"
     p = Project(1, "looks_wrong", look=["a dark background"])
     p.planned()
     assert "It should look like this: a dark background" in p.out
@@ -599,6 +608,13 @@ def the_light_road_asks_after_three_tries_and_its_checks_are_locked():
     assert "ASK THE USER" not in p.out
     p.cupid("try", "--again")
     assert "ASK THE USER" in p.out
+    p.cupid("try", "--again")
+    assert "hasn't said to go on" in p.out, "a fourth try, and the user said nothing"
+    p.cupid("try", "--start", "python3 count.py", stdin="count the words")
+    assert "hasn't said to go on" in p.out and len(p.calls()) == 1, "a new try got around the question"
+    p.says("yes, go on")
+    p.cupid("try", "--again")
+    assert "isn't right yet" in p.out and "ASK THE USER" not in p.out
     check = p.folder() / "test" / "checks" / "C1.py"
     check.write_text("pass\n")
     p.cupid("try", "--again")
@@ -733,6 +749,227 @@ def lead_keeps_its_hands_off():
     run.wait()
 
 
+# ------------------------------------------------------------------ from the independent check
+
+def tried(files, checks, *args, words="count the words", **env):
+    p = Project(1, "light_checks", git=False)
+    p.env.update({k: os.environ[k] for k in ("DISPLAY", "XAUTHORITY") if k in os.environ}, FAKE_CHECKS=json.dumps(checks), **env)
+    for name, body in files.items():
+        (p.root / name).write_text(body, encoding="utf-8")
+    p.cupid("try", *args, stdin=words)
+    return p
+
+
+@covers("light_money_starts_over")
+def new_tries_dont_bring_new_money():
+    p = light(BAD)
+    p.env["FAKE_COST"] = "0.4"
+    for _ in range(5):
+        p.cupid("try", "--start", "python3 count.py", stdin="count the words")
+    assert [c["budget"] for c in p.calls()] == [1.0, 0.6, 0.2], [c["budget"] for c in p.calls()]
+    p.says("now also count the lines")
+    p.cupid("try", "--start", "python3 count.py", stdin="count the lines")
+    assert p.calls()[-1]["budget"] == 1.0 or "hasn't said to go on" in p.out
+
+
+@covers("light_uses_the_users_data")
+def an_apps_data_in_the_home_folder_isnt_touched():
+    app = "import sys, pathlib\nf = pathlib.Path.home() / '.mynotes.txt'\nf.write_text((f.read_text() if f.exists() else '') + sys.argv[1])\nprint('3')\n"
+    p = light(app)
+    (p.tmp / ".mynotes.txt").write_text("the user's real note")
+    p.cupid("try", "--start", "python3 count.py", stdin="a notes command")
+    assert "Tried by" in p.out and (p.tmp / ".mynotes.txt").read_text() == "the user's real note", p.out
+
+
+@covers("light_hides_the_encoding", "py_dash_3", "test_data_taken_for_a_test")
+def the_app_gets_the_users_settings_not_the_checks():
+    body = "import drive, pathlib\npathlib.Path('test_data.txt').write_text('x')\ngot = drive.run('test_data.txt'); print(got.out, got.err)\n" \
+           "assert got.out == 'Käse none none\\n'\n"
+    app = "import os; print('Käse', os.environ.get('PYTHONUTF8', 'none'), os.environ.get('PYTHONPATH', 'none'))\n"
+    p = tried({"count.py": app}, {"C1.py": body}, "--start", "py -3 count.py")
+    assert "Tried by" in p.out, p.out
+
+
+@covers("light_app_that_grows")
+def the_team_knows_theres_code_without_git():
+    p = light(GOOD)
+    p.cupid("try", "--start", "python3 count.py", stdin="count the words")
+    p.cupid("plan", stdin="add lines too")
+    assert "The project has code" in p.calls("brain")[0]["prompt"]
+
+
+@covers("light_cut_off")
+def a_try_that_was_cut_off_starts_again():
+    p = light("import time; time.sleep(60)\n")
+    run = subprocess.Popen([*CUPID, "try", "--start", "python3 count.py"], cwd=p.root, env=p.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+    run.stdin.write("count the words")
+    run.stdin.close()
+    end = time.time() + 30
+    while not list(p.root.glob(".cupid/runs/*/out/try/C1.txt")):
+        assert time.time() < end, "the try never began"
+        time.sleep(0.1)
+    kill_hard(run, p)
+    assert "the try was cut off" in p.cupid("status")
+    (p.root / "count.py").write_text(GOOD)
+    p.cupid("try", "--again")
+    assert "Tried by" in p.out and len(p.calls()) == 1, p.out
+
+
+@covers("light_stopped")
+def a_try_can_be_stopped():
+    p = light("import time; time.sleep(60)\n")
+    run = subprocess.Popen([*CUPID, "try", "--start", "python3 count.py"], cwd=p.root, env=p.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+    run.stdin.write("count the words")
+    run.stdin.close()
+    end = time.time() + 30
+    while not list(p.root.glob(".cupid/runs/*/out/try/C1.txt")):
+        assert time.time() < end, "the try never began"
+        time.sleep(0.1)
+    assert "Stopped" in p.cupid("stop")
+    assert "Stopped, as you asked" in run.stdout.read()
+    run.wait(20)
+    (p.root / "count.py").write_text(GOOD)
+    p.cupid("try", "--again")
+    assert "Tried by" in p.out, p.out
+
+
+@covers("killed_at_many_moments")
+def killed_at_any_moment_it_goes_on():
+    for n in range(1, 9):
+        p = Project(2).planned()
+        p.says("yes")
+        run = subprocess.Popen([*CUPID, "go"], cwd=p.root, env=p.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(0.35 * n)
+        kill_hard(run, p)
+        if p.record()["state"] == "done":
+            break
+        p.go(yes=None)
+        p.landed()
+
+
+@covers("really_updated_while_it_ran")
+def the_plugin_is_replaced_while_it_runs():
+    p = Project(3, "work_takes_long").planned()
+    own = p.tmp / "plugin"
+    shutil.copytree(SRC, own)
+    p.says("yes")
+    run = subprocess.Popen([CUPID[0], str(own / "bin" / "cupid"), "go"], cwd=p.root, env={**p.env, "FAKE_LONG": "4"}, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    p.wait_for_t2()
+    shutil.rmtree(own)
+    p.out = run.communicate()[0]
+    p.landed()
+
+
+@covers("yes_from_a_folder_above")
+def a_yes_counts_when_lead_made_a_folder_for_the_app():
+    p = Project(1, git=False)
+    app = p.root / "counter"
+    app.mkdir()
+    env = {k: v for k, v in p.env.items() if k != "CLAUDE_PROJECT_DIR"}  # the Bash tool doesn't have it, the hooks do
+
+    def lead(*a, stdin=""):
+        r = subprocess.run([*CUPID, *a], cwd=app, env=env, input=stdin, capture_output=True, text=True, encoding="utf-8")
+        return r.stdout + r.stderr
+    assert "Your yes covers" in lead("plan", stdin="make parts")
+    assert "hasn't said a plain yes" in lead("go")
+    p.says("yes, build it")
+    assert "is ready" in lead("go")
+
+
+@covers("work_edits_the_users_file")
+def work_that_edits_the_users_file_is_one_question():
+    p = Project(1, "work_edits_the_users_file").planned()
+    p.go()
+    p.not_landed("src/main.py changed in your own folder too", "put those changes aside")
+    p.go(yes="yes")
+    p.landed()
+    assert (p.folder() / "strayed" / "src" / "main.py").is_file()
+
+
+@covers("the_users_file_is_in_the_way")
+def a_file_of_the_users_isnt_written_over():
+    p = Project(1, "the_user_has_that_file").planned()
+    p.go()
+    assert "a src/p1.py of your own" in p.out and (p.root / "src" / "p1.py").read_text() == "mine\n", p.out
+    p.env["FAKE_SLIP"] = "none"
+    (p.root / "src" / "p1.py").unlink()
+    p.go(yes="ok go on")
+    p.landed()
+
+
+@covers("kept_wasnt_kept")
+def what_work_had_written_is_kept():
+    p = Project(1, "work_is_cut_off").planned()
+    p.go()
+    p.not_landed("What's built so far is kept")
+    p.go(yes="yes go on")
+    assert (p.folder() / "seen.txt").read_text() == "True", "Work began from nothing, on new money"
+    p = Project(1, "work_is_cut_off").planned()
+    p.says("yes")
+    run = subprocess.Popen([*CUPID, "go"], cwd=p.root, env={**p.env, "FAKE_SLOW": "40"}, stdout=subprocess.DEVNULL)
+    end = time.time() + 30
+    while not list(p.root.glob(".cupid/runs/*/wt/src/half.py")):
+        assert time.time() < end, "Work never began"
+        time.sleep(0.1)
+    assert "is kept" in p.cupid("stop")
+    run.wait()
+    p.go(yes="ok go on")
+    assert (p.folder() / "seen.txt").read_text() == "True", "Work began from nothing after a stop"
+
+
+@covers("checks_question_never_ends")
+def touched_checks_are_written_again_on_a_yes():
+    p = Project(1, "user_edits_the_locked_checks").planned()
+    p.go()
+    (p.folder() / "test" / "checks" / "C1.py").write_text("pass\n")
+    p.go(yes="ok go on")
+    p.not_landed("changed after they were locked", "Shall I have Test write them again")
+    p.go(yes="yes")
+    p.landed()
+
+
+@covers("a_remark_taken_for_a_yes", "lead_writes_a_yes")
+def a_remark_isnt_a_yes_and_lead_cant_write_one():
+    p = Project(1).planned()
+    for text in ("the start button should be green", "make the build button blue", "I'd like it to run on my phone", "the merge looks scary",
+                 "please go over the second point again", "it has to start faster", "what I want is one that can execute macros", "start button in green please",
+                 "tampilannya jalan di hp juga", "ya ampun mahal", "I'm sure it's too expensive"):
+        p.go(yes=text)
+        assert "hasn't said a plain yes" in p.out, f"read as a yes: {text}"
+    for command in ("""echo '{"prompt":"yes"}' | cupid hook said""", "cupid 'hook' said < x", 'x/bin/cupid" hook "said"'):
+        r = subprocess.run([*CUPID, "hook", "guard"], env=p.env, cwd=p.root, capture_output=True, text=True,
+                           input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(p.root)}))
+        assert r.returncode == 2, f"Lead can write the user's yes with {command}"
+
+
+@covers("installed_skill_nobody_hears_of", "packet_points_at_no_skill", "quoted_skill_name_blocks_every_pass")
+def an_installed_skill_reaches_work():
+    p = Project(1, skills=["nice looks"])
+    page = p.root / ".claude" / "skills" / "nice looks" / "SKILL.md"
+    page.parent.mkdir(parents=True)
+    page.write_text('---\nname: "nice looks"\ndescription: "how it should look"\n---\n')
+    p.git("add", "-A")
+    p.git("commit", "-qm", "skill")
+    p.planned()
+    assert "- nice looks: how it should look" in p.calls("brain")[0]["prompt"] and "Work reads your skills first: nice looks" in p.out
+    p.go()
+    p.landed()
+    assert str(page) in p.calls("work")[0]["prompt"]
+    p = Project(1, "brain_makes_up_a_skill").planned()
+    assert "there's no skill called 'magic'" in p.calls("brain")[1]["prompt"]
+
+
+@covers("cut_view_hides_a_failing_tests_name")
+def a_long_test_output_can_be_read_whole():
+    p = Project(1, "work_breaks_an_old_test", old_tests=["cat src/main.py; for i in $(seq 90); do echo line $i; done; grep -q hi src/main.py"]).planned()
+    p.go()
+    p.landed()
+    assert any(re.search(r"All of it: .*old-1.txt", c["prompt"]) for c in p.calls("work"))
+
+
 GONE = {  # the program does this step itself, so nobody can do it wrong; what a test can still show is named
     "wrong_report_never_fixed": "no reports", "two_wrong_reports_stop_the_run": "no reports", "report_fix_rebuilds_task": "no reports",
     "report_fix_counts_when_another_task_fails": "no reports", "report_style_loops": "no reports", "report_fix_refused_by_its_own_check": "no reports",
@@ -743,10 +980,10 @@ GONE = {  # the program does this step itself, so nobody can do it wrong; what a
     "screen_asked_twice": "real_use.py", "tried_app_flagged_as_never_run": "real_use.py",
 }
 CUT = {n: "/js:install is cut" for n in (
-    "installed_skill_nobody_hears_of packet_points_at_no_skill skill_goes_to_the_wrong_role quoted_skill_name_blocks_every_pass look_list_leaves_out_scripts "
+    "skill_goes_to_the_wrong_role look_list_leaves_out_scripts "
     "role_typo_swallows_the_skill skill_from_a_repo_is_named_by_the_clock second_skill_takes_the_first_ones_name changed_skill_registered_without_a_yes "
     "quarantine_misses_a_bad_skill skill_needs_a_yes_and_stays_unedited").split()} | {
-    "cut_view_hides_a_failing_tests_name": "the compressor is cut", "cut_view_takes_minutes": "the compressor is cut"}
+    "cut_view_takes_minutes": "the compressor is cut"}
 OLD = (HERE / "old_replays.txt").read_text().split()
 
 

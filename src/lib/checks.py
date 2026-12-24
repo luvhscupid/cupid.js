@@ -28,7 +28,18 @@ PASS_ON = re.compile(r"PATH|PATHEXT|HOME|USER(NAME|PROFILE|DOMAIN)?|LOGNAME|SHEL
 BYPASS = re.compile(r"xdotool|ydotool|wtype|xdg-open|gtk-launch|gio open|SendKeys|SendInput|keybd_event|mouse_event|pyautogui|"
                     r"pynput|startfile|ShellExecute|Start-Process|webbrowser|explorer(\.exe)?\b|osascript|^\s*(import|from) screen\b|"
                     r"os\.system|os\.popen", re.I | re.M)
-WORK_TEST = re.compile(r"(^|[\"'/\\ ])(tests?[/\\][\w./\\-]+|test_\w+\.\w+|[\w-]+[._-](test|spec)s?\.\w+)")
+WORK_TEST = re.compile(r"(^|[\"'/\\ ])(tests?[/\\][\w./\\-]+|test_\w+\.(?:py|m?js|tsx?|go|rb|rs|sh|ps1|lua|php)\b|[\w-]+[._-](test|spec)s?\.\w+)")
+
+
+def own_home(home: Path) -> dict:
+    """An empty home for the app while it's tried, so it can't write into the user's own notes or settings. What's installed there is
+    still found. (An app that asks Windows for %APPDATA% still gets the real one: programs and the Start menu live there.)"""
+    home.mkdir()
+    real, env = Path.home(), {"HOME": str(home), "USERPROFILE": str(home)}
+    for name, place in (("XAUTHORITY", ".Xauthority"), ("PYTHONUSERBASE", ".local"), ("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
+        if name not in os.environ and (real / place).exists() and (name != "PYTHONUSERBASE" or os.name != "nt"):
+            env[name] = str(real / place)
+    return env
 
 
 class Fresh:
@@ -123,10 +134,12 @@ class Checks:
             env = {k: v for k, v in os.environ.items() if PASS_ON.fullmatch(k)}
             env.update(CUPID_PLAN=json.dumps(plan), CUPID_OUT=str(out), PYTHONPATH=tmp, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                        PYTHONUNBUFFERED="1")
+            env.update(own_home(Path(keep) / "home"))
             # A window app is also started minimized on Windows: that's how a shortcut or the taskbar may start it,
             # and it's how the first real app broke.
             screen_ids, starts = self.on_screen(plan), ["normal", "minimized"] if os.name == "nt" else ["normal"]
-            fresh = Fresh(tree, Path(keep))
+            (Path(keep) / "files").mkdir()
+            fresh = Fresh(tree, Path(keep) / "files")
             for c in ids:
                 for how in starts if c in screen_ids else ["normal"]:
                     results[c] = self._one(c, how, Path(tmp), tree, env, out, tick)

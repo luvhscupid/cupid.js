@@ -1,6 +1,7 @@
 """The plan: the form Brain fills in, what the program checks before the user sees it, and how the user sees it."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ from pathlib import Path
 
 import screen
 import tools
-from store import WINDOWS, cap, git, head, model_for, sha
+from store import WINDOWS, cap, claude_home, git, head, load_record, model_for, sha
 
 TEXT = {"type": "string"}
 LIST = {"type": "array", "items": TEXT}
@@ -40,7 +41,15 @@ START_FILE = (".cmd", ".bat", ".exe", ".lnk") if WINDOWS else (".sh", ".desktop"
 
 
 def tracked_files(root: Path) -> list[str]:
-    return git(root, "ls-files", check=False).splitlines() if head(root) else []
+    if head(root):
+        return git(root, "ls-files", check=False).splitlines()
+    found = []  # no git yet, like after the light road
+    for folder, names, files in os.walk(root):
+        names[:] = [n for n in names if n not in (".git", ".cupid", "node_modules", ".venv", "__pycache__")]
+        found += [(Path(folder) / f).relative_to(root).as_posix() for f in files]
+        if len(found) > 5000:
+            break
+    return found
 
 
 CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".cpp", ".h", ".rb", ".php",
@@ -49,6 +58,16 @@ CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt
 
 def has_code(root: Path) -> bool:
     return any(Path(f).suffix.lower() in CODE for f in tracked_files(root))
+
+
+def skills_here(root: Path) -> dict[str, tuple[Path, str]]:
+    """The Claude Code skills in this project and in the user's own folder: {name: (its page, what it's for)}. The project's win."""
+    found = {}
+    for home in (claude_home() / "skills", root / ".claude" / "skills"):
+        for page in sorted(home.glob("*/SKILL.md")):
+            said = re.search(r"^description:\s*(.+)$", page.read_text(encoding="utf-8", errors="replace"), re.M)
+            found[page.parent.name] = page, said.group(1).strip("\"' ")[:160] if said else ""
+    return found
 
 
 def problems(plan: dict, root: Path) -> list[str]:
@@ -100,11 +119,15 @@ def problems(plan: dict, root: Path) -> list[str]:
         bad.append("start must be the command the user types, without its arguments")
     if plan["shortcut"]:
         try:
-            if screen.shortcut_taken(plan["shortcut"]):
+            app = load_record(root).get("app") or {}  # the copy of this very app that's running for the user may hold it
+            ours = any(screen.born(p) == b for p, b in zip(app.get("pids", []), app.get("born", [])))
+            if not ours and screen.shortcut_taken(plan["shortcut"]):
                 bad.append(f"{plan['shortcut']} is already used by another program on this computer: pick another shortcut")
         except ValueError as e:
             bad.append(str(e))
 
+    skills = skills_here(root)
+    bad += [f"there's no skill called {s!r} here. There is: {', '.join(skills) or 'none'}" for s in plan["skills"] if s not in skills]
     if not plan["files"]:
         bad.append("files must list what Work may create or change")
     for f in plan["files"]:
@@ -174,6 +197,8 @@ def show(plan: dict, root: Path, gaps: list[str], sketch: str = "") -> str:
         out += ["", "You'd still have to do yourself:", *[f"- {s}" for s in plan["you_do"]]]
     if plan["risks"] or gaps:
         out += ["", "Could go wrong: " + "; ".join(plan["risks"] + gaps)]
+    if plan["skills"]:
+        out += ["", "Work reads your skills first: " + ", ".join(plan["skills"])]
     out += ["", "Your yes covers all of this:"]
     where = f"- work in `{root}`"
     if not head(root):

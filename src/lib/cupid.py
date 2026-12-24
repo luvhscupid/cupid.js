@@ -41,6 +41,8 @@ def hook_guard(event: dict, root: Path) -> None:
     given = event.get("tool_input") or {}
     if event.get("tool_name") == "Bash":
         cmd = str(given.get("command") or "")
+        if re.search(r"\bhook[\s'\"]+said\b", cmd):
+            deny("Only the user's own messages go in there.")
         if re.search(r"plugins[/\\]+data[/\\]+js|CUPID_(DATA_DIR|NESTED|CLAUDE)\s*=", cmd) or data_dir().as_posix().split(":")[-1] in cmd.replace("\\", "/"):
             deny("That's where Cupid.js keeps what the user said and how the run stands. Use the `cupid` commands instead.")
         return
@@ -48,6 +50,7 @@ def hook_guard(event: dict, root: Path) -> None:
     if not raw:
         return
     target = (Path(event.get("cwd") or root) / raw).resolve()
+    root = next((p for p in target.parents if (p / ".cupid").is_dir()), root)  # Lead may have made a folder for the app
     inside = lambda folder: folder.resolve() in [target, *target.parents]
     if inside(data_dir()) or inside(root / ".cupid"):
         deny("Cupid.js writes its own files (the plan, the checks, its records). To change the plan: cupid plan --change.")

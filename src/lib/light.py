@@ -6,16 +6,19 @@ from __future__ import annotations
 import re
 import shutil
 import threading
+import time
+import traceback
 from pathlib import Path
 
 import screen
 from checks import Checks
 from plan import LIST, START_FILE, TEXT, form, tracked_files
 from run import TRIES, Run, alive, listed, new_run
-from store import PLUGIN, WINDOWS, Stop, load_record, remove_tree, write_json
+from store import PLUGIN, WINDOWS, Stop, load_record, remove_tree, said_since, user_said_yes, write_json, write_text
 
 TRY_ANSWER = form({"criteria": {"type": "array", "items": form({"id": TEXT, "text": TEXT})}, "not_tested": LIST})
 LEFT_OUT = (".git", ".cupid", "__pycache__")
+STILL_WRONG = "It still isn't right. Shall I go on trying? The team can also plan it properly."
 MOST = 3000  # files: more than this isn't a small app
 
 
@@ -24,15 +27,21 @@ def cmd_try(root: Path, words: str, window: str, url: str, start: str, again: bo
         raise Stop("A run is already going in this project. `cupid stop` ends it.")
     rec = load_record(root)
     if again:
-        if rec.get("state") != "tried" or not rec.get("locked"):
+        if rec.get("state") not in ("tried", "trying") or not rec.get("locked"):
             raise Stop("There's no try to repeat. Start with `cupid try` and the user's words.")
     else:
         start = inside(start, root)
-        rec = new_run(root, words)
+        old, rec = rec, new_run(root, words)
+        if old.get("state") == "tried" and not old.get("passed") and not said_since(root, old["asked_at"]):
+            rec.update(spent=old.get("spent", 0), rounds=old.get("rounds", 0))  # the user said nothing, so it's still the same app, tries and money
         kind = "window" if window else "web" if url else "cli"
         problem = "Give me the user's words on stdin." if not words.strip() else _problem(root, kind, start, url)
         if problem:
             raise Stop(problem)
+    if rec.get("rounds", 0) >= TRIES:
+        if not user_said_yes(root, rec.get("asked_at") or old["asked_at"]):
+            raise Stop(f"It has failed {rec['rounds']} times, and the user hasn't said to go on.", STILL_WRONG)
+        rec["rounds"] = 0
     run = Run(root, rec)
     run.stop_file.unlink() if run.stop_file.exists() else None
     run.save(state="trying")
@@ -40,11 +49,17 @@ def cmd_try(root: Path, words: str, window: str, url: str, start: str, again: bo
     try:
         if not again:
             run.plan = {"name": root.name, "summary": "", "kind": kind, "start": start, "running": {"window": window} if window else {"url": url} if url else {},
-                        "shortcut": "", "opens": [], "criteria": [], "prepare": []}
+                        "shortcut": "", "opens": [], "criteria": [], "contract": [], "prepare": []}
             _write_checks(run, words)
         return _try(run)
+    except Stop:
+        raise
+    except Exception as e:  # a fault in Cupid.js itself, said plainly
+        write_text(run.folder / "crash.txt", traceback.format_exc())
+        raise Stop(f"Cupid.js itself failed ({type(e).__name__}: {str(e)[:300]}), so the app hasn't been tried. That isn't the app's fault. The details "
+                   f"are in {run.folder / 'crash.txt'}") from e
     finally:
-        run.save(state="tried")
+        run.save(state="tried", asked_at=time.time())
 
 
 def inside(start: str, root: Path) -> str:
@@ -84,11 +99,13 @@ def _write_checks(run: Run, words: str) -> None:
         got, session = run.team.ask("test", "try", ask, test, TRY_ANSWER, "Read,Glob,Grep,Write,Edit", writes=True, session=session)
         p["criteria"] = [{**c, "core": c["id"] == "C1"} for c in got["criteria"]]
         run.checks = Checks(test / "checks")
+        # there's no plan that names the app's other windows, so the ones Test read in its code count as the app's
+        p["contract"] = sorted({m for b in run.checks.files.values() for m in re.findall(r"""\.window\(\s*["']([^"']+)""", b.decode("utf-8", "replace"))})
         bad = run.checks.problems(p, tracked_files(run.root))
         bad += [] if "C1" in run.checks.ids else ["C1 is missing: the thing the person will do with it"]
         if not bad:
             write_json(run.folder / "plan.json", p)
-            run.save(locked=run.checks.hash(), rounds=0, not_tested=got["not_tested"])
+            run.save(locked=run.checks.hash(), rounds=run.rec.get("rounds", 0), not_tested=got["not_tested"])
             return
         ask = "These have to be fixed:\n- " + "\n- ".join(bad)
     raise Stop("Test couldn't write checks that hold up, so nobody but you has tried the app. Tell the user that. The last problem: " + bad[0])
@@ -113,12 +130,13 @@ def _try(run: Run) -> str:
     pictures = [str(p) for c in run.checks.ids for p in sorted((run.folder / "out" / "try").glob(f"{c}-*.png"))[-1:]]
     see = f"\nLook at these pictures yourself, as the user would, before you say it's good: {', '.join(pictures)}" if pictures else ""
     if failing:
-        run.save(rounds=run.rec["rounds"] + 1)
+        run.save(rounds=run.rec["rounds"] + 1, passed=False)
         out = "It isn't right yet:\n- " + "\n- ".join(failing) + see
         if run.rec["rounds"] >= TRIES:
-            return out + f"\nThat was try {run.rec['rounds']}.\nASK THE USER: It still isn't right. Shall I go on, or have the team plan it properly?"
+            return out + f"\nThat was try {run.rec['rounds']}.\nASK THE USER: {STILL_WRONG}"
         return out + "\nFOR LEAD: find the cause, repair the app, then run `cupid try --again`. If a check asks for something the user didn't, " \
                      "don't bend the app to it: tell the user."
+    run.save(passed=True, rounds=0)
     hand = run._hand_over()
     out = ["Tried by someone who didn't build it, on a fresh copy each time: " + listed([c["text"] for c in run.plan["criteria"]])]
     if hand:
