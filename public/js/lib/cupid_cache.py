@@ -267,9 +267,7 @@ def cmd(root: Path, a) -> int:
         if not rd:
             C.die("no active run")
         if a.slug == "done":
-            meta = C.run_meta(rd)
-            meta["compress_nudged"] = C.now()
-            C.save_meta(rd, meta)
+            C.update_json(rd / "run.json", lambda m: m.__setitem__("compress_nudged", C.now()))
             C.out({"nudged": True})
         else:
             C.out({"due": nudge_due(root, rd), "burn": burn(rd), "compress": compress_on(root),

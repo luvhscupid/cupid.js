@@ -45,7 +45,13 @@ Requires /js:exec
 ## Out of scope
 ## Risks
 ## Setup          (what the user still does by hand to get it working once merged, or "none"; see below)
+## Machine        (optional: programs the plan needs on this computer, one per line, like `- python3`; the lock
+                  checks each is on the PATH, so a missing one is found before the freeze, not mid-build)
+## Later          (optional: what the user asked for that this run leaves for a later one, one line each; never
+                  judged. Kept in `.cupid/later.md`; start your next plan from that file)
 ```
+
+**A new app's first run is a slice (0.8.1).** When the project has no code yet, plan the smallest thing that works end to end for the user, the one thing they asked for, and put everything else under `## Later`. `cupid lock spec` refuses a new app's first plan with more than 6 criteria, more than 3 tasks, or a task sized large.
 
 ## Setup: what's left after the merge
 Code that passes its checks can still need accounts, keys, sign-ins, terms, app settings and a first real try before anyone can use it. Write every such step under `## Setup`, so the user sees the cost before they say yes, and so the setup stage can do it with them after the merge. One step per line, in order:
@@ -81,11 +87,11 @@ Then `tasks.md` (usually one task: `## T1 <title> (tiny)` and `Criteria: C1`), `
 
 ## Tagging what gets built
 Every item under `## What` is `- [tag, class] what it must achieve` (what, never how; the how is the plan's job).
-- **tag:** `core` (the user asked for it, or a core item needs it), `added` (your idea; never presented as the user's) or `optional` (not built unless the user approves it). Before the spec is frozen, every optional item is either approved by the user (it becomes core) or removed.
+- **tag:** `core` (the user asked for it, or a core item needs it) or `added` (your idea; never presented as the user's). Don't write `optional` items to ask about: since 0.8.1 an extra that isn't needed now goes under `## Later`, with no question for the user (asking about extras held clip-drop up for 16 minutes).
 - **class:** `guarded` (touches a gate, permission, verification step, deletion or deployment: the protection is never weakened), `build` (feature or fix: tight scope) or `creative` (look, experience, concept: explore boldly).
 - An idea is `added` only if it names the intent it serves and what's lost without it, doesn't roughly double the work, and adds no new system (accounts, auth, backend, analytics, a new service or dependency). At most 3.
 - An `added` item is never `guarded`: only the user raises a change to a protection. List any you think is needed under Risks.
-- If no core item is creative (a pure build or fix), there are no added items; your ideas go to optional.
+- If no core item is creative (a pure build or fix), there are no added items; your ideas go under `## Later`.
 - Start the spec's Why with the user's strongest words at full ambition. Ambition is for the idea; the build stays minimal.
 - Any claim that something "already exists" cites the `file:line` that proves it, or it's planned as missing.
 - End with `## What the prompt missed`: gaps you found in what the user asked (the lock doesn't check this one; Lead reads it).
