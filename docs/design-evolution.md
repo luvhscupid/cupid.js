@@ -834,3 +834,11 @@ The checker's third round on 16ffdb0 found that a stop only the user can settle 
 - **A problem goes to the task that made it.** A stray file shows in every later range, so the task whose try added it (or whose name it carries) gets the Work step. And an evidence with only other tasks' problems is never a report fix for this one: that vacuous "yes" let tries run forever.
 - **Ask `next` after the end, too.** The random walk stopped at the merge, so a crash in `next` after it went unseen until `gap_walk.py` asked; the walk now asks once more after every merge.
 - **Caps reset on the user's word.** BLOCKED and commits-with-no-report count only since the user's last decision on that task.
+
+## Cycle 44 (Dec 24, 2026): Codanna without its server (0.8.3)
+**Trigger:** Codanna kept showing "Connection closed" on the user's PC. `codanna serve` holds a lock on the project's index, so a second session in the same project is always refused. The user asked for "our own codanna thing", then chose the small connector.
+- **Built:** `lib/cupid_codanna.py`, an MCP server over stdio (standard library only) with Codanna's nine tools. Each call runs `codanna mcp <tool> --watch` and ends, so no session holds the index between questions.
+- **Measured first:** with ten files edited and eight lookups at once, 36 of 40 answers came from the old index: Codanna's index takes one writer, and the others skip their refresh and answer anyway. One at a time, every answer was right. So calls take turns on a lock (the helper's own `locked`), a refresh that loses to another writer is tried again, and an answer that still couldn't refresh says so.
+- **Rejected:** writing our own index (many languages, a call graph and an embedding model to keep up). One shared `codanna serve --http` (tried on this PC: it needs a sign-in, a port per project, a background task and about 800 MB).
+- **Stricter than before:** a project with no index of its own is refused with the fix, as preflight does; `codanna serve` silently used a parent folder's.
+- **Known limit:** a `codanna` the user set up for themselves still runs `codanna serve` beside this one and can still show its own error.
