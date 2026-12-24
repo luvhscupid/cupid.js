@@ -2,14 +2,73 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
-## 0.8.0 (Dec 23, 2026), cycle 41
+## 0.8.2 (Dec 23, 2026), cycle 43
+Integrity and concurrency repairs. No new command, and no change to how a run goes.
+- Fixed: after the seal was lost, a forced re-lock trusted old lock files in the run folder, so a verdict made under a made-up lock could count. A re-made seal now starts with no history, and every earlier verdict is judged again.
+- Fixed: a seal that couldn't be read for a moment could be replaced by a forced re-lock. Only a missing or damaged one can be now, after the checks are proven on the base again.
+- Fixed: a FAIL recorded in only one of the two records didn't always stop a merge. Either one now holds, until a later try of that task is judged.
+- Fixed: a command that had read run.json earlier could write it back over a FAIL recorded in between.
+- Fixed: a lock file older than 30 seconds was taken over (Windows: even from a live process). Locks are now the operating system's own: never taken from a live holder, let go when a process dies.
+- A helper stopped halfway through a change leaves the run refusing, never passing; the same command again finishes it.
+- You may notice: small `.lock` files stay beside the records; after the seal was lost, extra tries and a widened touch list need your yes again.
+- Don't run an older version of Cupid.js on the same project at the same time: it doesn't see the new locks.
+- Tested on Linux and Windows only, by your choice: CI no longer runs on macOS, and the docs no longer say it's tested there. Nothing was removed for macOS.
+- Combined with 0.8.1 (which never merged on its own): the whole run.json is sealed, now in the same write of the seal, which comes first; if a helper stops between the two, run.json still matches the hash before and the same command again finishes the write. A lock made by a version before 0.4.8 was never sealed, so an update mid-run no longer reads it as "two different locks" (the repair alone refused the PASS there, the same shape as the fault that broke win-picker).
+- Fixed (found by an independent check of 0.8.2 before it merged, which followed every step with ordinary small mistakes from Work):
+  - A mistake only Work can fix (unused code, a file outside the touch list, a test that proves nothing) refused Test's PASS and then asked for a fresh Test for ever. Every reason a verdict can be refused now has an owner (Work, Test, Lead or you), and `cupid state next` sends it there. A test reads the helper's own code, so a new refusal with no owner fails the suite.
+  - A commit Work reworded after its report: the report fix named the old commit for ever. It names the commit in the history now.
+  - Work answering a FAIL with "my code is fine" and no new commit was sent back for ever, because tries counted commits. Each such answer is a try now.
+  - "One more try" did nothing in a small run: your yes was taken and no try granted (0.8.1 granted it only past the limit). The three-try stop now also gives the command to use.
+  - Recovering a lost record after the run verdict switched the run to task-by-task judging and asked Work to build a finished task again, for ever. It keeps the judging mode of the plan you froze.
+  - A stop during `state rebase`, `state worktree` or `state merge`, right after git's own step: `cupid state next` now says to run it again, and that finishes it.
+  - A stop between the helper's two writes (its record, then run.json) asked you to settle it, though running the same command again would do. `cupid state next` now names that command, so an unattended run doesn't stop for it.
+  - Smaller: a small run's FAIL over unused code in task 2 sent Work to task 1; a rebase before a task was built sent Test to judge that task, costing it a try; `state merge` run directly didn't refuse a tasks.md edited after the freeze; after a rebase at the end of a run judged task by task, `next` gave no command.
+- Fixed (the same check, second round on de6eff3, and a new random walk of whole runs):
+  - Two wrong reports in a small run: both fixed, then the repeat limit stopped the healthy run. A changed report now counts as progress.
+  - A commit reworded on the third try: its report fix counted as a fourth try and blocked right code. A report fix is never a try.
+  - Task by task: a fixed report sent Work to build the task again instead of sending Test; "one more try" did nothing after three refused PASSes; a run verdict FAIL stopped for you instead of going to the task it names, within that task's tries.
+  - A new run with an old run's name was called merged with nothing built.
+  - A Test that stopped after running the checks, before its verdict, left the run stuck or sent Work. `next` now asks for a fresh Test.
+  - `next` and `cupid verdict run` counted tries differently, so `next` could send Test to a command that refused. Both count the same now. A report fix is offered only when the code passes, so a failing try isn't charged twice.
+  - Caps for the two loops a budget alone would stop: Work answering BLOCKED again and again (three times, then you're asked, whatever Lead decided), and Work committing without ever writing its report (three times, then you're asked).
+  - A deleted worktree folder comes back on the run's branch, commits and all; a branch left by an earlier run of the same name gets a clear step instead of a Python error; an edited touch or dependency list gets its own next step instead of re-proving the checks.
+- Fixed (the same check, third round on 16ffdb0, and the random walk taught to answer every stop the way you would):
+  - A stop only you can settle (a dependency the spec doesn't declare, a touch list edited by hand) came back after you answered it, so a run couldn't go on. `next` now compares the files and locks with now, not with the old verdict: once you've allowed the dependency, put the list back or said to take it out, it asks for a fresh Test, or sends Work to take it out.
+  - Task by task, after a run verdict FAIL, the retried task's failing or empty test could merge: its old PASS was used. A task with a new try since its PASS is judged again first.
+  - A FAIL whose only problem is one you settle (not Work's code) went to Work and used a try. It goes to you now, and doesn't count as a try.
+  - The fresh Test after your answer judged the same commit again, and its FAIL counted as a second try. The same commit judged twice is one try.
+  - A new plan started the try count again, so Work got a try number already used, wrote over its own report and was sent back for ever. A try number is never used twice, and reports from before the new plan don't count against it.
+  - A rebase updates the commit hashes in Work's reports; that made them look newer than the verdicts, so finished tasks were judged again and looped on a report fix. The helper's edit keeps the report's time.
+  - Task by task, a file one task's try added outside the touch list also shows in an earlier task's range when that task is judged again, and Work on the earlier task was sent back for ever with no try used. The task that added it fixes it now. (Found by the checker's `gap_walk.py`.)
+  - Asking `next` after the merge crashed when the last verdict named a file: this round's new check read the worktree the merge removes. (Found the same way.)
+  - Smaller: a report problem about a file another task owns charged this task; the caps on BLOCKED and on commits with no report now start again after your answer; a run verdict FAIL on an older tree asks for a fresh run verdict; checks run again by "one more try" are no longer taken for a stopped Test.
+- `tools/random_walk.py` now also answers every stop that asks you, the way you would (one more try, a new plan, allow or remove a dependency, put the touch list back, go on), and fails a walk when the same stop comes back with nothing done. Work's mistakes now include a failing test, an empty test and an undeclared dependency, and a walk fails if any of them lands.
+- New: `tools/random_walk.py` drives whole runs with roles that pick at random between honest work and the known mistakes (wrong code, wrong report, reworded commit, nothing changed, BLOCKED, no report, a file outside the touch list, unused code, a bad or lenient verdict, your own commit, a stop and rerun), for 1 to 5 tasks in both judging modes, each walk a seed you can replay. Every walk must end within a cap of paid steps, land right code when the roles turn honest in time, and never land wrong code. Eight fixed seeds run in the self-tests.
+- `cupid state next` stops and asks you when a step has been done three times to no effect, with the code, the plan, the locks, Work's reports and the tries unchanged, whatever else changed. Asking `next` again without doing the step doesn't count. No paid step can repeat for ever. Its repeat warning now compares those, not the files a step writes itself.
+- Known limits: a stop in the middle of `state end` can leave the run ended without its recap; a stop during `lock spec` before its first write asks for your yes again; two `lock checks` or two `state worktree` at the same moment end one of them in an error (nothing is damaged).
+
+## 0.8.1 (Dec 23, 2026), cycle 42
+- A run that went wrong can be replaced without losing its work: `cupid state init <slug> --mode exec --from <run>` starts from that run's commits, and Test judges them again.
+- A new app's first run is its smallest usable slice (six criteria and three tasks at most). The rest goes under `## Later` and waits in `.cupid/later.md` for the next run.
+- No more questions about optional extras: they go to `## Later`. An idea you bring up mid-run is kept for the next run unless you say it's for this one.
+- Checks that need your screen are marked, run last, only after your yes, and measured once more if they miss.
+- A plan can list the programs it needs (`## Machine`); the freeze stops if one is missing.
+- Fixed (found by an independent check of 0.8.0, which broke every run of two or three small tasks): a correct small run couldn't pass, because each task's report was compared with a diff from the run's start; a report that didn't match git looped for ever instead of going back to its task; three tasks shared three tries; Work's BLOCKED counted as built; deleting the seal and judging again made a new, trusted seal, so swapped checks could merge; the judging mode in run.json wasn't sealed; a commit nobody reported went through a small run unmentioned.
+- Also fixed: plan sizes edited after the freeze no longer pick how a run is judged; a spec check's note no longer counts as a verdict; removing the lock hashes from the seal is noticed; build output the checks leave isn't taken for Work's unfinished edit; a resumed Work's packet says its commit is already there; a BLOCKED verdict and a damaged seal each get a next step.
+- Fixed two loops the same check found in 0.8.1 before it merged: a commit message in Work's own words made every PASS fail for ever (a commit that Work's report names now counts as that task's), and Work's BLOCKED on the second or third task of a small run was never shown, so Work was sent again and again. A commit nobody claims still stops the run, now with a step that ends it: name it in a report (`also: <hash>`) or revert it.
+- Fixed (the same check, second pass): after `cupid state rebase` a small run asked for the same report fix for ever (the helper now updates the commit hashes in Work's reports); a re-lock could pass for covered by an edited run.json, so a weaker check was locked with no yes (the whole run.json is now sealed on every helper write, so a field added later is covered too); `--from` couldn't rescue a run out of tries (the old run's tries don't count); editing tasks.md after the lock hid a size flag (nothing is judged against a plan nobody froze); a commit named for a task the plan doesn't have, or a try's name reused after its report, went through unmentioned; the screen question could be asked twice, and its reminder was in every step, Work's packets included.
+- `--from` says when the old run has uncommitted changes it leaves behind, and its printed retry command keeps `--from`. `## Machine` reads "Windows 11" as the system and "Python 3.11" or ".NET SDK" as the programs they stand for.
+- `cupid state next` now says so when it gives the same step twice and nothing in the run changed, so a loop nobody foresaw shows itself the second time round.
+- New tests follow `cupid state next` and each packet to the letter, for one to four tasks and every judging mode, with BLOCKED, a wrong report, repeated failures and a resume.
+
+## 0.8.0 (Dec 23, 2026), cycle 41, merge commit 521ef39
 Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
 - Small runs are judged once: Work builds every task, then one Test judges the whole run. The helper decides from the task sizes you approved (three tasks at most, none large), never a model. Each task's report and size are still checked.
 - The whole-run verdict proves the merge. Adding a criterion mid-run no longer makes every task be judged again, and an update of Cupid.js mid-run no longer makes every PASS impossible.
 - A task can be judged again without Work writing a new report; a commit nobody reported still shows up.
 - Fixed: the size flag counted other tasks' lines; Python's cache folder broke the check lock (and bytecode planted there is never loaded); a file locked for a moment by an antivirus could erase the run's seal; a brand-new repo with no commit crashed instead of saying what to do.
 - Fixed (found by an independent check of 0.7.3): editing run.json could switch the seal off and let wrong code merge on altered evidence; preferences changed mid-run didn't reach Brain; ten preferences pushed the step's files out of `cupid state next`; one very long preference hid all the others; a run Test blocked counted as clean for evo.
-- Runs started before 0.4.8 can't be finished by this version: start a new run.
+- Corrected: a run started before 0.4.8 can still be finished (this line first said it couldn't). In 0.8.0 its first judging made a new seal; from 0.8.1 that takes a re-lock of the checks, which runs them on the base again, with your yes.
 
 ## 0.7.3 (Dec 23, 2026), cycle 40, merge commit 223878b
 - Auto-Adapt now does something: with it on, your saved preferences reach Lead at the start of a run and of each session, and Brain when it plans (newest first, ten at most). Before, they were saved and never read. With it off, they're kept but not applied. A preference still can't touch a check, verdict, lock or approval, and a line edited by hand that tries to is dropped.

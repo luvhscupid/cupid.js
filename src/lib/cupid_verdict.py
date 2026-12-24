@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import cupid_cli as C
 from cupid_cli import (  # defined before cupid_cli imports this module
@@ -27,9 +28,11 @@ from cupid_cli import (  # defined before cupid_cli imports this module
     _git,
     log_line,
     active_run,
+    add_log,
     check_env,
     data_dir,
     die,
+    fail_locks,
     has_test_suite,
     is_ancestor,
     is_code_file,
@@ -43,17 +46,18 @@ from cupid_cli import (  # defined before cupid_cli imports this module
     overrides,
     project_root,
     read_json,
+    read_pair,
+    read_seal,
     registry,
     role_pick,
     run_cmd,
     run_meta,
     run_size,
     run_skills,
-    save_meta,
-    seal,
     seal_file,
     seal_path,
     seal_problems,
+    seal_trouble,
     sha256_bytes,
     sha256_file,
     skill_hash,
@@ -63,9 +67,10 @@ from cupid_cli import (  # defined before cupid_cli imports this module
     task_side_effects,
     task_sizes,
     tree_dir,
+    unfinished_lock,
     update_json,
+    update_pair,
     write_json,
-    write_text_atomic,
 )
 
 
@@ -271,7 +276,98 @@ def spec_shape_problems(rd: Path) -> list[str]:
     uncovered = [c for c in ids if not any(c in cs for cs in tasks.values())]
     if tasks and uncovered:
         probs.append(f"criteria no task covers: {', '.join(uncovered)}")
-    return probs + setup_problems(text)
+    if new_app(repo):  # 0.8.1: win-picker's first run planned 27 checks and never landed; a first run is a slice
+        sizes = {t: s for t, s in task_sizes(rd).items()}
+        too = []
+        if len(ids) > FIRST_SLICE["criteria"]:
+            too.append(f"{len(ids)} criteria (at most {FIRST_SLICE['criteria']})")
+        if len(tasks) > FIRST_SLICE["tasks"]:
+            too.append(f"{len(tasks)} tasks (at most {FIRST_SLICE['tasks']})")
+        if "large" in sizes.values():
+            too.append("a task sized large")
+        if too:
+            probs.append("this is a new app, and its first run is its smallest usable slice: the one thing the user "
+                         "asked for working end to end. This plan has " + ", ".join(too) + ". Keep that one thing and "
+                         "put the rest, one line each, under `## Later`; a later run builds it on top")
+    return probs + setup_problems(text) + machine_problems(text)
+
+
+FIRST_SLICE = {"criteria": 6, "tasks": 3}  # PLACEHOLDERS: a new app's first run (0.8.1), to be measured on real runs
+
+
+def new_app(repo: Path) -> bool:
+    """A project with no code yet in git (only docs, config or nothing): its first run is a slice."""
+    if not (repo / ".git").exists():
+        return False
+    files = _git(["ls-files"], cwd=repo, check=False).splitlines()
+    return not any(is_code_file(f) and not f.startswith((".cupid/", "docs/")) for f in files)
+
+
+MACHINE_LINE = re.compile(r"^[-*]\s*`?([A-Za-z0-9_.+-]+)`?(?:\s+(.*))?$")
+
+
+def machine_tools(text: str) -> list[tuple[str, str]]:
+    """`## Machine`: the programs the plan needs on this computer, one per line (`- python3`, `- node 18+ for the
+    build`). Optional; `none` is fine."""
+    sec = spec_section(text, "Machine") or ""
+    out = []
+    for ln in sec.splitlines():
+        m = MACHINE_LINE.match(ln.strip())
+        if m and m.group(1).lower() != "none":
+            out.append((m.group(1), (m.group(2) or "").strip()))
+    return out
+
+
+MACHINE_OS = {"windows": "Windows", "win": "Windows", "linux": "Linux", "macos": "Darwin", "mac": "Darwin",
+              "osx": "Darwin"}
+MACHINE_ALIASES = {"python": ("python3", "python", "py"), "python3": ("python3", "python", "py"),
+                   ".net": ("dotnet",), "dotnet": ("dotnet",), "net": ("dotnet",), "node": ("node",),
+                   "nodejs": ("node",), "node.js": ("node",), "rust": ("cargo", "rustc"), "go": ("go",),
+                   "golang": ("go",), "java": ("java",), "jdk": ("java", "javac")}
+
+
+def machine_has(name: str) -> bool:
+    """A `## Machine` line's first word: an operating system ("Windows 11") is compared with this one, a language
+    ("Python 3.11", ".NET SDK") is looked for under the names its programs have, anything else as a program."""
+    import platform
+    key = name.lower().rstrip(":,")
+    if key in MACHINE_OS:
+        return platform.system() == MACHINE_OS[key]
+    return any(shutil.which(c) for c in MACHINE_ALIASES.get(key, (name,)))
+
+
+def machine_problems(text: str) -> list[str]:
+    """0.8.1: the plan is tried against the real machine before the freeze, not discovered missing mid-build."""
+    import platform
+    lack = [t for t, _ in machine_tools(text) if not machine_has(t)]
+    oses = [t for t in lack if t.lower().rstrip(":,") in MACHINE_OS]
+    missing = [t for t in lack if t not in oses]
+    out = [f"`## Machine` says {', '.join(oses)}, but this computer runs {platform.system()}: plan for this one, or "
+           "run Cupid.js on that computer"] if oses else []
+    if missing:
+        out.append(f"`## Machine` needs {', '.join(missing)}, which this computer doesn't have on its PATH: the user "
+                   "installs it first (Lead says how, in one line), or Brain plans with what is there")
+    return out
+
+
+def later_ideas(text: str) -> list[str]:
+    """`## Later`: what the user asked for that this run leaves for a later one (0.8.1). Never judged."""
+    sec = spec_section(text, "Later") or ""
+    return [re.sub(r"^[-*]\s*", "", ln.strip()) for ln in sec.splitlines()
+            if ln.strip() and ln.strip().lower() not in ("none", "- none")]
+
+
+def keep_later(root: Path, rd: Path, text: str) -> None:
+    """Add the spec's `## Later` lines to `.cupid/later.md` once each, so the next run starts from them."""
+    ideas = later_ideas(text)
+    if not ideas:
+        return
+    f = C.cupid_dir(root) / "later.md"
+    old = f.read_text(encoding="utf-8") if f.is_file() else "# Later\nWhat earlier runs left for later, newest last. Brain starts a new plan from here.\n"
+    add = [i for i in ideas if f"- {i} " not in old and not old.rstrip().endswith(f"- {i}")
+           and f"- {i}\n" not in old]
+    if add:
+        C.write_text_atomic(f, old.rstrip("\n") + "\n" + "".join(f"- {i} (from run {rd.name})\n" for i in add))
 
 
 def accept_entries(rd: Path) -> list[str]:
@@ -311,7 +407,7 @@ def load_checks(rd: Path) -> dict:
             raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
         if TRIVIAL_CHECK.match(c["run"]):
             raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
-        checks.append({"id": c["id"], "run": c["run"], "kind": kind})
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {})})
     if not any("run" in c for c in checks):
         raise ValueError("every check is manual: at least one criterion has to be a command")
     return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
@@ -355,6 +451,8 @@ def relock_covered(rd: Path) -> str | None:
     sl = read_json(specf, {}) or {}
     if not lockf.exists() or not specf.exists() or not str(sl.get("approved", "")).strip():
         return None
+    if C.meta_tampered(rd) or seal_problems(rd, cited=set()):  # 0.8.1: an edited run.json never stands in for a yes
+        return None
     meta = run_meta(rd)
     if "accept_freeze" in meta and "freeze" in sl:
         newer = meta["accept_freeze"] != sl["freeze"]
@@ -367,9 +465,17 @@ def relock_covered(rd: Path) -> str | None:
 
 def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     """Lock Test's checks, after proving them red-first on the base tree (spec 6)."""
-    lockf = rd / "accept.lock"
-    if lockf.exists() and not force:
+    before = read_pair(rd)
+    meta, sealed, why = before
+    if why and (why.startswith("unreadable") or not force):
+        die(seal_trouble(rd, why))
+    # Locked before, even if accept.lock is gone. A first lock that stopped halfway isn't in run.json: it starts over.
+    if (meta.get("accept_lock") or ((rd / "accept.lock").exists() and not (sealed or {}).get("accept.lock"))) and not force:
         die("checks are already locked; re-locking needs --force, keeps the old lock and is noted in the run log")
+    vs = verify_spec(rd)  # 0.8.1: the checks serve the spec and tasks the user froze (tasks' sizes pick the mode)
+    if not vs["ok"]:
+        die(f"{vs['detail']}: the checks are locked for the frozen plan only. Change it with Brain and the user's yes "
+            f"({LOCK_SPEC}), or put it back")
     try:
         spec = load_checks(rd)
     except ValueError as e:
@@ -416,13 +522,14 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
         orphan = sorted(ids - {c for cs in mapping.values() for c in cs})
         if orphan and len(mapping) > 1:
             die(f"criteria no task covers: {', '.join(orphan)}")
-    meta = run_meta(rd)
     wt = rd / "wt"
     if not wt.exists():
         die("no worktree yet: run `cupid state worktree` first, so the checks can be proven on the base tree")
+    if not meta.get("base"):  # 0.8.2: a stop between `git worktree add` and its record
+        die("the worktree's record wasn't saved (a stop in the middle): run `cupid state worktree` again, then this")
     tmp = None
     if _git(["rev-parse", "HEAD"], cwd=wt) != meta.get("base"):
-        if not force:
+        if not force and not meta.get("from"):  # a run started --from carries commits: prove on the base checkout
             die("the worktree already has commits: checks are proven on the untouched base tree, before Work starts")
         # Re-lock mid-run (after a SPEC_GAP): prove the new checks on a throwaway checkout of the base commit.
         # It sits beside wt/ so the checks' ../accept/ paths still resolve.
@@ -431,13 +538,15 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
         _git(["worktree", "add", "--detach", str(tmp), meta["base"]], cwd=root)
         wt = tmp
     try:
-        return _prove_and_lock(root, rd, meta, spec, wt, lockf)
+        return _prove_and_lock(root, rd, spec, wt, before)
     finally:
         if tmp is not None:
             _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
 
 
-def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lockf: Path) -> int:
+def _prove_and_lock(root: Path, rd: Path, spec: dict, wt: Path, before: tuple) -> int:
+    """`before`: run.json and the seal as they were when this lock was asked for (read_pair)."""
+    meta, frozen = before[0], sha256_file(rd / "spec.lock")
     setup = run_setup(rd, wt, spec, force=True)
     bad = [f"setup `{r['run']}` exited {r['exit']}" for r in setup if r["exit"] != 0]
     base_runs, wrong = {}, []
@@ -464,29 +573,65 @@ def _prove_and_lock(root: Path, rd: Path, meta: dict, spec: dict, wt: Path, lock
     if bad or wrong:
         out({"locked": False, "problems": bad + wrong})
         return 1
-    if lockf.exists():
-        n = len(list(rd.glob("accept.lock.v*"))) + 1
-        old_lock = sha256_file(lockf)
-        meta.setdefault("accept_history", []).append(old_lock)
-        seal(rd, lambda s: s.setdefault("accept_history", []).append(old_lock))
-        shutil.move(str(lockf), rd / f"accept.lock.v{n}")
-        meta.setdefault("log", []).append({"at": now(), "step": f"checks re-locked with --force (old lock kept as v{n})"})
-    write_json(rd / "evidence" / "base.json", {"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt),
-                                               "head": meta.get("base"), "checks": base_runs, "at": now()})
-    lockf.write_text("\n".join(accept_entries(rd)) + "\n", encoding="utf-8")
-    meta["accept_lock"] = sha256_file(lockf)
-    if meta.get("judge") not in ("once", "each"):  # fixed at the first lock; a run never switches mid-way
-        judged = any((rd / "verdict").glob("*.json")) if (rd / "verdict").is_dir() else False
-        meta["judge"] = "each" if judged else C.planned_judge(rd)
+    base = json.dumps({"tree_hash": _git(["rev-parse", "HEAD^{tree}"], cwd=wt), "head": meta.get("base"),
+                       "checks": base_runs, "at": now(), "untracked_after": untracked(wt)}, indent=2) + "\n"
+    lockf, new_lock = rd / "accept.lock", "\n".join(accept_entries(rd)) + "\n"
     sl = read_json(rd / "spec.lock", {}) or {}
-    meta["accept_spec_at"] = sl.get("at")  # which freeze these checks serve
-    if "freeze" in sl:
-        meta["accept_freeze"] = sl["freeze"]
-    save_meta(rd, meta)
-    seal_file(rd, "accept.lock", lockf)
-    seal_file(rd, "evidence", rd / "evidence" / "base.json")
+    lost = before[2] or ("" if before[1].get("spec.lock") else "damaged: it has no hash of the frozen spec")
+    dropped = []
+
+    def load(_):
+        s, why = read_seal(rd)
+        if s != before[1] or why != before[2] or sha256_file(rd / "spec.lock") != frozen:
+            die("the run's record changed while the checks were being proven, so nothing was locked. Run the same "
+                "command again")
+        if not lost:
+            return s
+        # Re-made from nothing: no file in the run folder says what was locked or judged before (0.8.2). Only what
+        # makes the run stricter comes along: FAIL locks (update_pair) and a verdict per task.
+        if seal_path(rd).exists():
+            shutil.copy2(seal_path(rd), seal_path(rd).with_suffix(f".damaged-{int(time.time())}"))
+        return {"run": rd.name, "project": str(rd.resolve().parent.parent.parent), "spec.lock": frozen,
+                "accept_history": [], "locked": {k: "FAIL" for k in fail_locks(s)},
+                **({"prompts_seen": True} if C.prompts_path(root).exists() else {})}
+
+    def lock(m, s):
+        files = [(rd / "evidence" / "base.json", base), (lockf, new_lock)]
+        for line in RELOCK_LOG:
+            add_log(m, line)
+        if lost:
+            dropped.extend(k for k in ("extra_tries", "touch_sha256") if m.pop(k, None))  # each needs a new yes
+            add_log(m, f"the helper's record was {lost.split(':')[0]}; re-made after the checks were proven again")
+        elif s.get("accept.lock") and not unfinished_lock(m, s):  # one that never finished was never the lock
+            s.setdefault("accept_history", []).append(s["accept.lock"])
+        m["accept_history"] = list(s.get("accept_history") or [])
+        if lockf.exists():
+            kept = list(rd.glob("accept.lock.v*"))
+            if lockf.read_bytes() not in [k.read_bytes() for k in kept]:
+                files.insert(0, (rd / f"accept.lock.v{len(kept) + 1}", lockf.read_text(encoding="utf-8")))
+            add_log(m, "checks re-locked with --force (old lock kept)")
+        if s.get("judge") not in ("once", "each"):  # fixed at the first lock; never switches mid-way
+            judged = any(f.name != "spec-check.json" for f in (rd / "verdict").glob("*.json")) \
+                if (rd / "verdict").is_dir() else False  # 0.8.1: the spec check's note isn't a verdict
+            keep = m.get("judge") if not lost or m.get("judge") == "each" else None
+            if lost and keep is None and C.verify_frozen_tasks(rd):  # 0.8.2: the frozen plan's sizes decide, as at
+                keep = C.planned_judge(rd)  # the first lock; switching to task by task mid-run asked for built work again
+            s["judge"] = keep if keep in ("once", "each") else "each" if judged else C.planned_judge(rd)
+        m["judge"] = s["judge"]
+        m["accept_lock"] = s["accept.lock"] = sha256_bytes(new_lock.encode())
+        s.setdefault("evidence", {})["base.json"] = sha256_bytes(base.encode())
+        m["accept_spec_at"] = sl.get("at")  # which freeze these checks serve
+        if "freeze" in sl:
+            m["accept_freeze"] = sl["freeze"]
+        return files
+    if lockf.exists() or lost:  # a forced re-lock re-proved every check, with the user's yes: run.json anew (0.8.1)
+        C.RESEAL_META = True
+    meta = update_pair(rd, lock, load)
+    if unfinished_lock(*read_pair(rd)[:2]) or not verify_accept(rd)["ok"]:
+        die("the new lock doesn't read back as it was written: run the same command again")
     out({"locked": True, "accept_lock": meta["accept_lock"], "checks": len(spec["checks"]),
-         "red_first": {k: v["exit"] for k, v in base_runs.items()}})
+         "red_first": {k: v["exit"] for k, v in base_runs.items()},
+         **({"record_remade": lost, "needs_a_new_yes": dropped} if lost else {})})
     return 0
 
 
@@ -577,6 +722,17 @@ def run_try(rd: Path, task: str) -> int:
     return max(nums, default=0)
 
 
+def left_by_checks(rd: Path, task: str | None = None) -> set[str]:
+    """Files git doesn't track that the checks themselves left (build output with no .gitignore): on the base
+    when they were locked, and after the last evidence run of this task (or any task)."""
+    names = [f"{task}-{run_try(rd, task)}.json"] if task else \
+        [f"{t}-{run_try(rd, t)}.json" for t in [*task_ids(rd), RUN_TASK] if run_try(rd, t)]
+    out = set((read_json(rd / "evidence" / "base.json", {}) or {}).get("untracked_after") or [])
+    for n in names:
+        out |= set((read_json(rd / "evidence" / n, {}) or {}).get("untracked_after") or [])
+    return out
+
+
 def untracked(wt: Path) -> list[str]:
     """Files git doesn't track and doesn't ignore."""
     return [ln[3:] for ln in _git(["status", "--porcelain", "--untracked-files=all"], cwd=wt, check=False).splitlines()
@@ -599,7 +755,9 @@ def work_report_commit(rd: Path, task: str) -> str | None:
 def last_judged_head(rd: Path, wt: Path, head: str) -> str | None:
     """The newest commit an earlier evidence run judged that's still in the history (the start of this try)."""
     best = None
-    for f in sorted((rd / "evidence").glob("*-*.json"), key=lambda p: p.stat().st_mtime):
+    src = (run_meta(rd).get("from") or {}).get("run")  # 0.8.1: a run started --from counts the earlier run's too
+    files = [*((rd.parent / src / "evidence").glob("*-*.json") if src else []), *(rd / "evidence").glob("*-*.json")]
+    for f in sorted(files, key=lambda p: p.stat().st_mtime):
         h = (read_json(f, {}) or {}).get("head")
         if h and h != head and is_ancestor(h, head, wt):
             best = h
@@ -728,21 +886,28 @@ def read_work_report(f: Path) -> str:
     return canonical_report(f.read_text(encoding="utf-8", errors="replace"))
 
 
-def counted_fails(rd: Path, task: str) -> int:
-    """FAILs that count toward the 3 tries (D5). One whose checks all passed and whose only evidence problems were
+def counted_fail(rd: Path, f: Path) -> bool:
+    """A FAIL that counts toward the 3 tries (D5). One whose checks all passed and whose only evidence problems were
     Work's report format doesn't count: fixing a typo in the report must not cost correct code a try."""
-    n = 0
-    for f in (rd / "verdict").glob(f"{task}-*.json"):
-        v = read_json(f, {}) or {}
-        if v.get("verdict") != "FAIL":
-            continue
-        ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
-        probs = ev.get("problems") or []
-        checks_ok = bool(ev.get("checks")) and all(c.get("exit", 0) == 0 for c in ev["checks"].values())
-        if checks_ok and probs and all(str(x).startswith(REPORT_PROBLEM) for x in probs):
-            continue
-        n += 1
-    return n
+    v = read_json(f, {}) or {}
+    if v.get("verdict") != "FAIL":
+        return False
+    ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
+    probs = ev.get("problems") or []
+    checks_ok = C.own_checks_pass(rd, ev, v.get("task"))  # 0.8.2: its own checks; unbuilt tasks' checks fail anyway
+    # 0.8.2: nor one over a cause only the user can settle (an undeclared dependency, an edited touch list)
+    return not (checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM)
+                                            or refusal_owner(f"evidence: {x}") == "user" for x in probs))
+
+
+def counted_fails(rd: Path, task: str) -> int:
+    floor = C.refreeze_floor(rd)  # 0.8.2: a plan the user changed mid-run starts its tries afresh
+    heads = set()  # 0.8.2: the same commit judged again (a fresh Test after the user's answer) is one try, not two;
+    for f in (rd / "verdict").glob(f"{task}-*.json"):  # Work's "my code is fine" with no commit counts in task_tries
+        if f.stat().st_mtime > floor and counted_fail(rd, f):
+            v = read_json(f, {}) or {}
+            heads.add((read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head") or f.name)
+    return len(heads)
 
 
 def kept_names(rd: Path) -> set[str]:
@@ -780,6 +945,9 @@ def code_line_count(wt: Path, since: str) -> int:
         if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and is_code_file(parts[2]):
             total += int(parts[0]) + int(parts[1])
     return total
+
+
+STRAY_PROBLEM = "commits that no task's try claims and no Work report names"
 
 
 def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: dict,
@@ -830,11 +998,29 @@ def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: di
     return problems
 
 
-def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
-    """Files changed by the commits named "<task> try <n>" (None when there is no such commit)."""
+REPORT_HASH = re.compile(r"^(?:commit|also):\s*`?([0-9a-f]{7,40})", re.M)
+
+
+def reported_commits(rd: Path, task: str | None = None, latest_only: bool = False) -> set[str]:
+    """The commits Work's reports name (`commit:` and `also:` lines), as given (7 to 40 hex digits)."""
+    out: set[str] = set()
+    for t in [task] if task else task_ids(rd):
+        reps = C.work_reports(rd, t)
+        for f in reps[-1:] if latest_only else reps:
+            out |= set(REPORT_HASH.findall(read_work_report(f)))
+    return out
+
+
+def claimed_by(h: str, claimed: set[str]) -> bool:
+    return any(h.startswith(c) or c.startswith(h) for c in claimed)
+
+
+def try_files(wt: Path, base: str, task: str, n: str, named: set[str] | None = None) -> set[str] | None:
+    """Files changed by the commits named "<task> try <n>", and by the commits its report names (0.8.1: a commit
+    message in Work's own words is still Work's try); None when there is no such commit."""
     log = _git(["log", "--format=%H%x09%s", f"{base}..HEAD"], cwd=wt, check=False) if base else ""
     mine = [h for h, _, subj in (ln.partition("\t") for ln in log.splitlines())
-            if re.match(rf"{re.escape(task)} try {re.escape(n)}\b", subj.strip())]
+            if re.match(rf"{re.escape(task)} try {re.escape(n)}\b", subj.strip()) or claimed_by(h, named or set())]
     if not mine:
         return None
     files: set[str] = set()
@@ -843,21 +1029,34 @@ def try_files(wt: Path, base: str, task: str, n: str) -> set[str] | None:
     return files
 
 
-def unclaimed_commits(wt: Path, since: str, head: str, task: str) -> list[str]:
-    """Commits in since..head not named as another task's try ("T2 try 1: ..."), as "<short hash> <subject>"."""
-    log = _git(["log", "--format=%h%x09%s", f"{since}..{head}"], cwd=wt, check=False)
+def unclaimed_commits(wt: Path, since: str, head: str, task: str, claimed: set[str] | None = None,
+                      rd_ids: set[str] | None = None, heads: dict | None = None) -> list[str]:
+    """Commits in since..head not named as another task's try ("T2 try 1: ...") and named in no Work report
+    (`claimed`), as "<short hash> <subject>". With task "", any task's try counts as claimed."""
+    log = _git(["log", "--format=%H%x09%s", f"{since}..{head}"], cwd=wt, check=False)
     out = []
     for ln in log.splitlines():
         h, _, subj = ln.partition("\t")
+        if claimed_by(h, claimed or set()):
+            continue
+        full, h = h, h[:7]
         m = re.match(r"(T\d+) try\b", subj.strip())
+        if m and rd_ids is not None and m.group(1) not in rd_ids:  # 0.8.1: a task the plan doesn't have
+            out.append(f"{h} {subj.strip()[:60]} (no task {m.group(1)} in tasks.md)")
+            continue
+        if m and heads and heads.get(m.group(1)) and not is_ancestor(full, heads[m.group(1)], wt):
+            out.append(f"{h} {subj.strip()[:60]} (made after {m.group(1)}'s report)")  # a try's name, reused late
+            continue
         if not m or m.group(1) == task:
             out.append(f"{h} {subj.strip()[:60]}")
     return out
 
 
 def judged_before(rd: Path, task: str, commit: str) -> bool:
-    """Did an earlier evidence run of this task judge this commit?"""
-    for f in (rd / "evidence").glob(f"{task}-*.json"):
+    """Did an earlier evidence run of this task judge this commit (in this run, or the run it started from)?"""
+    src = (run_meta(rd).get("from") or {}).get("run")
+    folders = [rd / "evidence"] + ([rd.parent / src / "evidence"] if src else [])
+    for f in (g for d in folders for g in d.glob(f"{task}-*.json")):
         h = str((read_json(f, {}) or {}).get("head") or "")
         if h and commit and (h.startswith(commit) or commit.startswith(h)):
             return True
@@ -1707,6 +1906,20 @@ def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
 
 
 
+def extra_tries(meta: dict, sealed: dict | None, task: str) -> int:
+    """Tries the user added: only what both records say, so a grant that stopped halfway gives nothing yet."""
+    return min(int((rec.get("extra_tries") or {}).get(task, 0)) for rec in (meta, sealed or {}))
+
+
+def grant_try(rd: Path, tasks: list[str], words: str) -> None:
+    def more(m, s):
+        for t in tasks:
+            n = extra_tries(m, s, t) + 1  # after a grant that stopped halfway this lands on the same number
+            m.setdefault("extra_tries", {})[t] = s.setdefault("extra_tries", {})[t] = n
+            add_log(m, f"decision: extra try for {t} (user: {words})")
+    update_pair(rd, more)
+
+
 def evidence_run(root: Path, rd: Path, task: str) -> int:
     """`cupid verdict run <task>`: the helper, not a model, runs every locked check and records what happened."""
     meta = run_meta(rd)
@@ -1716,15 +1929,21 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     acc = verify_accept(rd)
     if not acc["ok"]:
         die(acc["detail"])
-    sp = seal_path(rd)
-    if sp.exists() and read_json(sp) is None:  # read_json already tried for a second: stop before the checks run
-        die(f"the helper's own record of this run ({sp}) is there but can't be read right now. Nothing was changed: "
-            "close whatever holds it (an antivirus scan, an editor) and run the same command again")
+    vs = verify_spec(rd)  # 0.8.1: sizes and criteria are the frozen plan's; an edit after the lock can't hide a flag
+    if not vs["ok"]:
+        die(f"{vs['detail']}: nothing is judged against a plan the user didn't freeze. Put it back, or Brain revises it "
+            f"and the user's yes freezes it again ({LOCK_SPEC})")
+    meta, sealed, why = read_pair(rd)
+    if why:  # stop before the checks run
+        die(seal_trouble(rd, why))
+    if unfinished_lock(meta, sealed):
+        die("run.json and the helper's record name different locks of the checks (a lock that stopped halfway, or an "
+            f"edit outside the helper), so there's nothing to judge under. On the user's yes: {C.FORCE_LOCK}")
     if task != RUN_TASK and task not in task_ids(rd) and task_ids(rd):
         die(f"{task} is not a task in tasks.md")
     if _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
         die("the worktree has uncommitted changes: Work commits before Test judges")
-    allowed = set((read_json(rd / "evidence" / f"{task}-{run_try(rd, task)}.json", {}) or {}).get("untracked_after", []))
+    allowed = left_by_checks(rd, task)
     new_untracked = [f for f in untracked(wt) if f not in allowed]
     if new_untracked:
         die("the worktree has files git doesn't track (" + ", ".join(new_untracked[:5]) + "). They'd change what the "
@@ -1752,30 +1971,42 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     # report it has no reason to write.
     rejudge = bool(reported) and not at_report and judged_before(rd, task, reported) and is_ancestor(reported, head, wt)
     if reported and not at_report and not rejudge:
-        problems.append(f"Work reported commit {reported[:8]} but the worktree is at {head[:8]}")
+        later = unclaimed_commits(wt, reported, head, "", reported_commits(rd)) \
+            if is_ancestor(reported, head, wt) else []
+        mine = [x for x in later if re.match(rf"[0-9a-f]+ {re.escape(task)} try\b", x)]
+        if is_ancestor(reported, head, wt) and later and len(mine) < len(later):  # 0.8.1: name them, with a way out
+            problems.append(f"{STRAY_PROBLEM} (after {task}'s reported commit {reported[:8]}): "
+                            + "; ".join(x for x in later if x not in mine)[:200])
+        else:
+            problems.append(f"Work's report names commit {reported[:8]} but the worktree is at {head[:8]}")
     if rejudge:  # only other tasks' tries may sit on top: a commit nobody reported must surface
-        stray = unclaimed_commits(wt, reported, head, task)
+        stray = unclaimed_commits(wt, reported, head, task, reported_commits(rd))
         if stray:
-            problems.append(f"commits after {task}'s reported commit {reported[:8]} that no task's try claims: "
-                            + "; ".join(stray[:3]) + ". Work makes them a try of a task (\"<task> try <n>: ...\") "
-                            "with a report, before Test judges")
-    if task != RUN_TASK or C.judge_mode(rd, meta) == "once":  # judge once: the run verdict carries the 3 tries
+            problems.append(f"{STRAY_PROBLEM} (after {task}'s reported commit {reported[:8]}): " + "; ".join(stray[:3]))
+    once = task == RUN_TASK and C.judge_mode(rd, meta) == "once"
+    tries = {t: C.task_tries(rd, t) for t in task_ids(rd)} if once else {}
+    over = [t for t, n in tries.items() if n > 3 + extra_tries(meta, sealed, t)]
+    if over and not getattr(C._ARGS, "extra_try", False):  # judge once: each task still has its own 3 tries
+        die(f"{', '.join(over)} used its 3 tries (D5). Ask the user; on their yes: cupid verdict run RUN --extra-try "
+            '--approved "<their words>"')
+    # 0.8.2: the yes is given at the three-try stop, before the fourth try exists, as in 0.8.0: the tasks at their
+    # limit get one more (0.8.1 granted only past the limit, so the yes was taken and nothing changed)
+    limit = [t for t, n in tries.items() if n >= 3 + extra_tries(meta, sealed, t)]
+    if limit and getattr(C._ARGS, "extra_try", False):
+        if not getattr(C._ARGS, "approved", None):
+            die("--extra-try needs --approved \"<the user's words>\"", 2)
+        grant_try(rd, limit, C._ARGS.approved)
+    if task != RUN_TASK:
         fails = counted_fails(rd, task)
-        allowed = 3 + int(meta.get("extra_tries", {}).get(task, 0))
-        if fails >= allowed and not getattr(C._ARGS, "extra_try", False):
+        allowed = 3 + extra_tries(meta, sealed, task)
+        used = C.task_tries(rd, task)  # 0.8.2: refused PASSes use tries too, with no FAIL verdict to count
+        if (fails >= allowed or used > allowed) and not getattr(C._ARGS, "extra_try", False):
             die(f"{task} has used its {allowed} tries (D5). Ask the user; on their yes: "
                 f"cupid verdict run {task} --extra-try --approved \"<their words>\"")
-        if fails >= allowed:
+        if fails >= allowed or (used >= allowed and getattr(C._ARGS, "extra_try", False)):
             if not getattr(C._ARGS, "approved", None):
                 die("--extra-try needs --approved \"<the user's words>\"", 2)
-
-            def more(m):
-                m.setdefault("extra_tries", {})[task] = int(m.get("extra_tries", {}).get(task, 0)) + 1
-                m.setdefault("log", []).append({"at": now(), "step": f"decision: extra try for {task} (user: {C._ARGS.approved})"})
-            update_json(rd / "run.json", more)
-            seal(rd, lambda s: s.setdefault("extra_tries", {}).__setitem__(
-                task, int((s.get("extra_tries") or {}).get(task, 0)) + 1))
-            meta = run_meta(rd)
+            grant_try(rd, [task], C._ARGS.approved)
     lock = read_json(rd / "spec.lock", {}) or {}
     if lock.get("deps_sha256") and (rd / "deps.txt").exists() and sha256_file(rd / "deps.txt") != lock["deps_sha256"]:
         problems.append("deps.txt changed after the spec was frozen; new dependencies need the user's yes and a re-freeze")
@@ -1807,18 +2038,25 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         for t in task_ids(rd):
             reps = C.work_reports(rd, t)
             if not reps:
-                problems.append(f"no Work report for {t} (work/{t}-<try>.md): every task is built before the run "
+                problems.append(f"{t}: no Work report for {t} (work/{t}-<try>.md): every task is built before the run "
                                 "verdict")
                 continue
             rc = work_report_commit(rd, t)
             if rc and not is_ancestor(rc, head, wt):
-                problems.append(f"Work's report {reps[-1].name} names commit {rc[:8]}, which isn't in the run's history")
-            n_try = re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1"
-            files = try_files(wt, base, t, n_try)
+                problems.append(f"{t}: Work's report {reps[-1].name} names commit {rc[:8]}, which isn't in the run's "
+                                "history")
+            subj = _git(["log", "-1", "--format=%s", rc], cwd=wt, check=False) if rc else ""
+            km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())  # the try the reported commit belongs to
+            n_try = km.group(1) if km else (re.sub(r"\D", "", reps[-1].stem.rsplit("-", 1)[-1]) or "1")
+            files = try_files(wt, base, t, n_try, reported_commits(rd, t, latest_only=True))
             if files is None:
                 once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
                                   "compared with git")
-            problems += report_problems(rd, wt, t, reps[-1], meta, files)
+            problems += [f"{t}: {x}" for x in report_problems(rd, wt, t, reps[-1], meta, files)]
+        stray = unclaimed_commits(wt, base, head, "", reported_commits(rd), set(task_ids(rd)),
+                                  {t: work_report_commit(rd, t) for t in task_ids(rd)}) if base else []  # 0.8.1
+        if stray:
+            problems.append(f"{STRAY_PROBLEM}: " + "; ".join(stray[:3]))
     flags = []
     if task != RUN_TASK:
         WORK_TESTS.clear()
@@ -1837,18 +2075,36 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if any(r["exit"] != 0 for r in setup):
         problems.append("setup failed, so the checks below may fail for the wrong reason")
     results = {}
-    for c in spec["checks"]:
-        if "run" in c:
-            results[c["id"]] = {**run_cmd(c["run"], wt, rd, spec["timeout"], rd / "evidence" / f"{task}-{n}" /
-                                          f"{c['id']}.out"), "kind": c["kind"]}
-        else:
+    screen = [c for c in spec["checks"] if c.get("screen")]
+    if screen and task == RUN_TASK and not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
+        die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
+            "key is pressed. " + ("The question is recorded now. " if getattr(C._ARGS, "screen", False) else
+                                  "First run cupid verdict run RUN --screen, which records the question. ")
+            + "Ask the user once whether Test may use their screen now, hands off for a minute; on their yes: cupid "
+            'verdict run RUN --screen --approved "<their words>"', 2)
+    for c in [c for c in spec["checks"] if not c.get("screen")] + screen:  # screen checks last (0.8.1)
+        if "run" not in c:
             results[c["id"]] = {"manual": c["manual"]}
+        elif c.get("screen") and task != RUN_TASK:
+            results[c["id"]] = {"screen": "runs in the run verdict, on the user's screen", "kind": c["kind"]}
+        else:
+            out_f = rd / "evidence" / f"{task}-{n}" / f"{c['id']}.out"
+            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"]}
+            if c.get("screen") and res["exit"] != 0:  # a window that opened a moment late: measure once more
+                first = {k: res[k] for k in ("exit", "seconds", "output_sha256", "tail")}
+                os.replace(out_f, out_f.with_name(f"{c['id']}-first.out"))
+                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"], "screen": True,
+                       "first_try": first}
+            elif c.get("screen"):
+                res["screen"] = True
+            results[c["id"]] = res
     if _git(["rev-parse", "HEAD^{tree}"], cwd=wt) != tree or \
             _git(["status", "--porcelain", "--untracked-files=no"], cwd=wt, check=False):
         problems.append("running the checks changed tracked files in the worktree")
     if not verify_accept(rd)["ok"]:
         problems.append("running the checks changed the locked checks")
     ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
+          **({"extra_try": True} if getattr(C._ARGS, "extra_try", False) else {}),  # 0.8.2: the grant, not a Test
           "cupid_version": __import__("cupid_doctor").plugin_version(), **({"judged_again": reported} if rejudge else {}),
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),
@@ -1856,7 +2112,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
     try:
-        seal_file(rd, "evidence", f)
+        seal_file(rd, f)
     except BaseException:  # an unsealed record would only be refused later: take it back, the try can run again
         f.unlink(missing_ok=True)
         raise
@@ -1878,21 +2134,37 @@ def lock_touch(root: Path, rd: Path, a) -> int:
     path = (a.path or "").strip().replace("\\", "/")
     if not path or path.startswith("/") or ".." in path.split("/"):
         die("give a relative path inside the repo: cupid lock touch <path> --approved \"<the user's words>\"", 2)
+    tf, spec_touch = rd / "touch.txt", (read_json(rd / "spec.lock", {}) or {}).get("touch_sha256")
+    meta, sealed, why = read_pair(rd)
+    if why and (rd / "spec.lock").exists():
+        die(seal_trouble(rd, why))
+
+    def align(m, s):  # an earlier `lock touch` stopped before run.json: its yes and its list are in the seal
+        if s.get("touch"):
+            m["touch_sha256"] = s["touch"]
+        else:
+            m.pop("touch_sha256", None)
+        add_log(m, "finished a touch list change that had stopped halfway")
+    if (meta.get("touch_sha256") or None) != ((sealed or {}).get("touch") or None) and \
+            sha256_file(tf) == (sealed.get("touch") or spec_touch):
+        update_pair(rd, align)
     if in_touch_list(path.rstrip("/") + ("/x" if path.endswith("/") else ""), touch_globs(rd)):
         out({"added": False, "detail": f"{path} is already in the touch list"})
         return 0
     if not a.approved:
         die(f"{path} is outside the touch list. Ask the user; on their yes run this again with "
             "--approved \"<their words>\"")
-    tf = rd / "touch.txt"
-    write_text_atomic(tf, tf.read_text(encoding="utf-8").rstrip("\n") + f"\n{path}\n")
 
-    seal(rd, lambda sl: sl.__setitem__("touch", sha256_file(tf)))  # 0.4.19: run.json alone is the project's
-
-    def rec(meta):
-        meta["touch_sha256"] = sha256_file(tf)
-        meta.setdefault("log", []).append({"at": now(), "step": f"decision: touch list + {path} (user: {a.approved})"})
-    update_json(rd / "run.json", rec)
+    def widen(m, s):
+        want = m.get("touch_sha256") or spec_touch  # none before the freeze
+        if want and sha256_file(tf) not in (want, s.get("touch")):
+            die("touch.txt was edited by hand, so it isn't the list the user approved, and nothing was added. Put it "
+                f"back, or have the user approve the whole list again ({LOCK_SPEC})")
+        text = tf.read_text(encoding="utf-8").rstrip("\n") + f"\n{path}\n"
+        m["touch_sha256"] = s["touch"] = sha256_bytes(text.encode())  # 0.4.19: run.json alone is the project's
+        add_log(m, f"decision: touch list + {path} (user: {a.approved})")
+        return [(tf, text)]
+    update_pair(rd, widen)
     out({"added": path})
     return 0
 
@@ -2095,16 +2367,19 @@ def cmd_lock(a) -> int:
         lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
                 "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
                 "deps_sha256": sha256_file(rd / "deps.txt")}
-        meta = run_meta(rd)
-        if meta.pop("touch_sha256", None):  # a re-freeze resets the touch list to what the spec now says
-            save_meta(rd, meta)
-        seal(rd, lambda sl: sl.pop("touch", None))
         lock["approved"] = a.approved.strip()[:300]
-        # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)
-        lock["freeze"] = int((read_json(rd / "spec.lock", {}) or {}).get("freeze", 0)) + 1
-        write_json(rd / "spec.lock", lock)
-        seal_file(rd, "spec.lock", rd / "spec.lock")
-        log_step(rd, f"decision: spec frozen (user: {lock['approved'][:120]})")
+
+        def freeze(m, s):
+            # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)
+            lock["freeze"] = int((read_json(rd / "spec.lock", {}) or {}).get("freeze", 0)) + 1
+            text = json.dumps(lock, indent=2) + "\n"
+            s["spec.lock"] = sha256_bytes(text.encode())
+            for rec, key in ((s, "touch"), (m, "touch_sha256")):  # the touch list is what the spec now says
+                rec.pop(key, None)
+            add_log(m, f"decision: spec frozen (user: {lock['approved'][:120]})")
+            return [(rd / "spec.lock", text)]
+        update_pair(rd, freeze)
+        keep_later(root, rd, spec.read_text(encoding="utf-8"))
         out(lock)
         return 0
     if a.what == "checks":
@@ -2112,10 +2387,10 @@ def cmd_lock(a) -> int:
         if a.force and not (a.approved or "").strip() and not covered:  # replacing the oracle is the user's call
             die('re-locking the checks needs the user\'s yes: cupid lock checks --force --approved "<their words>" '
                 "(no second yes is needed right after the user froze a revised spec)", code=2)
-        if a.force:
+        if a.force:  # logged in the lock's own write, so a re-lock that's refused changes nothing (0.8.1)
             words = (a.approved or "").strip() or covered
-            log_step(rd, f"decision: checks re-locked (user: {words[:120]}"
-                     + ("; the yes that froze the revised spec" if not (a.approved or "").strip() else "") + ")")
+            RELOCK_LOG[:] = [f"decision: checks re-locked (user: {words[:120]}"
+                             + ("; the yes that froze the revised spec" if not (a.approved or "").strip() else "") + ")"]
         return lock_checks(root, rd, a.force)
     if a.what == "touch":
         return lock_touch(root, rd, a)
@@ -2125,12 +2400,14 @@ def cmd_lock(a) -> int:
     return 0 if r["ok"] else 1
 
 
-def earlier_locks(rd: Path) -> set[str]:
-    """Hashes of the locks the checks had before a re-lock: sealed by the helper since 0.8.0, and the kept
-    accept.lock.v<n> files of a run re-locked before that."""
-    sealed = (read_json(seal_path(rd), {}) or {}).get("accept_history") or []
-    kept = [sha256_file(p) for p in rd.glob("accept.lock.v*") if p.is_file()]
-    return {str(h) for h in [*sealed, *(run_meta(rd).get("accept_history") or []), *kept] if h}
+RELOCK_LOG: list[str] = []  # the user's yes to a forced re-lock, written with the lock itself
+
+
+def earlier_locks(sealed: dict | None) -> set[str]:
+    """Hashes of the locks the checks had before a re-lock, as the helper sealed them (0.8.0). Nothing in the run
+    folder counts, the kept accept.lock.v<n> files and run.json included: a file's hash doesn't say who wrote it. A
+    verdict made under a lock that isn't here is judged again (0.8.2)."""
+    return {str(h) for h in (sealed or {}).get("accept_history") or [] if h}
 
 
 def verify_accept(rd: Path) -> dict:
@@ -2188,16 +2465,57 @@ def _glob(rel: str, g: str) -> bool:
 
 
 def required_criteria(rd: Path, task: str, spec: dict) -> list[str]:
-    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it."""
+    """The run verdict covers every locked criterion; a task verdict covers the criteria tasks.md maps to it,
+    except screen checks (0.8.1), which only the run verdict runs."""
     all_ids = [c["id"] for c in spec["checks"]]
     if task == RUN_TASK:
         return all_ids
-    mapped = task_criteria(rd).get(task)
-    return mapped if mapped else all_ids
+    screen = screen_ids(spec)
+    mapped = task_criteria(rd).get(task) or all_ids
+    return [c for c in mapped if c not in screen]
 
 
-def check_verdict(path: Path, rd: Path, root: Path) -> dict:
-    """Is this verdict valid, and does it still describe the code? Test judges; the evidence comes from the helper."""
+def screen_ids(spec: dict) -> set[str]:
+    """Checks that need the user's screen: a window must open, a key must be pressed (0.8.1)."""
+    return {c["id"] for c in spec["checks"] if c.get("screen")}
+
+
+# 0.8.2: every reason a verdict can be refused has an owner, and `cupid state next` sends it there. Before, a PASS
+# refused for something only Work could fix (an unused import, a file outside the touch list) sent a fresh Test for
+# ever. `user`: the run stops and Lead tells the user (tampering, a changed plan or checks, a broken environment);
+# `work`: Work fixes the code or its report; `test`: a fresh Test judges again. Order matters: the first match wins.
+# A reason with no owner fails the self-tests (RefusalOwnerTests), so a new refusal can't be added without one.
+REFUSAL_OWNERS = [
+    (r"evidence: (the worktree no longer contains the base|\S+'s passed commit .* is no longer in the history)", "user"),
+    (r"evidence: (deps\.txt changed after the spec|touch\.txt was edited by hand|running the checks changed|"
+     r"dependency manifests changed but the spec declares|setup failed)", "user"),
+    (r"evidence: (T\d+: )?(no Work report|Work's report|Work's facts report|commits that no task's try claims)", "report"),
+    (r"evidence: ", "work"),
+    (r"(evidence_sha256 doesn't match|\S+: raw output .* (is missing|changed after)|the evidence was made under a lock|"
+     r"accept/ changed|accept\.lock|spec\.lock|run\.json|the helper's|evidence/\S+ was|extra tries for|"
+     r"FAIL locks removed|the touch list's hash|checks\.json|no accept|.*(changed|deleted) outside the helper)", "user"),
+    (r"(\S+: not met|\S+: claimed met, but the evidence shows exit|\S+ \(keep\) broke|"
+     r"\S+ try \S+ already has a FAIL verdict)", "work"),
+    (r"(field \S+ missing|verdict must be one of|no evidence file|evidence must be evidence/|evidence is for|"
+     r"\S+ doesn't match the evidence|\S+: missing from the verdict|\S+: result must be one of|\S+ is locked as manual|"
+     r"\S+: only criteria locked as manual|PASS with no criteria|\S+: met needs|PASS needs|PASS with items in missed|"
+     r"review cites|evidence/\S+ has no seal|made under an earlier lock)", "test"),
+]
+
+
+def refusal_owner(reason: str) -> str | None:
+    """Who can fix a refused verdict's reason: user, work, report (Work, its report only, no try) or test."""
+    for pat, owner in REFUSAL_OWNERS:
+        if re.match(pat, reason):
+            return owner
+    return None
+
+
+def check_verdict(path: Path, rd: Path, root: Path, pair: tuple | None = None) -> dict:
+    """Is this verdict valid, and does it still describe the code? Test judges; the evidence comes from the helper.
+    `pair`: run.json and the seal as the caller already read them together (read_pair)."""
+    pair = pair or read_pair(rd)
+    meta, sealed, _ = pair
     reasons: list[str] = []
     data = read_json(path)
     if not isinstance(data, dict):
@@ -2238,22 +2556,20 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         if not acc["ok"]:
             reasons.append(acc["detail"])
         elif ev and ev.get("accept_lock") != acc["accept_lock"]:
-            if ev.get("accept_lock") in earlier_locks(rd):
+            if ev.get("accept_lock") in earlier_locks(sealed):
                 earlier = True  # sound when it was made; a re-lock (new criterion, revised plan) came after it
             else:
                 reasons.append("the evidence was made under a lock of the checks this run never had")
 
     if verdict in ("PASS", "FAIL"):
-        reasons += seal_problems(rd, cited={f"{task}-{data.get('try')}.json"})
+        reasons += seal_problems(rd, cited={f"{task}-{data.get('try')}.json"}, pair=pair)
+    if verdict == "PASS" and f"{task}-{data.get('try')}" in fail_locks(meta) | fail_locks(sealed):
+        # Locked outcome: asking Test again until it says PASS is not a new try, under this lock or an earlier one.
+        reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
     if earlier and not reasons:  # 0.8.0: it no longer blocks anything; only the run verdict, made now, decides
         return {"file": str(path), "verdict": verdict, "status": "superseded",
                 "reasons": ["made under an earlier lock of the checks (they were re-locked since); the run verdict, "
                             "judged under the current lock, decides"]}
-    sealed_locks = (read_json(seal_path(rd), {}) or {}).get("locked") or {}
-    if verdict == "PASS" and not reasons and "FAIL" in (run_meta(rd).get("locked", {}).get(f"{task}-{data.get('try')}"),
-                                                        sealed_locks.get(f"{task}-{data.get('try')}")):
-        # Locked outcome: asking Test again until it says PASS is not a new try.
-        reasons.append(f"{task} try {data.get('try')} already has a FAIL verdict; it's locked. Work needs a new try")
     if verdict == "PASS" and ev is not None and not reasons:
         try:
             spec = load_checks(rd)
@@ -2263,7 +2579,8 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         manual_ids = {c["id"] for c in spec["checks"] if "manual" in c}
         given = {c.get("id"): c for c in data["criteria"] if isinstance(c, dict)}
         need = required_criteria(rd, task, spec)
-        if not need:
+        screen_only = task != RUN_TASK and not need and bool(set(task_criteria(rd).get(task) or []) & screen_ids(spec))
+        if not need and not screen_only:  # a task proven only by screen checks waits for the run verdict
             reasons.append("PASS with no criteria (empty evidence)")
         for cid in need:
             c = given.get(cid)
@@ -2295,7 +2612,7 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
         for cid, r in ev.get("checks", {}).items():  # a keep check that broke is a regression, whatever the task
             if r.get("kind") == "keep" and r.get("exit") != 0 and cid not in need:
                 reasons.append(f"{cid} (keep) broke: exit {r.get('exit')!r}")
-        if not [c for c in need if c not in manual_ids]:
+        if not [c for c in need if c not in manual_ids] and not screen_only:
             reasons.append("PASS needs at least one criterion proven by a check")
         reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
         if data["missed"]:
@@ -2332,16 +2649,21 @@ def check_verdict(path: Path, rd: Path, root: Path) -> dict:
 
 def note_locked(rd: Path, results: list[dict]) -> None:
     """Remember every valid FAIL verdict, so the same try can't later be rewritten as PASS."""
-    fails = []
+    fails = set()
     for r in results:
         if r["verdict"] == "FAIL" and r["status"] in ("valid", "superseded", "stale"):
             d = read_json(Path(r["file"]), {}) or {}
-            fails.append(f"{d.get('task')}-{d.get('try')}")
-    if fails:
-        def add(meta):
-            meta.setdefault("locked", {}).update({k: "FAIL" for k in fails})
-        update_json(rd / "run.json", add)
-        seal(rd, lambda s: s.setdefault("locked", {}).update({k: "FAIL" for k in fails}))
+            fails.add(f"{d.get('task')}-{d.get('try')}")
+    meta, sealed, why = read_pair(rd)
+    if why and not fails or fails <= fail_locks(meta) == fail_locks(sealed):
+        return  # nothing new, and no FAIL that only one of the two records has
+
+    def add(m, s):
+        one_sided = sorted(fail_locks(m) ^ fail_locks(s))
+        if one_sided:
+            add_log(m, f"FAIL locks only one record had, now in both: {', '.join(one_sided)}")
+        s.setdefault("locked", {}).update({k: "FAIL" for k in fails})  # update_pair copies them to run.json
+    update_pair(rd, add)
 
 
 def reuse_candidate(root: Path, rd: Path) -> Path | None:
@@ -2358,6 +2680,7 @@ def reuse_candidate(root: Path, rd: Path) -> Path | None:
         all_ids = set(required_criteria(rd, RUN_TASK, load_checks(rd)))
     except ValueError:
         return None
+    pair = read_pair(rd)
     for task, f in sorted(latest_verdicts(rd).items()):
         if task == RUN_TASK:
             continue
@@ -2365,7 +2688,7 @@ def reuse_candidate(root: Path, rd: Path) -> Path | None:
         ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
         covered = {c.get("id") for c in v.get("criteria", []) if isinstance(c, dict)}
         if (v.get("verdict") == "PASS" and ev.get("tree_hash") == tree and ev.get("accept_lock") == acc["accept_lock"]
-                and all_ids <= covered and check_verdict(f, rd, root)["status"] in ("valid", "superseded")):
+                and all_ids <= covered and check_verdict(f, rd, root, pair)["status"] in ("valid", "superseded")):
             return f
     return None
 
@@ -2405,9 +2728,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
         return 1
     final = rd / "verdict" / f"{RUN_TASK}-{n}.json"
     os.replace(tmp, final)
-    meta = run_meta(rd)
-    meta.setdefault("log", []).append({"at": now(), "step": f"run verdict reused from {src.name}: same tree and checks"})
-    save_meta(rd, meta)
+    log_step(rd, f"run verdict reused from {src.name}: same tree and checks")
     out({"reused": True, "verdict": f"verdict/{final.name}", "from": f"verdict/{src.name}",
          "next": "cupid verdict check"})
     return 0

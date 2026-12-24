@@ -71,6 +71,8 @@ The user is asked only for what is theirs: what a helper or `cupid next:` says n
 - a step `cupid next:` names, a helper command it gives, or a fix a helper's refusal spells out;
 - a retry inside the budget, a fresh Test or Work after one was lost, re-running a check, a commit Work forgot;
 - the re-lock right after the user froze a revised spec (their yes covers it).
+- **A new idea mid-run goes to a later run (0.8.1):** when the user adds something while a run is going, keep it with `cupid state later add "<their words>"` and say so in one line ("kept for the next run"). Bring it into this run only if they say it's for this run, and then it's a spec revision with their yes. The next plan starts from `.cupid/later.md`.
+- **A run that went wrong can be replaced, keeping its work (0.8.1):** `cupid state init <slug> --mode exec --from <run>` starts a new run from that run's commits (checks still proven on its base, and Test judges the carried work again). Offer it when a run is stuck on its plan but its code is worth keeping.
 When more than one question is waiting, put them in one message, one numbered line each, saying what each yes does. Run each command once first so its question is recorded, then ask. One plain yes answers every question in that message. If the reply doesn't say yes to all of them, ask again only about the ones it didn't, in one line each. Never ask something the step didn't ask, and never stop with nothing for the user to decide.
 
 ## Talking to the user

@@ -479,16 +479,16 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
     marker = rd / ".verdicts-checked"
     since = marker.stat().st_mtime if marker.exists() else 0
     bad, seen = [], []
-    for task, f in latest_verdicts(rd).items():
-        if f.stat().st_mtime < since:
-            continue
-        r = check_verdict(f, rd, root)
-        seen.append(r)
-        if r["status"] == "invalid":
-            bad.append(f"{f.name}: {'; '.join(r['reasons'])}")
     try:
+        for task, f in latest_verdicts(rd).items():
+            if f.stat().st_mtime < since:
+                continue
+            r = check_verdict(f, rd, root)
+            seen.append(r)
+            if r["status"] == "invalid":
+                bad.append(f"{f.name}: {'; '.join(r['reasons'])}")
         note_locked(rd, seen)
-    except LockTimeout as e:
+    except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"locked outcomes not recorded: {e}")
     if bad and not event.get("stop_hook_active"):
         print("Cupid.js: your verdict isn't valid yet. Fix it (or change the verdict), then run "
