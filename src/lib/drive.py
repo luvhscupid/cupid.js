@@ -74,6 +74,8 @@ def start(within=15):
 
 
 class App:
+    started: "set[int]" = set()  # what this check has started so far
+
     def __init__(self, within):
         file = (TREE / PLAN["start"]).resolve()
         if not file.is_file():
@@ -84,7 +86,7 @@ class App:
         self.id, self.pids, self._window = os.environ["CUPID_APP"], set(), 0
         self.before = set(screen.windows()) if PLAN["kind"] == "window" else set()
         sign = PLAN["running"]
-        again = sign.get("url") and screen.processes_of(self.id, self.pids)  # this check's own app is up: the user double-clicks once more
+        again = sign.get("url") and screen.processes_of(self.id, set(App.started))  # this check's own app is up: the user double-clicks once more
         if sign.get("url") and not again and screen.ready(sign, TREE):
             raise Wrong(f"something else already answers at {sign['url']}")
         self.sign_file = sign.get("file") and TREE / sign["file"]
@@ -97,6 +99,8 @@ class App:
         seen = _wait(lambda: screen.ready(sign, TREE, self.own(), self.before), within)
         if not seen:
             said = self.log.read_text(errors="replace")[-600:] if self.log.is_file() else ""
+            new = [t for w, (_, t) in screen.windows().items() if w not in self.before] if PLAN["kind"] == "window" else []
+            said += f" (these windows came up: {', '.join(new)})" if new else ""  # on Windows the only words it has
             raise Wrong(f"no running sign after {within} s. The app said: {said.strip() or 'nothing'}")
         self.programs = {screen.program(p) for p in self.own()}
         if sign.get("window"):
@@ -106,6 +110,7 @@ class App:
 
     def own(self):
         self.pids |= screen.processes_of(self.id, self.pids)
+        App.started |= self.pids
         if screen.WINDOWS:  # a check that's cut off can't close its app: the program does it, from this list
             (Path(os.environ["CUPID_OUT"]) / f"{self.id}.pids").write_text(" ".join(map(str, self.pids)))
         return self.pids

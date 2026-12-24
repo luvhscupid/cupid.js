@@ -5,7 +5,7 @@ You work in this folder: `checks/` and `standin/`. The project is read-only to y
 **First, read the plan as someone who has to check it.** If a criterion can't be checked because the plan leaves something open or contradicts itself, answer `gap` and say what has to be decided. Don't fill it in yourself. A small choice that no user would notice isn't a gap.
 
 **`checks/C1.py`, one Python file for each criterion that isn't manual.** Exit code 0 means it's met; anything else (an exception, `sys.exit(1)`) means it isn't.
-- It runs in the project's folder, with Python's standard library and `drive`.
+- It runs in a copy of the project's folder as it is before anybody used the app; what another check left behind is gone. It has Python's standard library and `drive`.
 - Start the app and press keys only through `drive`. Anything else that starts programs or sends keys is refused.
 - The core criterion's check uses the app the way the person will: `drive.start()` or `drive.run()`.
 - Check what the plan says and nothing else: exact names, titles and output from `contract`. Something the plan doesn't fix (a colour, a size, extra spaces) must not fail the app.

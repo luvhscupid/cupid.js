@@ -105,14 +105,12 @@ def _try(run: Run) -> str:
     tree, shown = run.folder / "try", run.checks.on_screen(run.plan)
     run._stop_our_app()
     run.say("trying the app on your screen, please don't type" if shown else "trying the app")
-    failing = []
-    for c in run.checks.ids:  # each on its own copy: what one leaves behind isn't there for the next
-        remove_tree(tree)
-        shutil.copytree(run.root, tree, ignore=shutil.ignore_patterns(*LEFT_OUT), symlinks=True)
-        failing += run._failing([c], tree, f"try-{c}")
+    remove_tree(tree)
+    shutil.copytree(run.root, tree, ignore=shutil.ignore_patterns(*LEFT_OUT), symlinks=True)
+    failing = run._failing(run.checks.ids, tree, "try")
     remove_tree(tree)
     run.say("your screen is free again") if shown else None
-    pictures = [str(p) for c in run.checks.ids for p in sorted((run.folder / "out" / f"try-{c}").glob("*.png"))[-1:]]
+    pictures = [str(p) for c in run.checks.ids for p in sorted((run.folder / "out" / "try").glob(f"{c}-*.png"))[-1:]]
     see = f"\nLook at these pictures yourself, as the user would, before you say it's good: {', '.join(pictures)}" if pictures else ""
     if failing:
         run.save(rounds=run.rec["rounds"] + 1)

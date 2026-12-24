@@ -751,6 +751,7 @@ OLD = (HERE / "old_replays.txt").read_text().split()
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     Project.close = lambda self: shutil.rmtree(self.tmp, ignore_errors=True)
     args = sys.argv[1:]
     jobs = int(args.pop(args.index("-j") + 1)) if "-j" in args else 4

@@ -89,6 +89,17 @@ def a_page_can_be_started_twice():
     other.kill()
 
 
+def one_check_doesnt_see_what_another_typed():
+    tree, folder = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    (tree / "box.py").write_text(BOX, encoding="utf-8")
+    start_file(tree, "box", BOX_COMMAND)
+    for c in ("C1", "C2"):
+        (folder / f"{c}.py").write_text(CORE, encoding="utf-8")
+    got = Checks(folder).run(["C1", "C2"], tree, PLAN, Path(tempfile.mkdtemp()), lambda: None)
+    assert got["C1"]["ok"] and got["C2"]["ok"], got
+    assert not (tree / "notes.txt").exists()
+
+
 def no_key_reaches_another_program():
     other = other_window("bank")
     wid = next(w for w, (_, t) in screen.windows().items() if t == "bank")
@@ -137,7 +148,7 @@ def an_older_copy_isnt_taken_for_the_new_one():
 
 def an_app_that_never_shows_up_fails_with_its_own_words():
     ok, said = check('import drive\ndrive.start(within=2)', app="raise SystemExit('port taken')")
-    assert not ok and "port taken" in said, said
+    assert not ok and ("no running sign" if WINDOWS else "port taken") in said, said
 
 
 def a_cut_off_check_doesnt_leave_the_app():
@@ -251,6 +262,7 @@ def an_app_that_passes_but_wont_start_from_the_real_folder():
 
 def main():
     """Each test in a process of its own, so one that hangs is cut off, named, and doesn't take the rest with it."""
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     names = [n for n, f in globals().items() if callable(f) and getattr(f, "__module__", "") == "__main__" and n[0] != "_"
              and n not in ("check", "other_window", "main") and f.__class__.__name__ == "function"]
     if len(sys.argv) == 3 and sys.argv[1] == "--one":

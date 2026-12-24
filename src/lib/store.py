@@ -179,20 +179,24 @@ def head(cwd: Path) -> str:
     return git(cwd, "rev-parse", "--verify", "-q", "HEAD", check=False)
 
 
+def retry(do) -> None:
+    """Windows: a program that was just closed still holds its files for a moment."""
+    for n in range(20):
+        try:
+            return do()
+        except OSError:
+            if n == 19:
+                raise
+            time.sleep(0.25)
+
+
 def remove_tree(path: Path) -> None:
     """Only for folders this program made itself."""
     def writable(fn, p, _exc):  # Windows: git marks its objects read-only
         os.chmod(p, 0o700)
         fn(p)
-    for n in range(20):
-        try:
-            if path.exists():
-                shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": writable})
-            return
-        except OSError:  # Windows: a program that was just closed still holds its folder for a moment
-            if n == 19:
-                raise
-            time.sleep(0.25)
+    if path.exists():
+        retry(lambda: path.exists() and shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": writable}))
 
 
 # ------------------------------------------------------------------ what the user said

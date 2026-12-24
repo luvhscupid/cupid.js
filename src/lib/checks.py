@@ -13,7 +13,7 @@ from pathlib import Path
 
 import screen
 from roles import wait_for
-from store import PLUGIN, Stop, sha
+from store import PLUGIN, Stop, retry, sha
 
 # Read once at the start: an update of the plugin while a run is going changes nothing for that run.
 OWN = {n: (PLUGIN / "lib" / n).read_bytes() for n in ("drive.py", "screen.py")}
@@ -29,6 +29,35 @@ BYPASS = re.compile(r"xdotool|ydotool|wtype|xdg-open|gtk-launch|gio open|SendKey
                     r"pynput|startfile|ShellExecute|Start-Process|webbrowser|explorer(\.exe)?\b|osascript|^\s*(import|from) screen\b|"
                     r"os\.system|os\.popen", re.I | re.M)
 WORK_TEST = re.compile(r"(^|[\"'/\\ ])(tests?[/\\][\w./\\-]+|test_\w+\.\w+|[\w-]+[._-](test|spec)s?\.\w+)")
+
+
+class Fresh:
+    """Puts a folder back as it was between two tries, so notes one check typed aren't there for the next."""
+    LEAVE = {".git", "node_modules", ".venv"}  # big, and not where an app keeps its data
+
+    def __init__(self, tree: Path, keep: Path):
+        self.tree, self.keep = tree, keep
+        for f in self._files():
+            (keep / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tree / f, keep / f)
+        self.files = self._files()
+
+    def _files(self) -> dict[Path, tuple]:
+        found = {}
+        for folder, names, files in os.walk(self.tree):
+            names[:] = [n for n in names if n not in self.LEAVE]
+            for f in (Path(folder) / n for n in files if n not in self.LEAVE):
+                found[f.relative_to(self.tree)] = (f.stat().st_mtime_ns, f.stat().st_size) if f.is_file() else ()
+        return found
+
+    def again(self) -> None:
+        now = self._files()
+        for f in now.keys() - self.files.keys():
+            retry(lambda: (self.tree / f).unlink())
+        for f, was in self.files.items():
+            if was and now.get(f) != was:
+                (self.tree / f).parent.mkdir(parents=True, exist_ok=True)
+                retry(lambda: shutil.copy2(self.keep / f, self.tree / f))
 
 
 class Checks:
@@ -84,7 +113,7 @@ class Checks:
         results = {}
         shutil.rmtree(out, ignore_errors=True)  # only this run's output and pictures
         out.mkdir(parents=True, exist_ok=True)
-        tmp = tempfile.mkdtemp(prefix="cupid-checks-")
+        tmp, keep = tempfile.mkdtemp(prefix="cupid-checks-"), tempfile.mkdtemp(prefix="cupid-keep-")
         try:
             for name, body in self.files.items():
                 (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
@@ -97,13 +126,16 @@ class Checks:
             # A window app is also started minimized on Windows: that's how a shortcut or the taskbar may start it,
             # and it's how the first real app broke.
             screen_ids, starts = self.on_screen(plan), ["normal", "minimized"] if os.name == "nt" else ["normal"]
+            fresh = Fresh(tree, Path(keep))
             for c in ids:
                 for how in starts if c in screen_ids else ["normal"]:
                     results[c] = self._one(c, how, Path(tmp), tree, env, out, tick)
+                    fresh.again()
                     if not results[c]["ok"]:
                         break
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+            shutil.rmtree(keep, ignore_errors=True)
         return results
 
     def _one(self, c: str, how: str, tmp: Path, tree: Path, env: dict, out: Path, tick) -> dict:
@@ -127,7 +159,8 @@ def run_command(cmd: str, cwd: Path, log: Path, tick) -> dict:
     argv: list[str] | str = cmd
     if os.name == "nt":
         git = shutil.which("git")
-        beside = [Path(git).resolve().parent.parent / "bin" / "bash.exe"] if git else []
+        # git is in cmd, bin or mingw64/bin, depending on who asks; bash is in Git's own bin. Never System32's, that's WSL's
+        beside = [p / "bin" / "bash.exe" for p in list(Path(git).resolve().parents)[:4]] if git else []
         bash = next((str(b) for b in [Path(os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "-")), *beside] if b.is_file()), None)
         if not bash:
             raise Stop("I can't find Git Bash on this computer, and the plan's commands are run with it.")
