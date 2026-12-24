@@ -15,7 +15,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]  # an older and a current Python
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40  # Windows ran 25 to 30 minutes
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

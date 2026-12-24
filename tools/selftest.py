@@ -6390,7 +6390,8 @@ class RandomWalkTests(unittest.TestCase):
 
     # each found a fault; together they cover 1 to 5 tasks, both judging modes, honest and never-right roles, kills,
     # a user's commit, and the user's answers to stops (48, 60, 91, 212)
-    SEEDS = (0, 6, 17, 25, 29, 32, 37, 48, 58, 60, 91, 212)
+    SEEDS = (0, 6, 17, 25, 29, 32, 37, 58) + (() if os.name == "nt" else (48, 60, 91, 212))  # Windows starts
+    # processes slowly: the four answer seeds there pushed the job past CI's time limit, and Linux runs them
 
     def test_fixed_seeds(self):
         import random_walk
