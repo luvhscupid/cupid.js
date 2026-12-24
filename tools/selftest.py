@@ -6836,6 +6836,25 @@ class RealUseTests(unittest.TestCase):
         self.assertIn("didn't stay running", nxt)  # ways on, never the same start for ever
         self.assertIn("cupid state end --status failed", nxt)
 
+    def test_a_warning_before_the_running_sign_is_no_failure(self):
+        rd, wt = self.p.exec_run()
+        lock = json.loads((rd / "spec.lock").read_text())
+        name = "app.cmd" if os.name == "nt" else "app.sh"
+        body = ("@echo off\r\necho settings missing, using defaults\r\necho app is running\r\nping -n 30 127.0.0.1 >nul\r\n"
+                if os.name == "nt" else "#!/bin/sh\necho 'settings missing, using defaults'\necho 'app is running'\nsleep 30\n")
+        (self.p.root / name).write_text(body)
+        lock["core"] = {"id": "C1", "manual": False, "reason": "", "kind": "window", "start": name, "screen": True}
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.p.edit_meta(rd, lambda m: m.update(merged="now"))
+        r = self.p.cupid("state", "handover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("is running", r.stdout)
+        pid = json.loads((rd / "run.json").read_text())["handover"]["pid"]
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        else:
+            os.kill(pid, 15)
+
     def test_an_app_that_stops_right_after_starting_is_a_failed_hand_over(self):
         rd, wt = self.p.exec_run()
         name = self.start_file(ok=False)
@@ -7003,10 +7022,12 @@ class DecisionWordsTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)  # recorded, but a no never clears it: it goes back to Work
         self.assertIn(tid, [t["id"] for t in self._failed()])
         self.assertIn("broken", json.loads((self.rd / "run.json").read_text())["user_fail"]["words"])
-        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes, merge it anyway"})
-        r = self.p.cupid("state", "step", f"decision {tid}: user: yes, merge it anyway")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self._failed(), [])
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes, fix it"})
+        r = self.p.cupid("state", "step", f"decision {tid}: user: yes, fix it")
+        self.assertEqual(r.returncode, 0, r.stderr)  # a decision line never clears it: that's the merge question's
+        self.assertIn(tid, [t["id"] for t in self._failed()])
+        import cupid_cli
+        self.assertIn(f"Merge it although {tid} failed?", cupid_cli.merge_question(self.rd, {}, [], "", [tid]))
 
     def _failed(self):
         code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import cupid_cli; from pathlib import Path; "

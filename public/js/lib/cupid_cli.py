@@ -1990,8 +1990,7 @@ def decision_words_problem(root: Path, rd: Path, step: str) -> tuple[str | None,
         if str(hit.get("at", "")) < str(t.get("at", "")):
             return (f"\"{m.group(1)[:80]}\" was said before {t['id']} ran, so it can't answer it: tell the user what "
                     "the try showed and ask them", False)
-        TRY_ANSWER.update(id=t["id"], yes=answer_problem(str(hit.get("text", "")), "merge it anyway") is None,
-                          words=str(hit.get("text", ""))[:600])
+        TRY_ANSWER.update(id=t["id"], words=str(hit.get("text", ""))[:600])
     if hit:
         DECISION_HIT.append(hit["h"])  # spent once the step is logged: one reply backs one decision
         return None, False
@@ -2545,11 +2544,10 @@ def cmd_state(a) -> int:
             add_log(m, m["step"])
             if DECISION_HIT:
                 m["decision_msgs"] = (m.get("decision_msgs") or []) + DECISION_HIT[-1:]
-            if TRY_ANSWER.get("id"):  # a yes clears the try; anything else is the user saying it's broken: to Work
-                m.setdefault("try_answers", {})[TRY_ANSWER["id"]] = "yes" if TRY_ANSWER["yes"] else "no"
-                if not TRY_ANSWER["yes"] and (rd / "wt").is_dir():
-                    m["user_fail"] = {"at": now(), "words": TRY_ANSWER["words"],
-                                      "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
+            if TRY_ANSWER.get("id") and (rd / "wt").is_dir():  # their answer to a failed try goes to Work; a yes
+                # to merging it anyway is the merge question's (cupid state merge --approved), never this line
+                m["user_fail"] = {"at": now(), "words": TRY_ANSWER["words"], "try": TRY_ANSWER["id"],
+                                  "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
             if said and m.get("merged"):  # after the merge there's no run copy: it's a failed hand-over, with ways on
                 m["handover"] = {"at": now(), "status": "failed",
                                  "why": "the user says: " + said.group(1).strip()[:300], "output": ""}
@@ -3277,7 +3275,13 @@ def seal_problems(rd: Path, cited: set[str] | None = None, pair: tuple | None = 
     return problems
 
 
-def merge_problems(root: Path, rd: Path) -> list[str]:
+def user_blocks(rd: Path) -> list[str]:
+    """0.9.0: what only the user's yes to the merge question can set aside: each failed live try nothing has cleared
+    ("try-1"), whatever they said about it since. A no went to Work; a yes is `cupid state merge --approved`."""
+    return [str(t.get("id")) for t in failed_tries(rd, rd / "wt")]
+
+
+def merge_problems(root: Path, rd: Path, user_side: bool = True) -> list[str]:
     """Why the run can't land yet. The run verdict is the proof (0.8.0): a fresh Test ran every locked check on the
     final tree, under the current lock, and judged every criterion. Task verdicts are the path to it, so an old one
     (an earlier lock, an older version, later commits) no longer blocks a run the run verdict proves. A task whose
@@ -3318,14 +3322,17 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
         r = check_verdict(lv[RUN_TASK], rd, root, pair)
         if r["status"] != "valid" or r["verdict"] != "PASS":
             problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
-    for t in failed_tries(rd, rd / "wt"):  # 0.9.0: a failed live try of the app counts, whatever came after it
+    for t in failed_tries(rd, rd / "wt") if user_side else []:  # 0.9.0: a failed live try counts until cleared
         problems.append(f"a live try of the app failed ({t.get('id')}: `{str(t.get('cmd'))[:80]}`, exit {t.get('exit')}) "
                         "and nothing has cleared it: Work fixes the code and the same try passes on the new commit, or "
-                        f"the user decides: tell them what failed, ask, then cupid state step \"decision {t.get('id')}: "
-                        "user: <their reply, exactly>\". Only their yes, sent after the try, clears it; a no sends it "
-                        "back to Work (a try that passes only after its script changed doesn't clear it, and nothing "
-                        "else Lead writes does)")
+                        "the user says yes to merging it anyway. For that, run cupid state merge once (it records the "
+                        f"question), tell them what failed and ask in these words: \"Merge it although {t.get('id')} "
+                        "failed?\" Only a yes to that, through cupid state merge --approved \"<their words>\", merges "
+                        f"it. Any other answer (\"fix it\", a no): cupid state step \"decision {t.get('id')}: user: "
+                        "<their words>\", and Work fixes it")
     uf = meta.get("user_fail") or {}
+    if uf and uf.get("try") and not user_side:
+        uf = {}  # a no to a failed try: the merge question can still take the user's later yes
     if uf and uf.get("head") == _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False):
         problems.append(f"the user tried the app and it didn't work (\"{str(uf.get('words'))[:120]}\"); nothing changed "
                         "since, so Work reproduces it first and fixes it")
@@ -3364,14 +3371,20 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         landed = _git(["rev-parse", f"{done_mc}^{{tree}}"], cwd=root)
         print("the merge was already in git (a stop before its record); recording it now", file=sys.stderr)
     else:
-        problems = merge_problems(root, rd)
+        problems = merge_problems(root, rd, user_side=False)
         if problems:
             out({"merged": False, "problems": problems})
             return 1
-        flags, untried = run_flags(rd), core_untried(rd)
+        flags, untried, blocks = run_flags(rd), core_untried(rd), user_blocks(rd)
         covered = merge_covered(rd)
-        if (flags or untried or not covered) and not (getattr(_ARGS, "approved", None) or "").strip():
-            die(merge_question(rd, meta, flags, untried), 2)  # 0.9.0: asked and enforced, never without a yes
+        if (flags or untried or blocks or not covered) and not (getattr(_ARGS, "approved", None) or "").strip():
+            die(merge_question(rd, meta, flags, untried, blocks), 2)  # 0.9.0: asked and enforced, never without a yes
+        if blocks:  # the user said yes to merging although these tries failed (the helper checked it was asked)
+            def accepted(m):
+                m.setdefault("try_answers", {}).update({b: "yes" for b in blocks})
+                if (m.get("user_fail") or {}).get("try"):
+                    m.pop("user_fail", None)
+            update_json(rd / "run.json", accepted)
         before = _git(["rev-parse", "HEAD"], cwd=root)
         _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
               f"cupid: merge run {meta['id']}"], cwd=root)
@@ -3505,32 +3518,35 @@ def state_handover(root: Path, rd: Path, a) -> int:
         deadline = time.time() + HANDOVER_WAIT
         while time.time() < deadline:
             time.sleep(0.25)
-            text = log.read_text(encoding="utf-8", errors="replace")
-            bad = next((ln for ln in text.splitlines() if HANDOVER_ERROR.search(ln)), "")
-            if bad:  # 0.9.0: "could not get ready" is an error, not the running sign
-                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
-                break
-            if any(HANDOVER_SIGN.search(ln) for ln in text.splitlines()):
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            code = proc.poll()
+            # 0.9.0: the running sign counts on a line that isn't itself an error ("could not get ready" isn't one);
+            # a warning before it ("settings missing, using defaults") doesn't make a running app dead
+            if any(HANDOVER_SIGN.search(ln) and not HANDOVER_ERROR.search(ln) for ln in lines):
                 status = "ok"
                 break
-            code = proc.poll()
             if code not in (None, 0):
                 why = f"it stopped right after starting (exit {code})"
                 break
-        if status == "ok":  # ready; still there a moment later, with no error since?
+            bad = next((ln for ln in lines if HANDOVER_ERROR.search(ln)), "")
+            if bad and code == 0:  # the start file is done, printed an error and no running sign: nothing runs
+                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
+                break
+        if status == "ok":  # said it runs; still there a moment later? (errors matter only without the sign)
             time.sleep(1.5)
+            code = proc.poll()
+            if code not in (None, 0):
+                status, why = "failed", f"it said it was running, then stopped (exit {code})"
+        elif not why:
             code = proc.poll()
             bad = next((ln for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()
                         if HANDOVER_ERROR.search(ln)), "")
-            if code not in (None, 0):
-                status, why = "failed", f"it said it was running, then stopped (exit {code})"
-            elif bad:
-                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
-        elif not why:
-            code = proc.poll()
-            status = "unconfirmed" if code in (None, 0) else "failed"
-            why = ("it started, but it didn't say it's running within "
-                   f"{HANDOVER_WAIT} s" if status == "unconfirmed" else f"it stopped (exit {code})")
+            if bad:
+                status, why = "failed", f"no running sign, and its output shows an error: {bad.strip()[:200]}"
+            else:
+                status = "unconfirmed" if code in (None, 0) else "failed"
+                why = ("it started, but it didn't say it's running within "
+                       f"{HANDOVER_WAIT} s" if status == "unconfirmed" else f"it stopped (exit {code})")
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
     rec = {"at": now(), "cmd": cmd if isinstance(cmd, str) else " ".join(cmd), "status": status, "why": why,
            "pid": proc.pid if proc else None, "output": "evidence/tries/handover.out"}
@@ -3551,10 +3567,14 @@ def merge_covered(rd: Path) -> bool:
     return bool((read_json(rd / "spec.lock", {}) or {}).get("merge_ok"))
 
 
-def merge_question(rd: Path, meta: dict, flags: list[str], untried: str) -> str:
+def merge_question(rd: Path, meta: dict, flags: list[str], untried: str, blocks: list[str] | None = None) -> str:
     """The one question before a merge that needs the user (0.9.0), with what they need to answer it."""
     parts = []
-    if not flags and not untried:
+    if blocks:
+        parts.append(f"a live try failed ({', '.join(blocks)}): tell them what it showed and ask in these words: "
+                     f"\"Merge it although {' and '.join(blocks)} failed?\" Any answer but a yes to that (\"fix it\", "
+                     f"a no): cupid state step \"decision {blocks[0]}: user: <their words>\", and Work fixes it")
+    if not flags and not untried and not blocks:
         parts.append("the plan was frozen before its question covered the merge, so ask: every check passed and "
                      "nothing is flagged; merge it into their project?")
     if untried:
@@ -4188,10 +4208,13 @@ def approval_action(a) -> str | None:
             flags, untried = [], ""
         try:
             covered = merge_covered(rd) if rd else True
+            blocks = user_blocks(rd) if rd else []
         except Exception:
-            covered = True
+            covered, blocks = True, []
         parts = ([f"{untried} untried, the user tries it"] if untried else []) + \
-            ([f"flags {_fp(flags)[:8]}"] if flags else []) + ([] if covered or flags or untried else ["not in the plan's yes"])
+            ([f"flags {_fp(flags)[:8]}"] if flags else []) + \
+            ([f"although {' and '.join(blocks)} failed"] if blocks else []) + \
+            ([] if covered or flags or untried or blocks else ["not in the plan's yes"])
         return f"state merge ({', '.join(parts)})" if parts else None
     if cmd == "state" and sub == "trust" and getattr(a, "slug", None) == "add" and a.text:
         # 0.9.0: trusting a folder is a question and the user's later yes, like every other approval
