@@ -209,7 +209,7 @@ def acceptance_ids(rd: Path) -> list[str]:
     return list(dict.fromkeys(re.findall(r"\bC\d+\b", sec or "")))
 
 
-_PATHISH = re.compile(r"[\w.\-/\\]+\.(?:py|ps1|psm1|sh|bash|js|mjs|cjs|ts|tsx|jsx|go|rb|php|java|kt|cs|bat|cmd|exe)\b",
+_PATHISH = re.compile(r"[\w.\-/\\]+\.(?:py|ps1|psm1|sh|bash|js|mjs|cjs|ts|tsx|jsx|go|rb|php|java|kt|cs|bat|cmd|exe|lua)\b",
                       re.I)
 
 
