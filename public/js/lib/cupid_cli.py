@@ -974,7 +974,6 @@ def failed_tries(rd: Path, wt: Path) -> list[dict]:
     passing try with the same scripts after a newer Work commit, or by the user's answer after it. A try that passes
     only after its script changed is a new try, never a replacement: the fail stands."""
     tries = live_tries(rd)
-    log = [e for e in run_meta(rd).get("log") or [] if isinstance(e, dict)]
     out = []
     for i, t in enumerate(tries):
         if t.get("exit") == 0:
@@ -982,12 +981,9 @@ def failed_tries(rd: Path, wt: Path) -> list[dict]:
         later = tries[i + 1:]
         fixed = any(x.get("exit") == 0 and x.get("scripts") == t.get("scripts") and x.get("head") != t.get("head")
                     and t.get("head") and is_ancestor(t["head"], x.get("head", ""), wt) for x in later)
-        # only the user's own recorded answer to THIS try clears it: `decision try-N: user: <their reply>`, checked
-        # against their messages like every quote. Lead's other notes, and a quote nobody could check, don't
-        # >=: the log keeps whole seconds, and a line naming try-N can't be older than try N itself
-        answered = any(str(e.get("at", "")) >= str(t.get("at", "")) and
-                       re.match(rf"decision {re.escape(str(t.get('id')))}:\s*user:", str(e.get("step", "")), re.I) and
-                       "[Lead's word" not in str(e.get("step", "")) for e in log)
+        # only the user's own yes to THIS try clears it: `decision try-N: user: <their reply>`, a reply sent after
+        # the try and read as a yes (recorded by the helper, never by Lead). A no goes to Work as their failure
+        answered = (run_meta(rd).get("try_answers") or {}).get(str(t.get("id"))) == "yes"
         if not (fixed or answered):
             out.append(t)
     return out
@@ -1943,6 +1939,7 @@ def d5_guard(rd: Path, step: str) -> str:
 
 
 DECISION_HIT: list[str] = []
+TRY_ANSWER: dict = {}  # 0.9.0: the user's checked answer to a failed live try, set by decision_words_problem
 DECISION_WORDS = re.compile(r"^decision(?:\s+(?:T\d+|RUN|try-\d+))?:\s*(?:user|take out):\s*(?:(?:it )?(?:doesn't|does not|"
                             r"didn't|did not) work:\s*)?(.+)$", re.I | re.S)
 
@@ -1985,6 +1982,16 @@ def decision_words_problem(root: Path, rd: Path, step: str) -> tuple[str | None,
     if newest and newest["h"] in used and newest not in msgs:
         msgs.append(newest)
     hit = next((e for e in reversed(msgs) if want and want in _norm(str(e.get("text", "")))), None)
+    tm = re.match(r"^decision (try-\d+):", step.strip(), re.I)
+    if hit and tm:  # 0.9.0: the user's answer to a failed live try: their own reply, after the try
+        t = next((x for x in live_tries(rd) if x.get("id") == tm.group(1).lower()), None)
+        if not t:
+            return f"there's no live try called {tm.group(1)}", False
+        if str(hit.get("at", "")) < str(t.get("at", "")):
+            return (f"\"{m.group(1)[:80]}\" was said before {t['id']} ran, so it can't answer it: tell the user what "
+                    "the try showed and ask them", False)
+        TRY_ANSWER.update(id=t["id"], yes=answer_problem(str(hit.get("text", "")), "merge it anyway") is None,
+                          words=str(hit.get("text", ""))[:600])
     if hit:
         DECISION_HIT.append(hit["h"])  # spent once the step is logged: one reply backs one decision
         return None, False
@@ -2538,7 +2545,15 @@ def cmd_state(a) -> int:
             add_log(m, m["step"])
             if DECISION_HIT:
                 m["decision_msgs"] = (m.get("decision_msgs") or []) + DECISION_HIT[-1:]
-            if said:  # 0.9.0: what the user saw goes to Work as the failure to reproduce, with no new plan
+            if TRY_ANSWER.get("id"):  # a yes clears the try; anything else is the user saying it's broken: to Work
+                m.setdefault("try_answers", {})[TRY_ANSWER["id"]] = "yes" if TRY_ANSWER["yes"] else "no"
+                if not TRY_ANSWER["yes"] and (rd / "wt").is_dir():
+                    m["user_fail"] = {"at": now(), "words": TRY_ANSWER["words"],
+                                      "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
+            if said and m.get("merged"):  # after the merge there's no run copy: it's a failed hand-over, with ways on
+                m["handover"] = {"at": now(), "status": "failed",
+                                 "why": "the user says: " + said.group(1).strip()[:300], "output": ""}
+            elif said:  # 0.9.0: what the user saw goes to Work as the failure to reproduce, with no new plan
                 m["user_fail"] = {"at": now(), "words": said.group(1).strip()[:600],
                                   "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
         update_json(rd / "run.json", stepped)
@@ -3307,8 +3322,9 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
         problems.append(f"a live try of the app failed ({t.get('id')}: `{str(t.get('cmd'))[:80]}`, exit {t.get('exit')}) "
                         "and nothing has cleared it: Work fixes the code and the same try passes on the new commit, or "
                         f"the user decides: tell them what failed, ask, then cupid state step \"decision {t.get('id')}: "
-                        "user: <their reply, exactly>\" (a try that passes only after its script changed doesn't clear "
-                        "it, and nothing else Lead writes does)")
+                        "user: <their reply, exactly>\". Only their yes, sent after the try, clears it; a no sends it "
+                        "back to Work (a try that passes only after its script changed doesn't clear it, and nothing "
+                        "else Lead writes does)")
     uf = meta.get("user_fail") or {}
     if uf and uf.get("head") == _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False):
         problems.append(f"the user tried the app and it didn't work (\"{str(uf.get('words'))[:120]}\"); nothing changed "
@@ -3398,6 +3414,9 @@ def used_for_real(rd: Path, ev: dict) -> str:
 
 
 HANDOVER_WAIT = 10  # seconds to wait for the app's running sign
+HANDOVER_SIGN = re.compile(r"\b(running|ready|started|listening)\b", re.I)
+HANDOVER_ERROR = re.compile(r"\b(error|exception|traceback|fatal|failed|could ?n[o']t|can ?n?[o']t|cannot|unable|"
+                            r"not found|missing|denied)\b", re.I)
 
 
 def handover_needed(rd: Path, meta: dict) -> str:
@@ -3405,8 +3424,16 @@ def handover_needed(rd: Path, meta: dict) -> str:
     core = frozen_core(rd)
     if not meta.get("merged") or core.get("manual") or core.get("kind") not in ("window", "web") or not core.get("start"):
         return ""
-    if (meta.get("handover") or {}).get("status") in ("ok", "unconfirmed", "skipped"):
+    ho = meta.get("handover") or {}
+    if ho.get("status") in ("ok", "unconfirmed", "skipped"):
         return ""
+    if ho.get("status") == "failed":  # 0.9.0: never the same start again for ever: the ways on
+        log = f" Its output is in .cupid/runs/{rd.name}/{ho['output']}." if ho.get("output") else ""
+        return (f"the app didn't stay running in the user's folder ({str(ho.get('why', ''))[:200]}).{log} Tell the "
+                "user in plain words what failed and what the output says, then go on as they choose: fix it in a "
+                "new run on the merged code (cupid state end --status failed, then cupid state init <slug> --mode "
+                "exec with what failed as the brief), start it once more after something outside the code changed "
+                "(cupid state handover), or stop here (cupid state end --status failed). It can't end as passed")
     return (f"start the app for the user, the way they will: cupid state handover. It starts {core['start']} detached, "
             f"waits up to {HANDOVER_WAIT} s for its running sign and records it; then tell them its one line. If they "
             'don\'t want it started now, ask once and: cupid state handover --skip --approved "<their words>"')
@@ -3441,6 +3468,9 @@ def state_handover(root: Path, rd: Path, a) -> int:
     meta = run_meta(rd)
     core = frozen_core(rd)
     if getattr(a, "skip", False):
+        if not (getattr(a, "approved", None) or "").strip():  # 0.9.0: not starting it is the user's call
+            die("not starting the app needs the user's yes: ask them once whether to leave it for now, then: cupid "
+                'state handover --skip --approved "<their words>"', 2)
         update_json(rd / "run.json", lambda m: m.update(handover={"at": now(), "status": "skipped",
                                                                    "user": (a.approved or "")[:200]}))
         out({"handover": "skipped", "tell_user": "Not started now, as you asked. Start it any time with "
@@ -3476,18 +3506,26 @@ def state_handover(root: Path, rd: Path, a) -> int:
         while time.time() < deadline:
             time.sleep(0.25)
             text = log.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"\b(running|ready|started|listening)\b", text, re.I):
+            bad = next((ln for ln in text.splitlines() if HANDOVER_ERROR.search(ln)), "")
+            if bad:  # 0.9.0: "could not get ready" is an error, not the running sign
+                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
+                break
+            if any(HANDOVER_SIGN.search(ln) for ln in text.splitlines()):
                 status = "ok"
                 break
             code = proc.poll()
             if code not in (None, 0):
                 why = f"it stopped right after starting (exit {code})"
                 break
-        if status == "ok":  # ready; still there a moment later?
+        if status == "ok":  # ready; still there a moment later, with no error since?
             time.sleep(1.5)
             code = proc.poll()
+            bad = next((ln for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if HANDOVER_ERROR.search(ln)), "")
             if code not in (None, 0):
                 status, why = "failed", f"it said it was running, then stopped (exit {code})"
+            elif bad:
+                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
         elif not why:
             code = proc.poll()
             status = "unconfirmed" if code in (None, 0) else "failed"
@@ -3500,7 +3538,8 @@ def state_handover(root: Path, rd: Path, a) -> int:
     m = re.search(r"^# (.+)$", (rd / "spec.md").read_text(encoding="utf-8"), re.M) if (rd / "spec.md").exists() else None
     name = m.group(1).strip() if m else root.name  # the app's name as the plan has it, not the folder's
     tell = {"ok": f"{name} is running. {core.get('use', '')}".strip() if core.get("use") else f"{name} is running.",
-            "unconfirmed": f"{name} is started, but it hasn't said it's running yet; if nothing happens, tell me.",
+            "unconfirmed": f"{name} is started, but it hasn't said it's running yet; if nothing happens, tell me "
+                           "(read its output first: " + rec["output"] + ").",
             "failed": f"{name} didn't stay running: {why}. I'll look into it before calling this done."}[status]
     out({"handover": status, "why": why, "tail": tail, "tell_user": tell})
     return 0 if status in ("ok", "unconfirmed") else 1

@@ -6816,6 +6816,26 @@ class RealUseTests(unittest.TestCase):
             os.kill(pid, 15)
         self.assertEqual(cupid_cli.handover_needed(rd, cupid_cli.run_meta(rd)), "")
 
+    def test_skipping_the_start_needs_a_yes_and_an_error_is_never_the_running_sign(self):
+        rd, wt = self.p.exec_run()
+        lock = json.loads((rd / "spec.lock").read_text())
+        name = "app.cmd" if os.name == "nt" else "app.sh"
+        body = ("@echo off\r\necho box could not get ready: settings missing\r\nping -n 5 127.0.0.1 >nul\r\n"
+                if os.name == "nt" else "#!/bin/sh\necho 'box could not get ready: settings missing'\nsleep 5\n")
+        (self.p.root / name).write_text(body)
+        lock["core"] = {"id": "C1", "manual": False, "reason": "", "kind": "window", "start": name, "screen": True}
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.p.edit_meta(rd, lambda m: m.update(merged="now"))
+        self.assertEqual(self.p.cupid("state", "handover", "--skip").returncode, 2)
+        r = self.p.cupid("state", "handover")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("is running", r.stdout)
+        self.assertIn("shows an error", r.stdout)
+        import cupid_cli
+        nxt = cupid_cli.handover_needed(rd, cupid_cli.run_meta(rd))
+        self.assertIn("didn't stay running", nxt)  # ways on, never the same start for ever
+        self.assertIn("cupid state end --status failed", nxt)
+
     def test_an_app_that_stops_right_after_starting_is_a_failed_hand_over(self):
         rd, wt = self.p.exec_run()
         name = self.start_file(ok=False)
@@ -6978,8 +6998,13 @@ class DecisionWordsTests(unittest.TestCase):
         self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "fine, merge it anyway"})
         self.p.cupid("state", "step", "decision T1: user: fine, merge it anyway")  # about something else
         self.assertIn(tid, [t["id"] for t in self._failed()])
-        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "the key is fine, merge anyway"})
-        r = self.p.cupid("state", "step", f"decision {tid}: user: the key is fine, merge anyway")
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "no, that's broken, fix it first"})
+        r = self.p.cupid("state", "step", f"decision {tid}: user: no, that's broken, fix it first")
+        self.assertEqual(r.returncode, 0, r.stderr)  # recorded, but a no never clears it: it goes back to Work
+        self.assertIn(tid, [t["id"] for t in self._failed()])
+        self.assertIn("broken", json.loads((self.rd / "run.json").read_text())["user_fail"]["words"])
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes, merge it anyway"})
+        r = self.p.cupid("state", "step", f"decision {tid}: user: yes, merge it anyway")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self._failed(), [])
 
