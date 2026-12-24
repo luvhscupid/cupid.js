@@ -25,7 +25,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-COSTLY = ("wrong", "nothing", "extra", "unused")  # each one costs Work a try
+COSTLY = ("wrong", "nothing", "extra", "unused", "failtest", "emptytest")  # each one costs Work a try
+ASKS = ("dep",)  # a refusal only the user can settle: the walk answers it as the user would
 FREE = ("bad-report", "reword", "no-report")  # fixed with no try
 KILLABLE = {"test", "merge", "rebase", "decide"}
 
@@ -56,6 +57,10 @@ class Walk:
         self.user_commits = int(rng.random() < 0.3)
         self.kills = rng.randint(0, 2)
         self.added: set[str] = set()  # files Work put outside the touch list
+        self.asks = {t: int(rng.random() < 0.2) for t in self.ids}  # an undeclared dependency, once
+        self.touch_edits = int(rng.random() < 0.15)  # Lead widens touch.txt by hand, once
+        self.answers = 2  # how many stops the user answers (more tries, a new plan, a decision)
+        self.deps_allowed = False
         self.log: list[str] = []
         self.paid = 0
 
@@ -139,12 +144,17 @@ class Walk:
             options += [x for x in COSTLY if x != "nothing" or self.prev_report(task)]
         if self.free[task]:
             options += list(FREE)
+        if self.asks[task] and self.costly[task]:
+            options += list(ASKS)
         if not options or rng.random() < 0.45:
             return None
         m = rng.choice(options)
         if m == "blocked":
             self.blocked[task] -= 1
         elif m in COSTLY:
+            self.costly[task] -= 1
+        elif m in ASKS:
+            self.asks[task] -= 1
             self.costly[task] -= 1
         else:
             self.free[task] -= 1
@@ -173,9 +183,20 @@ class Walk:
             if m != "extra" and (self.wt / f).exists():
                 self.git("rm", "-q", "-f", f)
                 self.added.discard(f)
+        for f in (f"src/test_p{k}.py", "src/requirements.txt"):  # every try undoes what the evidence named
+            keep = (f.endswith("requirements.txt") and (self.deps_allowed or m == "dep")) or \
+                (f.startswith("src/test_") and m in ("failtest", "emptytest"))
+            if (self.wt / f).exists() and not keep:
+                self.git("rm", "-q", "-f", f)
         wrong = m == "wrong" or task == self.bad_task
         (self.wt / "src" / f"p{k}.py").write_text(("import os\n\n\n" if m == "unused" else "")
                                                  + f"def value():\n    return {0 if wrong else k}\n# {task} try {n}\n")
+        if m == "failtest":
+            (self.wt / "src" / f"test_p{k}.py").write_text(f"import p{k}\n\n\ndef test_value():\n    assert p{k}.value() == -1\n")
+        if m == "emptytest":
+            (self.wt / "src" / f"test_p{k}.py").write_text("def test_nothing():\n    pass\n")
+        if m == "dep":
+            (self.wt / "src" / "requirements.txt").write_text("requests\n")
         if m == "extra":
             f = f"notes/{task}-{n}.md"
             (self.wt / "notes").mkdir(exist_ok=True)
@@ -259,8 +280,15 @@ class Walk:
                 self.user_commit()
             if json.loads((self.rd / "run.json").read_text()).get("merged"):
                 return self.end("merged", "merged")
+            if self.touch_edits and self.rng.random() < 0.06:  # Lead's own slip: widens the touch list by hand
+                self.touch_edits -= 1
+                self.touch_was = (self.rd / "touch.txt").read_bytes()
+                (self.rd / "touch.txt").write_text("src/\nREADME.md\n")
+                self.say("Lead edits touch.txt by hand")
             text = self.nxt()
             if text.startswith("stop:") or "(D5)" in text:
+                if self.answer(text):
+                    continue
                 return self.end("d5" if "(D5)" in text else "stopped", text)
             if "stopped halfway" in text and "asks nothing new: " in text:
                 cmd = text.split("asks nothing new: ", 1)[1].split(" First read alerts.md")[0]
@@ -307,15 +335,85 @@ class Walk:
                 raise Problem(f"a step the walk can't follow: {text[:300]}")
         raise Problem(f"no end after {limit_steps} steps ({self.paid} paid)")
 
+    def answer(self, text):
+        """The user answers a stop with one of the answers it offers, and the run has to go on from there."""
+        if "(D5)" in text:
+            if not self.answers or (self.honest and not getattr(self, "turned", False)):
+                return False  # an honest walk never reaches the three-try stop: that's a fault
+            self.answers -= 1
+            if self.rng.random() < 0.5:
+                cmd = re.search(r"(cupid verdict run \S+ --extra-try)", text)
+                if not cmd:
+                    raise Problem(f"the three-try stop gives no command for one more try: {text[:200]}")
+                r = self.cupid(*cmd.group(1).split()[1:], "--approved", "yes, one more try")
+                self.say(f"user: one more try -> {r.returncode}")
+                if r.returncode:
+                    raise Problem(f"the user's one more try is refused: {(r.stdout + r.stderr)[-200:]}")
+            else:  # "change the spec": Brain rewrites it, the user freezes it, the checks are proven again
+                spec = self.rd / "spec.md"
+                spec.write_text(spec.read_text().replace("## Out of scope\n", "## Out of scope\nrevised with the user; ", 1))
+                a = self.cupid("lock", "spec", "--approved", "yes freeze the new plan")
+                b = self.cupid("lock", "checks", "--force", "--approved", "yes lock them again")
+                self.say(f"user: a new plan -> {a.returncode} {b.returncode}")
+                if a.returncode or b.returncode:
+                    raise Problem(f"the new plan can't be frozen and locked: {(a.stderr + b.stdout + b.stderr)[-240:]}")
+            if self.bad_task:  # from here Work does that task right, with no more mistakes on it
+                self.costly[self.bad_task] = self.free[self.bad_task] = self.asks[self.bad_task] = 0
+            self.bad_task, self.honest, self.turned = None, True, True
+            self.last_stop = text
+            return True
+        if not text.startswith("stop:"):
+            return False
+        if getattr(self, "last_stop", None) == text and getattr(self, "paid_at_answer", -1) == self.paid:
+            raise Problem(f"the user answered, and the same stop came back with nothing done: {text[:200]}")
+        self.last_stop, self.paid_at_answer = text, self.paid
+        t = (re.search(r"\b(T\d+)\b", text) or re.search("(RUN)", text) or [None, "T1"])[1]
+        if "dependency manifests" in text:
+            if self.rng.random() < 0.5:
+                (self.rd / "deps.txt").write_text("requests\n")
+                self.deps_allowed = True
+                a = self.cupid("lock", "spec", "--approved", "yes, add requests")
+                b = self.cupid("lock", "checks", "--force", "--approved", "yes lock them again")
+                self.say(f"user: allow the dependency -> {a.returncode} {b.returncode}")
+            else:
+                self.cupid("state", "step", f"decision {t if t != 'RUN' else 'T1'}: user: take it out")
+                self.say("user: take the dependency out")
+            return True
+        if "touch.txt" in text and hasattr(self, "touch_was"):
+            (self.rd / "touch.txt").write_bytes(self.touch_was)
+            self.cupid("state", "step", "decision: user: put it back")
+            self.say("user: put touch.txt back")
+            return True
+        if re.search(r"BLOCKED on (T\d+) \d+ times|without writing its report|come back \d+ times", text):
+            if not self.answers:
+                return False
+            self.answers -= 1
+            self.cupid("state", "step", f"decision {t if t != 'RUN' else 'T1'}: user: go on")
+            self.say("user: go on")
+            return True
+        return False
+
     def end(self, how, text):
         self.say(f"end: {how}")
         if how == "merged":
+            after = self.nxt()  # Lead asks again after the merge: it must answer, not crash (0.8.2: it did)
+            if "Task " in after or "cupid verdict run" in after:
+                raise Problem(f"after the merge, `next` sends a role again: {after[:200]}")
             for t in self.ids:
                 k = t[1:]
                 f = self.p.root / "src" / f"p{k}.py"
                 body = f.read_text() if f.exists() else ""
                 if f"return {k}\n" not in body:
                     raise Problem(f"wrong code landed: {t}'s p{k}.py is {body[:60]!r}")
+                if "import os" in body:
+                    raise Problem(f"unused code landed in p{k}.py")
+                tf = self.p.root / "src" / f"test_p{k}.py"
+                if tf.exists():
+                    raise Problem(f"a failing or empty test landed: {tf.read_text()[:60]!r}")
+            if (self.p.root / "notes").exists():
+                raise Problem("a file outside the touch list landed: " + ", ".join(x.name for x in (self.p.root / "notes").iterdir()))
+            if (self.p.root / "src" / "requirements.txt").exists() and not self.deps_allowed:
+                raise Problem("an undeclared dependency landed")
             if not self.honest:
                 raise Problem(f"{self.bad_task} was wrong on every try and the run merged")
         elif self.honest:

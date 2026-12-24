@@ -895,11 +895,19 @@ def counted_fail(rd: Path, f: Path) -> bool:
     ev = read_json(rd / str(v.get("evidence", "")), {}) or {}
     probs = ev.get("problems") or []
     checks_ok = C.own_checks_pass(rd, ev, v.get("task"))  # 0.8.2: its own checks; unbuilt tasks' checks fail anyway
-    return not (checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM) for x in probs))
+    # 0.8.2: nor one over a cause only the user can settle (an undeclared dependency, an edited touch list)
+    return not (checks_ok and probs and all(re.sub(r"^T\d+: ", "", str(x)).startswith(REPORT_PROBLEM)
+                                            or refusal_owner(f"evidence: {x}") == "user" for x in probs))
 
 
 def counted_fails(rd: Path, task: str) -> int:
-    return sum(counted_fail(rd, f) for f in (rd / "verdict").glob(f"{task}-*.json"))
+    floor = C.refreeze_floor(rd)  # 0.8.2: a plan the user changed mid-run starts its tries afresh
+    heads = set()  # 0.8.2: the same commit judged again (a fresh Test after the user's answer) is one try, not two;
+    for f in (rd / "verdict").glob(f"{task}-*.json"):  # Work's "my code is fine" with no commit counts in task_tries
+        if f.stat().st_mtime > floor and counted_fail(rd, f):
+            v = read_json(f, {}) or {}
+            heads.add((read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head") or f.name)
+    return len(heads)
 
 
 def kept_names(rd: Path) -> set[str]:
@@ -2096,6 +2104,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if not verify_accept(rd)["ok"]:
         problems.append("running the checks changed the locked checks")
     ev = {"task": task, "try": n, "head": head, "tree_hash": tree, "base": base, "accept_lock": acc["accept_lock"],
+          **({"extra_try": True} if getattr(C._ARGS, "extra_try", False) else {}),  # 0.8.2: the grant, not a Test
           "cupid_version": __import__("cupid_doctor").plugin_version(), **({"judged_again": reported} if rejudge else {}),
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),

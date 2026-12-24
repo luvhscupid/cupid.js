@@ -6388,8 +6388,9 @@ class RandomWalkTests(unittest.TestCase):
     work and the known mistakes). Each must end within its cap of paid steps, land right code once the roles turn
     honest in time, and never land wrong code. Hundreds more run with `python3 tools/random_walk.py --seeds 0-399`."""
 
-    SEEDS = (0, 6, 17, 25, 29, 32, 37, 58)  # found faults in the first runs; together they cover 1 to 5 tasks, both
-                                           # judging modes, honest and never-right roles, kills and a user's commit
+    # each found a fault; together they cover 1 to 5 tasks, both judging modes, honest and never-right roles, kills,
+    # a user's commit, and the user's answers to stops (48, 60, 91, 212)
+    SEEDS = (0, 6, 17, 25, 29, 32, 37, 48, 58, 60, 91, 212)
 
     def test_fixed_seeds(self):
         import random_walk
