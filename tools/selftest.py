@@ -6535,7 +6535,8 @@ class WorkOwnTestCheckTests(unittest.TestCase):
     def test_a_criterion_naming_works_test_file_is_refused_before_the_question(self):
         self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
         rd = self.p.run
-        self.p.write_spec(rd, acceptance="C1: tests/test-win-picker.ps1 passes", touch="src/\ntests/\n")
+        self.p.write_spec(rd, acceptance="C1: `pwsh -File tests/test-win-picker.ps1` exits 0",
+                         touch="src/\ntests/\n")
         r = self.p.cupid("lock", "spec")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("tests/test-win-picker.ps1", r.stderr)
@@ -6555,14 +6556,19 @@ class WorkOwnTestCheckTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("src/test_add.py", r.stdout + r.stderr)
 
-    def test_a_check_that_runs_built_code_from_accept_is_fine(self):
+    def test_what_counts_as_works_own_file(self):
         import cupid_cli  # noqa: F401  (loads cupid_verdict through it)
-        from cupid_verdict import work_test_named
-        globs = ["src/", "tests/"]
-        self.assertEqual(work_test_named("python3 ../accept/check_add.py", globs), [])
-        self.assertEqual(work_test_named("pwsh -File ../accept/check.ps1 # loads src/win-picker.ps1", globs), [])
-        self.assertEqual(work_test_named("pwsh -File tests/test-win-picker.ps1", globs), ["tests/test-win-picker.ps1"])
-        self.assertEqual(work_test_named("python3 -m pytest tests/test_x.py", ["src/"]), [])  # not Work's: fine
+        from cupid_verdict import works_own_file_run
+        repo, base = self.p.root, self.p.git("rev-parse", "HEAD")  # the fixture has src/add.py, nothing in tests/
+        g = ["src/", "tests/", "verify.py"]
+        self.assertEqual(works_own_file_run("python3 ../accept/check_add.py", g, repo, base), [])
+        self.assertEqual(works_own_file_run("pwsh -File ../accept/check.ps1", g, repo, base), [])  # Test's script
+        self.assertEqual(works_own_file_run("pwsh -File tests/test-win-picker.ps1", g, repo, base),
+                         ["tests/test-win-picker.ps1"])
+        self.assertEqual(works_own_file_run("python3 verify.py", g, repo, base), ["verify.py"])  # any name
+        self.assertEqual(works_own_file_run("python3 src/app.py --selftest", g, repo, base), ["src/app.py"])
+        self.assertEqual(works_own_file_run("python3 src/add.py", g, repo, base), [])  # there at the base
+        self.assertEqual(works_own_file_run("python3 -m pytest other/test_x.py", g, repo, base), [])  # not Work's
 
 
 class TrustApprovalTests(unittest.TestCase):
