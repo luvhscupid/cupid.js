@@ -211,7 +211,7 @@ def acceptance_ids(rd: Path) -> list[str]:
 
 def spec_shape_problems(rd: Path) -> list[str]:
     """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
-    on it (the cheap-model rule). Every rule is mechanical: nothing here needs judgment."""
+    on it (the weak-model rule). Every rule is mechanical: nothing here needs judgment."""
     text = (rd / "spec.md").read_text(encoding="utf-8")
     probs = [f"spec.md has no `## {s}` section" + (SETUP_MISSING if s == "Setup" else "")
              for s in SPEC_SECTIONS if spec_section(text, s) is None]
@@ -2129,7 +2129,7 @@ def current_touch_sha(rd: Path) -> str | None:
 
 
 def lock_touch(root: Path, rd: Path, a) -> int:
-    """Widen the touch list mid-run, only with the user's words recorded (the cheap-model rule: no judgment call
+    """Widen the touch list mid-run, only with the user's words recorded (the weak-model rule: no judgment call
     about whether a path "stays inside the spec"). Hand edits to touch.txt are flagged by the evidence."""
     path = (a.path or "").strip().replace("\\", "/")
     if not path or path.startswith("/") or ".." in path.split("/"):

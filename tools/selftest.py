@@ -691,8 +691,8 @@ class Stage5Tests(unittest.TestCase):
         self.assertIn("one math module", (self.p.root / ".cupid" / "backlog.md").read_text())
 
 
-class CheapModelTests(unittest.TestCase):
-    """The cheap-model rule: every step a weak model takes is checked mechanically, so Haiku or a local
+class WeakModelTests(unittest.TestCase):
+    """The weak-model rule: every step a weak model takes is checked mechanically, so Haiku or a local
     model can fill a role without anyone trusting its judgment or its self-report."""
 
     def setUp(self):
@@ -6456,6 +6456,49 @@ class RefusalOwnerTests(unittest.TestCase):
                         ("PASS needs a diff review: a list of {claim, at: file:line}", "test"),
                         ("evidence_sha256 doesn't match the evidence file (edited after the run?)", "user")):
             self.assertEqual(V.refusal_owner(t), want, t)
+
+
+class LeadDoubtTests(unittest.TestCase):
+    """0.9.0: Lead, the user's own assistant, can question a PASS. The PASS still counts as proof; a doubt buys one
+    fresh Test with the concern, a second doubt on the same code is the user's to settle, and their word ends it."""
+
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run()
+
+    def tearDown(self):
+        self.p.close()
+
+    def next(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def test_no_pass_to_doubt(self):
+        r = self.p.cupid("state", "doubt", "T1", "--reason", "looks thin")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no PASS to doubt", r.stderr)
+        self.assertEqual(self.p.cupid("state", "doubt", "T1").returncode, 2)  # a doubt needs its reason
+
+    def test_one_fresh_test_then_the_user(self):
+        self.p.write_verdict(self.rd, self.wt)
+        r = self.p.cupid("state", "doubt", "T1", "--reason", "the review names one line only")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("you doubted T1's PASS (the review names one line only)", r.stdout)
+        self.assertIn("cupid verdict run T1", self.next())
+        self.p.write_verdict(self.rd, self.wt)  # the fresh Test passes it again
+        self.assertNotIn("doubted", self.next())
+        self.p.cupid("state", "doubt", "T1", "--reason", "still not sure")
+        n = self.next()
+        self.assertTrue(n.startswith("stop: you doubted T1's PASS again"), n)
+        self.assertIn("decision T1: user:", n)
+        self.p.cupid("state", "step", "decision T1: user: go on, it's fine")
+        self.assertNotIn("doubted", self.next())
+
+    def test_fresh_test_that_fails_goes_to_work(self):
+        self.p.write_verdict(self.rd, self.wt)
+        self.p.cupid("state", "doubt", "T1", "--reason", "C1 reads too easy")
+        self.p.write_verdict(self.rd, self.wt, verdict="FAIL", criteria=[{"id": "C1", "result": "not_met"}],
+                             missed=["C1 doesn't cover negative numbers"])
+        self.assertIn("Task T1 try", self.next())
 
 
 if __name__ == "__main__":

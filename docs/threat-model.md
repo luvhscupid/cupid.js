@@ -1,6 +1,6 @@
 # Cupid.js threat model
 
-Cupid.js lets cheap models fill roles, so it assumes any role can be wrong, and some can be dishonest. This page says, for each way a role could make the helper accept work it didn't earn, whether Cupid.js **prevents** it (refused before it happens), **detects** it (refused before the merge) or leaves it **open**. Every row names the self-test that plays the attack (`tools/selftest.py`).
+Cupid.js lets weak or free models fill roles, so it assumes any role can be wrong, and some can be dishonest. This page says, for each way a role could make the helper accept work it didn't earn, whether Cupid.js **prevents** it (refused before it happens), **detects** it (refused before the merge) or leaves it **open**. Every row names the self-test that plays the attack (`tools/selftest.py`).
 
 ## Who is trusted
 

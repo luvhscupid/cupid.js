@@ -834,3 +834,12 @@ The checker's third round on 16ffdb0 found that a stop only the user can settle 
 - **A problem goes to the task that made it.** A stray file shows in every later range, so the task whose try added it (or whose name it carries) gets the Work step. And an evidence with only other tasks' problems is never a report fix for this one: that vacuous "yes" let tries run forever.
 - **Ask `next` after the end, too.** The random walk stopped at the merge, so a crash in `next` after it went unseen until `gap_walk.py` asked; the walk now asks once more after every merge.
 - **Caps reset on the user's word.** BLOCKED and commits-with-no-report count only since the user's last decision on that task.
+
+## Cycle 44 (Dec 24, 2026): Lead is the user's own assistant (0.9.0)
+The user, Dec 24: Lead is "the leader", the user's "personal assistant", "by native natural speaking to the human"; "their trusted" assistant, whatever they call it; and Cupid.js is for weak or free models, not "cheap" ones. Until now the Lead file told Lead it was a cheap model, to follow every step, never improvise and never ask what the step didn't ask, which made it a clerk reading out helper output.
+- **The voice is free, the process isn't.** Lead keeps its own name, voice, memory and the user's preferences, and talks naturally. The loop, the invariants and what counts as proof are unchanged. Rejected: letting Lead judge PASS itself (I3), or skip steps it thinks are pointless (the reason the structure exists).
+- **Every concern has a route.** A PASS Lead doesn't trust: `cupid state doubt`, one fresh Test with the concern, then the user. A weak plan: the user, then Brain and a new freeze. Anything else: a line to the user with options. Rejected: a free-form "Lead may refuse a PASS" (a loop with no end, LESSONS "every refusal needs a next step") and a doubt that blocks the merge (the helper's PASS is proof; a doubt only buys a second look).
+- **Bounded objection.** One fresh Test per doubt; a second doubt on the same code is a stop for the user; a user decision after it ends the doubt. A weak Lead that never doubts changes nothing; one that doubts every PASS costs one Test each, then asks the user.
+- **No trusted model is hardcoded.** Lead is whatever model the session runs on. Docs and doctor stop steering Lead to Haiku; all Haiku stays documented as the cheapest setup that passed.
+- **The Lead file didn't grow:** 1970 words before, about the same after, because every line is paid for on every turn.
+

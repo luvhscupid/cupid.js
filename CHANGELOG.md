@@ -2,6 +2,14 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.9.0 (Dec 24, 2026), cycle 44
+Lead is your own assistant now, not a clerk reading out steps.
+- Lead is the model you trust and already talk to: it keeps its name, voice, memory and your preferences, in your language. Brain, Work and Test can be weak or free models; Lead watches them for you. It talks through ideas, explains in plain words what the roles are doing, pushes back on a weak plan and says when something looks off.
+- What counts as proof didn't move: the helper alone decides PASS, the checks stay locked, approvals still need your own words, Lead still never edits project code in a run, and I1 to I8 hold.
+- New: `cupid state doubt <task|RUN> --reason "<why>"`. When Lead doesn't trust a PASS, it gets one fresh Test with its concern. If that passes and Lead still doubts the same code, `next` asks you (go on, or revise the spec), and your answer ends it.
+- Wording: Cupid.js is for weak or free models, with your trusted model as Lead. The quickstart, the READMEs and /js:doctor no longer tell you to start Lead on Haiku: start it on the model you trust (a free or weak one still works, it just spots less).
+- Not yet seen with a real model: how Lead sounds and when it raises a doubt. Tested here with scripted runs only.
+
 ## 0.8.2 (Dec 23, 2026), cycle 43
 Integrity and concurrency repairs. No new command, and no change to how a run goes.
 - Fixed: after the seal was lost, a forced re-lock trusted old lock files in the run folder, so a verdict made under a made-up lock could count. A re-made seal now starts with no history, and every earlier verdict is judged again.

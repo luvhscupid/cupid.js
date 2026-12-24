@@ -178,8 +178,8 @@ def models(root: Path) -> dict:
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
         if role == "brain" and auto:  # what each command really starts Brain with
             rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
-    return {"lead": "the session's model (/model). Recommended for /js:exec: start Claude Code with "
-                    "`claude --model haiku`", "roles": rows,
+    return {"lead": "the session's model (/model): your own trusted assistant, watching the roles. Pick the one "
+                    "you trust; a free or weak one still works, it just spots less", "roles": rows,
             "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
                     "With auto, /js:exec runs on Haiku: Brain's micro-spec, Work and Test, with Work and Test on "
                     "sonnet:medium when Brain sized a task large. /js:think's Brain keeps opus:high."}
@@ -865,7 +865,7 @@ def doctor_text(d: dict) -> str:
         if first is None and h["status"] not in GOOD and h["fix"] and h["status"] != "not seen yet":
             first = (fixes.index(f"{h['name']}: {h['fix']}") + 1, h)
     m = d["models"]
-    body += ["", "Models", row("lead", "the session's model", "/model; for /js:exec: claude --model haiku")]
+    body += ["", "Models", row("lead", "the session's model", "/model: the one you trust; it watches the roles")]
     for role, x in m["roles"].items():
         name = f"{x['model']}:{x['effort']}" if x["effort"] else x["model"]
         extra = "; ".join(f"{k} {v}" for k, v in x.get("by_command", {}).items() if k != "/js:think")

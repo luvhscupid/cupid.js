@@ -1,6 +1,6 @@
 # Measuring write less (an A/B)
 
-Cupid.js 0.6.0 puts a four-question checklist in Work's task packet (`write_less`, on by default). The guess is that it helps cheap models most, since they'd write less to begin with. That's a guess until it's measured. This page is how.
+Cupid.js 0.6.0 puts a four-question checklist in Work's task packet (`write_less`, on by default). The guess is that it helps weak models most, since they'd write less to begin with. That's a guess until it's measured. This page is how.
 
 ## What it costs
 
@@ -32,4 +32,4 @@ Run the same task twice on the same project, from the same commit, with the same
 
 - A better arm passes in no more tries, with fewer code lines, and the checklist's tokens are paid back by shorter work. Fewer lines that fail the checks don't count as better.
 - One pair of runs is a first reading, not a result: the same task can go differently twice. Run each arm two or three times before deciding, and compare the spread, not one number.
-- If the checklist doesn't pay its way on cheap models, turn the default off in the next release and say so in the design ledger.
+- If the checklist doesn't pay its way on weak models, turn the default off in the next release and say so in the design ledger.

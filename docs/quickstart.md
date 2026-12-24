@@ -25,15 +25,11 @@ Open Claude Code in a git project and run:
 
 Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at the end, and the line at the top says what to do first. It opens as a pane: in the terminal, arrows move, Enter changes, Esc closes; in the desktop app, press a tab or a row, and change a value with its button or list. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
 
-## 3. Pick the cheap setup
+## 3. Pick your models
 
-Lead is the main session, so it runs on whatever model you start Claude Code with. All Haiku was the cheapest setup that passed every check in the measured runs:
+Lead is the main session: the assistant you talk to, on whatever model you start Claude Code with. Use the one you trust; it watches the others for you. The other roles can be weak or free models, because the helper checks everything they claim. Leave them on `auto` in `/js:doctor`: Haiku, with Work and Test moved up to Sonnet when Brain sizes a task as large. (All Haiku, Lead included, was the cheapest setup that passed every check in the measured runs, so a free or weak Lead still works; it just talks and spots less.)
 
-```
-claude --model haiku
-```
-
-Leave the other roles on `auto` in `/js:doctor`. If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index .` in the project folder. A task Brain sizes as large moves Work and Test up to Sonnet by itself.
+If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index .` in the project folder.
 
 ## 4. Make a small fix
 

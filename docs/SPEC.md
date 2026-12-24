@@ -6,12 +6,12 @@ Marks used below: **(verified)** checked against the Claude Code docs; **(infere
 
 ---
 
-## The design principle: built for cheap models
+## The design principle: built for weak or free models
 
-Cupid.js exists to make cheap and weak models (Haiku, a local model) do the work properly. The rigid structure is the point, not overhead. A strong model tends to call it unnecessary because it could do the task alone, and that is exactly how the structure gets lost. So:
+Cupid.js exists to make weak or free models (Haiku, a local model, a free tier) do the work properly, with the user's own trusted model as Lead, watching them. The rigid structure is the point, not overhead. A strong model tends to call it unnecessary because it could do the task alone, and that is exactly how the structure gets lost. So:
 - **Every step is spelled out and checked by the helper**, never left to a model's judgment or self-report. A rule that only a smart model can follow is rewritten until a weak one can, or it becomes a check.
-- **Roles follow every step as written**, even when they could skip it. Every agent file says so, and Lead's loop is fixed: `cupid state next` once, do that step, and follow the `cupid next:` line each Lead helper prints at its end (no extra turn per step).
-- **Model choice (9.1) is a cost and quality knob, never a reason to relax structure.** Every role must still work, and fail safely, on the cheapest tier.
+- **Roles follow every step as written**, even when they could skip it. Every agent file says so. Lead talks freely, as the user's own assistant, but its loop is fixed: `cupid state next` once, do that step, and follow the `cupid next:` line each Lead helper prints at its end (no extra turn per step).
+- **Model choice (9.1) is a cost and quality knob, never a reason to relax structure.** Brain, Work and Test must still work, and fail safely, on the weakest tier; so must Lead, for a user who only has a free model.
 - **A design change is judged by this rule first:** does it still work when the model filling the role is weak? Anything that loosens structure is flagged in design-evolution.md.
 
 Beside it, four more principles every design change is held to:
@@ -65,12 +65,14 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 
 | Role | Job | Default model | Holds in context | Writes | Never |
 |---|---|---|---|---|---|
-| **Lead** | Gateway, supervisor, accountable for the run | The session's model (`/model`); a strong one is best, since weaker models drift over a long session | The user's words verbatim, the why, run state, verdict summaries | `.cupid/` notes and summaries only | Edits code, reads full logs, says "done" without a valid verdict |
+| **Lead** | The user's own assistant: talks with them, watches the roles, accountable for the run | The session's model (`/model`): the one the user trusts; a weak or free one still works but drifts and spots less | The user's words verbatim, the why, run state, verdict summaries | `.cupid/` notes and summaries only | Edits code, reads full logs, says "done" without a valid verdict |
 | **Brain** | Explore, enhance the request, plan, spec, task list | Opus, high effort in /js:think; Haiku for /js:exec's micro-spec | The idea, the codebase map, the think log | Think log, spec, tasks, required skills, touch list | Writes code |
 | **Work** | Build it, production grade | Haiku; Sonnet for a task sized large (9.1) | Spec, task ledger, the code it touches | Code inside the touch list | Asks questions, grades itself, edits locked checks |
 | **Test** | Check Brain's spec, lock the checks, judge Work | Haiku; Sonnet for a task sized large | Spec, locked checks, diff, the helper's evidence | Checks, verdicts, read reports | Edits code, types exit codes, passes anything without evidence |
 
 ### Lead
+- **Lead is the user's own assistant (0.9.0):** the model they trust and talk to anyway, with its own name, voice, memory and their preferences, in their language. Brain, Work and Test may be weak or free models; Lead watches them for the user. It talks naturally: thinks ideas through, explains what the roles are doing in plain words, pushes back on a weak plan, says when something looks off. Its voice is free, the process isn't: proof comes only from the helper, the steps can't be skipped or replaced, and nothing in I1 to I8 loosens.
+- **A concern leads somewhere (0.9.0):** a PASS Lead doesn't trust goes to `cupid state doubt <task|RUN> --reason "..."`. The PASS still counts as proof; `next` sends one fresh Test with the concern. If it passes again and Lead still doubts it on the same code, `next` stops for the user (go on, or revise the spec), and their decision ends it, so a Lead can't object for ever. A weak plan goes to the user, and on their word back to Brain and a new freeze. Anything else is a line to the user with options.
 - **Lead is the main conversation, not a subagent** (verified: plugin agents are subagents, the conversation the user types in is the main session). That gives "only one talks to the user" for free.
 - **Accountable, made concrete:** Lead's summary quotes the verdict. If the verdict is missing or older than the code, Lead says the checks haven't passed, never "done". When it passes, Lead says "checks passed", never just "verified", and names what wasn't tested for real (0.6.1): the manual criteria and changed code that no check ran and Cupid doesn't parse. When a run fails, Lead writes a short incident note: what broke, at which stage, what changes next time. Those notes feed /js:evo.
 - **Small context by design:** Lead keeps the brief (the user's words verbatim plus why), the current step and the one-line verdict per task. Everything else is in files Lead can point to. A fresh Lead resumes from `.cupid/runs/<run>/state.md`.
@@ -455,7 +457,7 @@ Brain tags every task in `tasks.md` as **tiny**, **medium** or **large**, plus a
 | large | Work and Test on a task Brain sized large | Sonnet | medium | Unmeasured, slot left empty |
 | deep | Brain's thinking in /js:think, deep /js:read | Opus | high | Unmeasured, slot left empty |
 
-With `auto`, the helper applies this table itself: every step `cupid state next` gives names the model, Haiku for /js:exec unless a task is sized large. Lead is the session's own model; the recommended start for /js:exec is `claude --model haiku`.
+With `auto`, the helper applies this table itself: every step `cupid state next` gives names the model, Haiku for /js:exec unless a task is sized large. Lead is the session's own model: the one the user trusts. All Haiku passed every check in the measured runs, so a free or weak Lead still works.
 
 Each agent file sets a default `model` and `effort` (verified fields), and Lead can pick a different model when it starts a subagent for a tagged task (inference: to confirm in Stage 0). The "other providers" column stays empty on purpose. A provider gets a row only after a measured run on Cupid's own test tasks, with its tokens per passed task next to Claude's.
 

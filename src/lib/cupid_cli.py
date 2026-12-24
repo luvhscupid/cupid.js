@@ -1247,6 +1247,17 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     f"and the user; otherwise decide, record it with cupid state step \"decision {t}: <what and why>\" "
                     "and ask again for the packet, then give Work your decision with it" + alerts,
                     r(f"work/{reps[-1].name}", "spec.md"))
+    doubt = lead_doubt(rd, lv)
+    if doubt:
+        t, why, same = doubt
+        if same >= 2:  # 0.9.0: a fresh Test already passed this code once after a doubt: the user decides
+            return (f"stop: you doubted {t}'s PASS again on the same code ({why}), and the fresh Test passed it. Tell "
+                    "the user your concern in plain words and the options: go on with this PASS, or revise the spec "
+                    f'with them (a new freeze). Log their answer with cupid state step "decision {t}: user: <their '
+                    'words>" and ask for the next step again' + alerts, r(f"verdict/{lv[t].name}"))
+        return (f"you doubted {t}'s PASS ({why}): start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+                f"and give it your concern to look at closely: cupid verdict run {t}, then verdict/{t}-<try>.json"
+                + (screen if t == RUN_TASK else "") + alerts, r("accept/checks.json"))
     if judge_mode(rd) == "once":
         # 0.8.0, judge once: a small run (the helper decides from tasks.md's sizes) is built task by task and judged
         # one time, by one fresh Test, on the whole tree. The run verdict was always the proof; for a small run the
@@ -1733,6 +1744,49 @@ def repeated_step(rd: Path, step: str) -> str:
     return "limit" if n > STEP_LIMIT else "repeat" if same else ""  # three tries at a step, then the user
 
 
+def state_doubt(root: Path, rd: Path | None, a) -> int:
+    """`cupid state doubt <task|RUN> --reason "<why>"`: Lead, watching for the user, doesn't trust a PASS (a thin
+    review, a criterion that reads too easy). The PASS still counts as proof; the doubt only buys one fresh Test with
+    the concern, and a second doubt on the same code goes to the user, so a Lead can't object for ever."""
+    if not rd:
+        die("no active run", 2)
+    task = (a.slug or "").upper()
+    why = (a.reason or " ".join(a.text or [])).strip()
+    if not why:
+        die(f'say what worries you: cupid state doubt {task or "<task|RUN>"} --reason "<why, in a line>"', 2)
+    lv = latest_verdicts(rd)
+    v = read_json(lv[task], {}) if task in lv else {}
+    if (v or {}).get("verdict") != "PASS":
+        die(f"{task or 'that task'} has no PASS to doubt. If something else looks off, tell the user in a line, "
+            "with options", 2)
+    head = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head", "")
+    entry = {"at": now(), "step": f"doubt {task}: {why[:200]}", "doubt": {"task": task, "verdict": lv[task].name,
+                                                                        "head": head}}
+    update_json(rd / "run.json", lambda m: m.setdefault("log", []).append(entry))
+    nxt, _ = next_action(root, rd)
+    out({"doubted": task, "verdict": lv[task].name, "next": nxt})
+    print(f"cupid next: {nxt}")
+    return 0
+
+
+def lead_doubt(rd: Path, lv: dict) -> tuple[str, str, int] | None:
+    """A doubt of Lead's still waiting on its fresh Test: (task, reason, doubts on that code). None when every doubt
+    was answered by a newer verdict or by the user's own decision after it."""
+    log = [e for e in run_meta(rd).get("log") or [] if isinstance(e, dict)]
+    for e in reversed(log):
+        d = e.get("doubt")
+        if not isinstance(d, dict) or d.get("task") not in lv or lv[d["task"]].name != d.get("verdict"):
+            continue
+        t = d["task"]
+        if any(re.match(rf"decision( {re.escape(t)})?:\s*user:", str(x.get("step", ""))) and
+               str(x.get("at", "")) >= str(e.get("at", "")) for x in log):
+            continue
+        same = sum(1 for x in log if isinstance(x.get("doubt"), dict) and x["doubt"].get("task") == t
+                   and x["doubt"].get("head") == d.get("head"))
+        return t, str(e.get("step", "")).split(":", 1)[-1].strip(), same
+    return None
+
+
 def user_acted_since(rd: Path, evf: Path) -> str:
     """What the user did after this evidence was recorded, that a refusal only they could settle might hang on: a
     decision in their words ("take out" when it says to remove something), a new freeze, a re-lock, touch.txt or
@@ -2125,6 +2179,8 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "doubt":  # 0.9.0: Lead questions a PASS; next sends a fresh Test once, then the user decides
+        return state_doubt(root, rd, a)
     if sub == "later":  # 0.8.1: an idea for a later run, kept where the next plan starts (cupid state later add ...)
         f = cupid_dir(root) / "later.md"
         if a.slug == "add":
@@ -3775,7 +3831,7 @@ def main(argv=None) -> int:
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
-                                              "compare", "setup", "later"])
+                                              "compare", "setup", "later", "doubt"])
     # evo:begin (private build only; tools/release.py cuts this block)
     next(x for x in s._actions if x.dest == "sub").choices.append("evo")
     # evo:end
