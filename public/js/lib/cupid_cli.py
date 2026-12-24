@@ -1886,9 +1886,15 @@ def refreeze_floor(rd: Path) -> float:
     the user's own yes."""
     lock = rd / "spec.lock"
     reps = sorted(f.stat().st_mtime for f in (rd / "work").glob("*.md")) if (rd / "work").is_dir() else []
-    if not lock.is_file() or not reps or reps[0] > lock.stat().st_mtime:
+    if not lock.is_file() or not reps:
         return 0.0
-    return lock.stat().st_mtime
+    try:  # the time the lock records, not the file's: a copy or a restore of the run folder moves every file's time
+        at = _dt.datetime.fromisoformat(str((read_json(lock, {}) or {}).get("at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        at = lock.stat().st_mtime
+    mt = lock.stat().st_mtime
+    at = mt if at <= mt < at + 1 else at  # the file's own time is finer, when it's the freeze's
+    return at if reps[0] < at else 0.0
 
 
 def report_since(rd: Path, task: str, vpath: Path | None) -> bool:
