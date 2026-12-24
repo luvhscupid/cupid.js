@@ -19,3 +19,4 @@ Early version, on its own branch. Its tests run on Windows and Linux.
 
     python3 tests/replays.py -j 8    the saved faults, with scripted roles
     python3 tests/real_use.py        real windows and keys (needs a display, see the file)
+    python3 tests/ask_lead.py        tools/ask_lead.py: a fixed total for Lead and the team, when a script sends the messages

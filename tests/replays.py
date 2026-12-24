@@ -260,7 +260,7 @@ def a_later_try_goes_on_without_a_new_plan():
     p = Project(2, "work_blocked_on_t2").planned()  # stopped by a question
     p.go()
     q = Project(2).planned()  # stopped by the fixed total
-    q.env.update(CUPID_MOST_USD="0.25", FAKE_COST="0.11")
+    q.env.update(CUPID_MOST_USD="0.2", FAKE_COST="0.11")
     q.go()
     assert "That limit is fixed" in q.out, q.out
     for run in (p, q):
