@@ -948,6 +948,7 @@ def code_line_count(wt: Path, since: str) -> int:
 
 
 STRAY_PROBLEM = "commits that no task's try claims and no Work report names"
+REPORT_FILES: dict[str, list[str]] = {}  # the files each report was compared with, kept in the evidence
 
 
 def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: dict,
@@ -2038,12 +2039,15 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if manifests and not deps:
         problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
     text, once_flags = "", []
+    REPORT_FILES.clear()
     if task != RUN_TASK:
         report = C.work_reports(rd, task)
         text = read_work_report(report[-1]) if report else ""
         since = last_judged_head(rd, wt, head) or base
-        problems += report_problems(rd, wt, task, report[-1] if report else None, meta,
-                                    None if rejudge else (set(changed_files(wt, since)) if since else set()))
+        actual = None if rejudge else (set(changed_files(wt, since)) if since else set())
+        if actual is not None:  # 0.9.0: the report fix copies this list, so the fix and this check agree
+            REPORT_FILES[task] = sorted(actual)
+        problems += report_problems(rd, wt, task, report[-1] if report else None, meta, actual)
     elif C.judge_mode(rd, meta) == "once":
         # Judge once: no task was judged on the way, so the run verdict checks each task's report here, against the
         # commits that try made (Work names them "<task> try <n>: ...").
@@ -2064,6 +2068,8 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             if files is None:
                 once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
                                   "compared with git")
+            if files is not None:
+                REPORT_FILES[t] = sorted(files)
             problems += [f"{t}: {x}" for x in report_problems(rd, wt, t, reps[-1], meta, files)]
         stray = unclaimed_commits(wt, base, head, "", reported_commits(rd), set(task_ids(rd)),
                                   {t: work_report_commit(rd, t) for t in task_ids(rd)}) if base else []  # 0.8.1
@@ -2129,7 +2135,8 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
           "cupid_version": __import__("cupid_doctor").plugin_version(), **({"judged_again": reported} if rejudge else {}),
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),
-          **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {})}
+          **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {}),
+          **({"report_files": dict(REPORT_FILES)} if REPORT_FILES else {})}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
     try:

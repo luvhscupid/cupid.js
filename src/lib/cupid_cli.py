@@ -2006,7 +2006,9 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
             subj = _git(["log", "-1", "--format=%s", c], cwd=wt, check=False) if c else ""
             km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())
             n = km.group(1) if km else re.sub(r"\D", "", work_reports(rd, t)[-1].stem.rsplit("-", 1)[-1]) or "1"
-            files = try_files(wt, run_meta(rd).get("base", ""), t, n, reported_commits(rd, t, latest_only=True))
+            recorded = (ev.get("report_files") or {}).get(t)  # 0.9.0: the very list the check compared with
+            files = set(recorded) if recorded is not None else \
+                try_files(wt, run_meta(rd).get("base", ""), t, n, reported_commits(rd, t, latest_only=True))
             if files is None and c:
                 files = {f for f in _git(["show", "--name-only", "--format=", c], cwd=wt, check=False).splitlines() if f}
             if not c or files is None:
@@ -2014,7 +2016,7 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
             named = sorted(h for h in reported_commits(rd, t, latest_only=True) | {c}
                            if is_ancestor(h, head, wt))  # the commits the files come from
             return {"kind": "report", "task": t, "why": body, "commit": c, "files": sorted(files),
-                    "show": f'cd "{wt.as_posix()}" && git show --name-only --format= '
+                    "show": None if recorded is not None else f'cd "{wt.as_posix()}" && git show --name-only --format= '
                             + " ".join(x[:12] for x in named) + " | sort -u"}
     return None
 
@@ -2023,11 +2025,13 @@ def fix_step(root: Path, rd: Path, fix: dict) -> str:
     who = f"Work ({role_pick(root, 'work', size=run_size(rd))})"
     if fix["kind"] == "report":
         t = fix["task"]
-        n = len(work_reports(rd, t)) + 1
+        n = max([int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) for f in work_reports(rd, t)] + [0]) + 1
+        how = (f"the files exactly as {fix['show']} prints them" if fix.get("show") else
+               "the files exactly as written here: they're the list git gave the check")  # 0.9.0: one list for both
         return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no try: "
                 f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with `commit: "
-                f"{fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`, those two lines, the "
-                f"files exactly as {fix['show']} prints them. Then a fresh Test judges again")
+                f"{fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`, those two lines, "
+                f"{how}. Then a fresh Test judges again")
     cs = ", ".join(fix["commits"]) or "see the evidence"
     return (f"the worktree has commits that no task's try claims and no Work report names ({cs}). Ask {who} which task "
             "each belongs to, and have it add a line `also: <hash>` to that task's latest Work report and its files "
