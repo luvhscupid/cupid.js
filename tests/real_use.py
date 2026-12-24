@@ -67,6 +67,12 @@ def typed_note_is_kept():
     assert ok, said
 
 
+def notes_in_the_home_folder_start_empty_too():
+    """On Windows the second start of the same check is the minimized one."""
+    ok, said = check(CORE.replace('pathlib.Path("notes.txt")', '(pathlib.Path.home() / "notes.txt")'), app=BOX.replace('pathlib.Path("notes.txt")', 'pathlib.Path.home() / "notes.txt"'))
+    assert ok, said
+
+
 def capitals_and_signs_arrive_as_typed():
     """Found in a real run: a typed Ä reached the app as ä, and a good app was failed for it."""
     ok, said = check(CORE.replace("Buy Milk 2", "Äpfel & Öl für 3 € É"))

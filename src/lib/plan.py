@@ -9,7 +9,7 @@ from pathlib import Path
 
 import screen
 import tools
-from store import WINDOWS, cap, claude_home, git, head, load_record, model_for, sha
+from store import WINDOWS, cap, claude_home, git, head, held_back, load_record, model_for, one_answer, sha
 
 TEXT = {"type": "string"}
 LIST = {"type": "array", "items": TEXT}
@@ -180,6 +180,11 @@ def plan_hash(plan: dict) -> str:
     return sha(repr(sorted(plan.items())))[:16]
 
 
+def over(root: Path) -> str:
+    most = max(one_answer(m) - held_back(m, cap(root)) for m in (model_for(root, r)[0] for r in ("brain", "work", "test")))
+    return f". One last long answer could still pass that by up to ${most:.2f}" if most > 0.005 else ""
+
+
 def show(plan: dict, root: Path, gaps: list[str], sketch: str = "") -> str:
     """The one screen the user says yes to. The program writes it, so it always names everything the yes covers."""
     out = [f"**{plan['name']}**: {plan['summary']}", "", "It counts as working when:"]
@@ -212,7 +217,7 @@ def show(plan: dict, root: Path, gaps: list[str], sketch: str = "") -> str:
     who = ", ".join(f"{role.capitalize()} on {' '.join(x for x in model_for(root, role) if x)}" for role in ("work", "test"))
     out.append(f"- {who} run commands on this computer without asking you each time. Claude Code's auto mode screens "
                "them; it isn't a wall")
-    out.append(f"- at most ${cap(root):.2f} for everyone but me, at list price, for the whole run (on a plan it comes out of your limits)")
+    out.append(f"- at most ${cap(root):.2f} for everyone but me, at list price, for the whole run (on a plan it comes out of your limits)" + over(root))
     if plan["kind"] == "window":
         out.append("- your screen and keyboard twice, for up to a minute: early on to try the checks, and near the end to try "
                    "the app. Please don't type then")

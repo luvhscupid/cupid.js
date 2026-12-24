@@ -139,6 +139,28 @@ def cap(root: Path) -> float:
     return float(settings(root).get("cap_usd") or 1.0)
 
 
+# List prices in dollars per million tokens, (read, written), the dearer step where a model has two. Only for what a cut-off call
+# may have cost and for what one more answer may cost: every other figure is Claude Code's own.
+PRICES = [(r"haiku-5-5|^haiku$", (0.5, 2.5)), (r"haiku", (1, 5)), (r"sonnet-5", (2, 10)), (r"sonnet", (3, 15)), (r"opus-5-[56]", (4, 20)),
+          (r"opus", (5, 25)), (r"fable-5-2", (8, 40)), (r"", (10, 50))]
+LONGEST_ANSWER, FULL = 16_000, 100_000  # tokens: what a role may write in one answer, and when Claude Code sums up its chat
+
+
+def price(model: str) -> tuple[float, float]:
+    return next(p for name, p in PRICES if re.search(name, model))
+
+
+def one_answer(model: str) -> float:
+    """The most one answer can cost: a full chat and 30,000 new tokens, all of it written to the cache again, and the longest answer."""
+    read, written = price(model)
+    return ((FULL + 30_000) * read * 1.25 + LONGEST_ANSWER * written) / 1e6
+
+
+def held_back(model: str, limit: float) -> float:
+    """Claude Code looks at its budget after each answer, so the last one goes over. This much is kept back for it."""
+    return min(one_answer(model), limit / 3)
+
+
 # ------------------------------------------------------------------ the run's record
 
 def record_file(root: Path) -> Path:
@@ -225,7 +247,7 @@ YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm co
 DO_IT = set("go ship merge build start continue execute run ya jalan jalankan fine".split())  # a yes only as an order: "merge it", not "the merge"
 NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
          "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
-BESIDES = set("ampun over button looks is".split())  # "ya ampun mahal", "go over it again", "start button in green"
+BESIDES = set("ampun over button looks is the so hmm through me with explaining mahal".split())  # "ya ampun mahal", "go over it again", "start button in green"
 LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
 
 
@@ -236,14 +258,18 @@ def reads_as(text: str) -> str:
     body = re.sub(r"[\"'`“”‘’]", "", text.lower())
     if "?" in body:
         return "unclear"
-    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b", " ", body)
+    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|\bno (changes?|rush|problem)\b|\bdont change anything\b", " ", body)
     clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n]|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
     words = [w for c in clauses for w in c]
 
     def agrees(c: list[str]) -> bool:
         """A yes stands at the start of what's said: "sure, go", not "I'm sure it's too expensive"."""
-        c = [w for w in c if w not in ("please", "just", "lets", "oh", "well", "and")]
-        return bool(c) and (c[0] in YES or c[0] in DO_IT and (len(c) < 2 or c[1] not in BESIDES) or len(c) <= 3 and any(w in YES for w in c))
+        c = [w for w in c if w not in ("please", "just", "js", "lets", "oh", "well", "and")]
+        if c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"]):
+            return True
+        if len(c) > 2 and c[1] == "i" and not any(w in YES for w in c[2:]):  # "yes I saw it"
+            return False
+        return bool(c) and ((c[0] in YES or c[0] in DO_IT) and (len(c) < 2 or c[1] not in BESIDES) or len(c) <= 3 and c[0] not in YES and any(w in YES for w in c))
     if any(w in NO for w in words):
         return "no" if not any(map(agrees, clauses)) else "unclear"
     for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"

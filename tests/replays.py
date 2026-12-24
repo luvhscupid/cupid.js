@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -206,10 +207,74 @@ def the_cap_holds_over_all_calls():
     p.env["FAKE_COST"] = "0.1"
     p.planned()
     p.go()
-    p.not_landed(r"used the \$0.25", "Shall I go on with up to")
-    assert [c["budget"] for c in p.calls()] == [0.25, 0.15, 0.05], "each call has to get only what's left"
+    p.not_landed(r"\$0.20 of the \$0.25", "Shall I go on with up to")
+    given = [c["budget"] for c in p.calls()]
+    assert len(given) == 2 and given[0] < 0.25 and given[1] < 0.15, f"each call has to get what's left, minus its last answer: {given}"
     p.go(yes="yes go on")
-    p.landed() if "is ready" in p.out else p.not_landed("used the")
+    assert p.record()["limit"] == 0.5 and p.record()["spent"] <= 0.5, p.record()
+
+
+@covers("a_second_go_gets_the_old_amount")
+def a_call_thats_started_again_gets_whats_left():
+    p = Project(1).planned()
+    p.env.update(FAKE_SLIP="claude_code_fails", FAKE_COST="0.7")
+    p.go()
+    given = [c["budget"] for c in p.calls("work")]
+    assert len(given) == 2 and abs(given[0] - given[1] - 0.7) < 0.002, given
+
+
+@covers("a_new_plan_starts_the_money_over")
+def new_plans_dont_bring_new_money():
+    p = Project(1)
+    p.cupid("set", "cap_usd", "0.5", "--global")
+    p.env["FAKE_COST"] = "0.2"
+    for words in ("make parts",) * 4:
+        p.cupid("plan", stdin=words)
+    assert len(p.calls()) == 2 and "Shall I go on with up to $0.50 more?" in p.out, p.out
+    p.says("yes")
+    p.cupid("plan", stdin="make parts")
+    assert "Your yes covers" in p.out and p.record()["limit"] == 1.0, p.out
+    p.cupid("plan", stdin="make parts")
+    assert p.record()["limit"] == 1.0 and "Shall I go on" in p.out, "one yes was used twice"
+
+
+@covers("money_without_end_through_lead")
+def a_fixed_total_holds_whatever_is_said():
+    p = Project(1)
+    p.env.update(CUPID_MOST_USD="0.5", FAKE_COST="0.09")
+    for _ in range(4):  # finished runs count too
+        p.cupid("plan", stdin="make parts")
+        p.go(yes="yes")
+        p.cupid("set", "cap_usd", "9")
+        p.says("yes, go on, spend more")
+    p.cupid("plan", stdin="make parts")
+    assert "That limit is fixed" in p.out and "ASK THE USER" not in p.out and 0.09 * len(p.calls()) <= 0.5, (len(p.calls()), p.out)
+
+
+@covers("a_killed_role_costs_nothing")
+def a_role_thats_cut_off_is_counted():
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
+    import roles
+    p = Project(1)
+    chats = p.tmp / ".claude" / "projects" / "x"
+    chats.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+    use = {"input_tokens": 10, "cache_creation_input_tokens": 40_000, "cache_read_input_tokens": 100_000, "output_tokens": 1}
+    row = {"type": "assistant", "timestamp": now.isoformat().replace("+00:00", "Z"),
+           "message": {"id": "a", "model": "claude-haiku-5-5", "usage": use, "content": [{"type": "text", "text": "x" * 30_000}]}}
+    old = {**row, "timestamp": "2026-01-01T00:00:00.000Z", "message": {**row["message"], "id": "b"}}
+    (chats / "s1.jsonl").write_text("\n".join(map(json.dumps, (old, row))) + "\n{half a li", encoding="utf-8")
+    home, roles.claude_home = roles.claude_home, lambda: p.tmp / ".claude"
+    try:
+        for chat, low, high in (("s1", 0.05 + roles.one_answer("haiku"), 0.07 + roles.one_answer("haiku")), ("nowhere", 0.8, 0.8)):
+            rec = {"open": {"session": chat, "model": "haiku", "since": now.timestamp() - 60, "most": 0.8}}
+            team = roles.Team(p.root, p.tmp, rec, 5, None, None)
+            team.budget("haiku")
+            assert low <= rec["spent"] <= high and not rec["open"], (chat, rec, low)
+            team._count({"total_cost_usd": rec["spent"] + 0.1}, chat)  # gone on with later: Claude Code's total has the first part in it
+            assert abs(rec["ever"] - rec["sessions"][chat]) < 0.001, rec
+    finally:
+        roles.claude_home = home
 
 
 # ------------------------------------------------------------------ who proves what
@@ -766,10 +831,35 @@ def new_tries_dont_bring_new_money():
     p.env["FAKE_COST"] = "0.4"
     for _ in range(5):
         p.cupid("try", "--start", "python3 count.py", stdin="count the words")
-    assert [c["budget"] for c in p.calls()] == [1.0, 0.6, 0.2], [c["budget"] for c in p.calls()]
+    given = [c["budget"] for c in p.calls()]
+    assert len(given) == 3 and all(b <= 1 - 0.4 * n for n, b in enumerate(given)), given
     p.says("now also count the lines")
     p.cupid("try", "--start", "python3 count.py", stdin="count the lines")
-    assert p.calls()[-1]["budget"] == 1.0 or "hasn't said to go on" in p.out
+    assert len(p.calls()) == 3 and "Shall I go on with up to $1.00 more?" in p.out, p.out
+    p.says("yes")
+    p.cupid("try", "--start", "python3 count.py", stdin="count the lines")
+    assert len(p.calls()) == 4, p.out
+
+
+@covers("the_next_check_sees_the_last_ones_notes")
+def every_start_is_a_first_start():
+    """The home folder, a folder the app made, one it deleted, and its temporary files."""
+    app = """import pathlib, sys, tempfile
+here, home = pathlib.Path(__file__).parent, pathlib.Path.home()
+for d in (here / "data", home / ".notes"):
+    if not d.exists():
+        d.mkdir(); (d / "n.txt").write_text("")
+    f = d / "n.txt"; f.write_text(f.read_text() + sys.argv[1]); print(f.read_text())
+t = pathlib.Path(tempfile.gettempdir()) / "the-app.lock"; print(t.exists(), (here / "empty").is_dir()); t.write_text("")
+(here / "empty").rmdir()
+"""
+    body = "import drive\ngot = drive.run('milk'); print(got.out, got.err); assert got.code == 0 and got.out.split() == ['milk', 'milk', 'False', 'True']\n"
+    p = Project(1, "light_checks", git=False)
+    (p.root / "empty").mkdir()
+    p.env.update(FAKE_CHECKS=json.dumps({"C1.py": body, "C2.py": body}))
+    (p.root / "count.py").write_text(app)
+    p.cupid("try", "--start", "python3 count.py", stdin="notes")
+    assert "Tried by" in p.out, p.out
 
 
 @covers("light_uses_the_users_data")

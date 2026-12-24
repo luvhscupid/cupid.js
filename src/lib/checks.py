@@ -13,7 +13,7 @@ from pathlib import Path
 
 import screen
 from roles import wait_for
-from store import PLUGIN, Stop, retry, sha
+from store import PLUGIN, Stop, remove_tree, retry, sha
 
 # Read once at the start: an update of the plugin while a run is going changes nothing for that run.
 OWN = {n: (PLUGIN / "lib" / n).read_bytes() for n in ("drive.py", "screen.py")}
@@ -32,11 +32,12 @@ WORK_TEST = re.compile(r"(^|[\"'/\\ ])(tests?[/\\][\w./\\-]+|test_\w+\.(?:py|m?j
 
 
 def own_home(home: Path) -> dict:
-    """An empty home for the app while it's tried, so it can't write into the user's own notes or settings. What's installed there is
+    """An empty home, and an empty place for temporary files, for the app while it's tried, so it can't write into the user's own notes or settings. What's installed there is
     still found. (An app that asks Windows for %APPDATA% still gets the real one: programs and the Start menu live there.)"""
     for place in ("Desktop", "Documents", "Downloads", "AppData/Local/Temp", "AppData/Roaming") if os.name == "nt" else (".",):
         (home / place).mkdir(parents=True, exist_ok=True)  # Notepad crashes in a home without them
-    real, env = Path.home(), {"HOME": str(home), "USERPROFILE": str(home)}
+    (home / "tmp").mkdir()
+    real, env = Path.home(), {"HOME": str(home), "USERPROFILE": str(home), **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(home / "tmp"))}
     for name, place in (("XAUTHORITY", ".Xauthority"), ("PYTHONUSERBASE", ".local"), ("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
         if name not in os.environ and (real / place).exists() and (name != "PYTHONUSERBASE" or os.name != "nt"):
             env[name] = str(real / place)
@@ -52,7 +53,14 @@ class Fresh:
         for f in self._files():
             (keep / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(tree / f, keep / f)
-        self.files = self._files()
+        self.files, self.folders = self._files(), self._folders()
+
+    def _folders(self) -> set[Path]:
+        found = set()
+        for folder, names, _ in os.walk(self.tree):
+            names[:] = [n for n in names if n not in self.LEAVE]
+            found |= {(Path(folder) / n).relative_to(self.tree) for n in names}
+        return found
 
     def _files(self) -> dict[Path, tuple]:
         found = {}
@@ -66,6 +74,10 @@ class Fresh:
         now = self._files()
         for f in now.keys() - self.files.keys():
             retry(lambda: (self.tree / f).unlink())
+        for d in sorted(self._folders() - self.folders, reverse=True):  # an app may take its folder for a sign that its file is there too
+            retry(lambda: (self.tree / d).unlink() if (self.tree / d).is_symlink() else remove_tree(self.tree / d))
+        for d in sorted(self.folders):
+            (self.tree / d).mkdir(parents=True, exist_ok=True)
         for f, was in self.files.items():
             if was and now.get(f) != was:
                 (self.tree / f).parent.mkdir(parents=True, exist_ok=True)
@@ -135,7 +147,6 @@ class Checks:
             env = {k: v for k, v in os.environ.items() if PASS_ON.fullmatch(k)}
             env.update(CUPID_PLAN=json.dumps(plan), CUPID_OUT=str(out), PYTHONPATH=tmp, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                        PYTHONUNBUFFERED="1")
-            env.update(own_home(Path(keep) / "home"))
             # A window app is also started minimized on Windows: that's how a shortcut or the taskbar may start it,
             # and it's how the first real app broke.
             screen_ids, starts = self.on_screen(plan), ["normal", "minimized"] if os.name == "nt" else ["normal"]
@@ -143,7 +154,8 @@ class Checks:
             fresh = Fresh(tree, Path(keep) / "files")
             for c in ids:
                 for how in starts if c in screen_ids else ["normal"]:
-                    results[c] = self._one(c, how, Path(tmp), tree, env, out, tick)
+                    home = own_home(Path(tempfile.mkdtemp(dir=keep)) / "home")  # a new one for every start
+                    results[c] = self._one(c, how, Path(tmp), tree, {**env, **home}, out, tick)
                     fresh.again()
                     if not results[c]["ok"]:
                         break

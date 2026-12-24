@@ -45,7 +45,7 @@ class Run:
         self.wt = self.folder / "wt"
         self.now = cupid_dir(root) / "now.txt"
         self.stop_file = cupid_dir(root) / "stop"
-        self.team = Team(root, self.folder, rec, rec["limit"], self.tick, self.say)
+        self.team = Team(root, self.folder, rec, rec["limit"], self.tick, self.say, self.save)
         plan = self.folder / "plan.json"
         self.plan = json.loads(plan.read_text(encoding="utf-8")) if plan.is_file() else {}
         self.checks: Checks | None = None
@@ -107,7 +107,7 @@ class Run:
         test = self.folder / "test"
         (test / "checks").mkdir(parents=True, exist_ok=True)
         (test / "standin").mkdir(exist_ok=True)
-        self.save(state="planning", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False, ready=False)
+        self.save(state="planning", plan_hash="", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False, ready=False)
         facts = (f"Computer: {'Windows' if WINDOWS else 'Linux'}. Project folder: {self.root}\n{machine()}\n"
                  f"{'The project has code. Read what the change touches before you plan.' if has_code(self.root) else 'The folder has no code yet: this is a new app.'}\n")
         skills = [f"- {name}: {what}" for name, (_, what) in skills_here(self.root).items()][:40]
@@ -716,7 +716,20 @@ def new_run(root: Path, words: str) -> dict:
     slug = "-".join(re.findall(r"[a-z0-9]+", words.lower())[:4]) or "run"
     (runs / f"{number:03d}-{slug}").mkdir()
     old = load_record(root)
-    return {"run": f"{number:03d}-{slug}", "root": str(root), "limit": cap(root), "spent": 0, "app": old.get("app")}
+    rec = {"run": f"{number:03d}-{slug}", "root": str(root), "limit": cap(root), "spent": 0, "app": old.get("app"), "ever": old.get("ever", 0),
+           "open": old.get("open")}
+    if old.get("run") and not (old.get("state") in ("done", "dropped") or old.get("state") == "tried" and old.get("passed")):
+        # what's unfinished goes on under the same limit, also as a new plan or a new try
+        rec.update(spent=old.get("spent", 0), sessions=old.get("sessions", {}), more=old.get("more", 0), out_of_money=old.get("out_of_money", 0))
+        more_money(root, rec)
+    return rec
+
+
+def more_money(root: Path, rec: dict) -> None:
+    """Only the user's yes to that question raises the limit, once per question."""
+    if rec.get("out_of_money") and user_said_yes(root, rec["out_of_money"]):
+        rec.update(more=round(rec.get("more", 0) + cap(root), 2), out_of_money=0)
+    rec["limit"] = round(cap(root) + rec.get("more", 0), 2)
 
 
 def guarded(run: Run, work) -> str:
@@ -726,7 +739,8 @@ def guarded(run: Run, work) -> str:
     try:
         return work()
     except Stop as s:
-        run.save(state="planned" if s.kind == "dirty" and not run.rec.get("locked") else "asking", kind=s.kind, question=s.ask, asked_at=time.time(), said=s.say)
+        run.save(state="planned" if s.kind == "dirty" and not run.rec.get("locked") else "asking", kind=s.kind, question=s.ask, asked_at=time.time(), said=s.say,
+                 **({"out_of_money": time.time()} if s.kind == "money" and s.ask else {}))
         run.say(f"stopped: {s.say.splitlines()[0][:160]}")
         return s.say + (f"\nASK THE USER: {s.ask}" if s.ask else "")
     except Exception as e:  # a fault in Cupid.js itself: say so plainly, keep the details, leave the run where it can go on
@@ -749,6 +763,8 @@ def cmd_plan(root: Path, words: str, change: bool) -> str:
         if rec.get("state") == "asking" and rec.get("branch") and git(root, "rev-parse", "--verify", "-q", rec["branch"], check=False):
             print(f"(the unfinished run {rec['run']} is left alone; its code stays on the branch {rec['branch']})", flush=True)
         rec = new_run(root, words)
+    elif rec.get("out_of_money"):
+        more_money(root, rec)
     run = Run(root, rec)
     text = guarded(run, lambda: run.make_plan(words, change))
     return text if run.rec["state"] != "planned" else (
@@ -765,10 +781,10 @@ def cmd_go(root: Path, fix: bool) -> str:
     if state not in ("planned", "asking", "building"):
         raise Stop("There's no plan waiting. Make one with `cupid plan`.")
     run = Run(root, rec)
+    if state == "asking" and (rec["kind"] == "plan" or not rec.get("plan_hash")):
+        raise Stop("There's no plan to build yet. Make one with `cupid plan`.")
     if plan_hash(run.plan) != rec.get("plan_hash"):
         raise Stop("The plan file isn't the plan the user saw. Make it again with `cupid plan --change`.")
-    if state == "asking" and rec["kind"] == "plan":
-        raise Stop("There's no plan to build yet. Make one with `cupid plan`.")
     if fix:
         words = said_since(root, rec["asked_at"])
         if state != "asking" or not words:
@@ -786,12 +802,15 @@ def cmd_go(root: Path, fix: bool) -> str:
     if state == "asking" and rec["kind"] == "tampered":
         return guarded(run, run.new_checks)
     if state == "asking" and rec["kind"] == "money":
-        rec["limit"] = run.team.limit = round(rec["limit"] + cap(root), 2)
+        more_money(root, rec)
+        run.team.limit = rec["limit"]
     return guarded(run, run.build)
 
 
 def cmd_read(root: Path, what: str) -> str:
     """/js:read: a fresh Test reviews code that's there. It changes nothing and runs nothing."""
+    if os.environ.get("CUPID_MOST_USD"):
+        raise Stop("There's a fixed limit on this project, and a separate read isn't counted in it.")
     folder = cupid_dir(root) / "reads" / f"{datetime.now():%Y%m%d-%H%M%S}"
     folder.mkdir(parents=True)
     rec = {"spent": 0}

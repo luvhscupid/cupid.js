@@ -33,7 +33,7 @@ def cmd_try(root: Path, words: str, window: str, url: str, start: str, again: bo
         start = inside(start, root)
         old, rec = rec, new_run(root, words)
         if old.get("state") == "tried" and not old.get("passed") and not said_since(root, old["asked_at"]):
-            rec.update(spent=old.get("spent", 0), rounds=old.get("rounds", 0))  # the user said nothing, so it's still the same app, tries and money
+            rec["rounds"] = old.get("rounds", 0)  # the user said nothing, so it's still the same app and the same tries
         kind = "window" if window else "web" if url else "cli"
         problem = "Give me the user's words on stdin." if not words.strip() else _problem(root, kind, start, url)
         if problem:
@@ -52,7 +52,8 @@ def cmd_try(root: Path, words: str, window: str, url: str, start: str, again: bo
                         "shortcut": "", "opens": [], "criteria": [], "contract": [], "prepare": []}
             _write_checks(run, words)
         return _try(run)
-    except Stop:
+    except Stop as s:
+        run.save(**({"out_of_money": time.time()} if s.kind == "money" and s.ask else {}))
         raise
     except Exception as e:  # a fault in Cupid.js itself, said plainly
         write_text(run.folder / "crash.txt", traceback.format_exc())
