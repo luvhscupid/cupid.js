@@ -6,6 +6,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 lib="$here/../lib/cupid_cli.py"
+if [[ "${1:-}" == codanna ]]; then lib="$here/../lib/cupid_codanna.py"; shift; fi  # server/codanna-mcp
 new_enough() {  # "Python 3.12.3" -> yes when 3.9 or newer
   local v; v="$("$@" --version 2>&1 || true)"
   [[ "$v" =~ ^Python\ 3\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 9 ))

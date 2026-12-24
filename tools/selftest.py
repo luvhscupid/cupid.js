@@ -1180,6 +1180,95 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
 
 
+class CodannaConnectorTests(unittest.TestCase):
+    """0.8.3: Codanna's tools without `codanna serve`, which let only one session per project connect."""
+
+    def setUp(self):
+        import cupid_cli
+        import cupid_codanna
+        self.C, self.M = cupid_cli, cupid_codanna
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid-codanna-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CUPID_PROJECT_DIR", None)
+
+    def ask(self, *runs):
+        """ask() with codanna's own runs replaced by these (exit code, stdout, stderr)."""
+        (self.tmp / ".codanna").mkdir(exist_ok=True)
+        with mock.patch.object(self.C, "find_tool", return_value="codanna"), \
+                mock.patch.object(self.M, "_run", side_effect=runs) as run, mock.patch.object(self.M.time, "sleep"):
+            return self.M.ask("find_symbol", {"name": "x"}), run
+
+    def test_protocol(self):
+        def call(method, **params):
+            return self.M.handle({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        self.assertEqual(call("initialize", protocolVersion="2025-03-26")["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(call("initialize", protocolVersion="1999")["result"]["protocolVersion"], self.M.PROTOCOLS[0])
+        self.assertEqual(len(call("tools/list")["result"]["tools"]), 9)
+        self.assertEqual(call("server/discover")["error"]["code"], -32601)
+        self.assertEqual(call("tools/call", name="rm")["error"]["code"], -32602)
+        self.assertIsNone(self.M.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+    def test_no_index_or_a_parents_index_is_refused_with_the_fix(self):
+        with mock.patch.object(self.C, "find_tool", return_value="codanna"), mock.patch.object(self.M, "_run") as run:
+            text, bad = self.M.ask("get_index_info", {})
+        self.assertTrue(bad)
+        self.assertIn("codanna init", text)
+        run.assert_not_called()
+
+    def test_not_found_is_an_answer_and_a_crash_is_an_error(self):
+        self.assertEqual(self.ask((1, "No symbols found", ""))[0], ("No symbols found", False))
+        self.assertEqual(self.ask((2, "", "boom"))[0], ("boom", True))
+
+    def test_a_failed_refresh_is_tried_again_then_said(self):
+        old = (0, "old", "WARN mcp: watch reindex failed for a.py")
+        (text, bad), run = self.ask(old, (0, "new", ""))
+        self.assertEqual((text, bad, run.call_count), ("new", False, 2))
+        (text, bad), run = self.ask(*[old] * self.M.REFRESH_TRIES)
+        self.assertFalse(bad)
+        self.assertIn("may be missing", text)
+
+    def test_a_held_lock_answers_without_a_refresh_and_says_so(self):
+        (self.tmp / ".codanna").mkdir()
+        with mock.patch.object(self.C, "LOCK_WAIT", 0.05), self.C.locked(self.tmp / ".codanna" / "cupid"):
+            (text, bad), run = self.ask((0, "old", ""))
+        self.assertIn("may be missing", text)
+        self.assertIs(run.call_args.args[-1], False)
+
+    def test_sessions_side_by_side_see_each_edit(self):
+        """The real launcher and the real codanna: four connections to one project, edits between the questions."""
+        if not shutil.which("codanna"):
+            self.skipTest("codanna not installed")
+        for i in range(8):
+            (self.tmp / f"m{i}.py").write_text(f"def first_{i}():\n    return {i}\n")
+        for cmd in (["init"], ["index", "."]):
+            r = subprocess.run(["codanna", *cmd], cwd=self.tmp, capture_output=True, stdin=subprocess.DEVNULL)
+            if r.returncode:
+                self.skipTest(f"codanna {cmd[0]} failed here: {r.stderr[-200:]!r}")
+        exe = str(SRC / "server" / ("codanna-mcp.cmd" if os.name == "nt" else "codanna-mcp"))
+        ps = [subprocess.Popen([exe], cwd=self.tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(4)]
+        try:
+            for rnd in range(3):
+                for i in range(8):
+                    (self.tmp / f"m{i}.py").write_text(f"def round_{rnd}_{i}():\n    return {i}\n")
+                for n, p in enumerate(ps):
+                    for i in (n, n + 4):
+                        p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
+                            "name": "find_symbol", "arguments": {"name": f"round_{rnd}_{i}"}}}).encode() + b"\n")
+                    p.stdin.flush()
+                for n, p in enumerate(ps):
+                    for i in (n, n + 4):
+                        r = json.loads(p.stdout.readline())
+                        self.assertEqual(r["id"], i)
+                        self.assertIn(f"Function round_{rnd}_{i} at", r["result"]["content"][0]["text"])
+        finally:
+            for p in ps:
+                p.communicate(timeout=30)  # closing stdin ends it
+        self.assertEqual([p.returncode for p in ps], [0] * 4)
+
+
 class CacheTests(unittest.TestCase):
     """Read cache and per-receiver compressor (spec 9.5, build stages 6 and 7)."""
 

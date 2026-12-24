@@ -29,6 +29,7 @@ Plug Cupid.js into your agent: it steps into Lead and keeps its own voice. And a
 - A brand-new folder needs two questions in all, trusting it and the plan. The plan's question says, word for word, that your yes also covers the merge when every check passes and nothing is flagged (anything flagged is asked first, and a plan frozen before this version asks at the merge), the folder's first git commit (and `git init` when there's no repository yet), and the few seconds of your screen every screen check takes. (If Codanna or context-mode isn't installed, each still needs your yes to skip it.)
 - On Linux a screen check (and only a screen check) now gets the display variables, so the core check of a window app can open and read its window. A start file the core check ran counts as code something loaded, and a command-line tool's criterion may name its own command.
 - Walked here on Linux with a real display (Xvfb) and real key presses, every helper command as printed: a window app (left running after the merge, two questions) and a command-line tool (two questions).
+- Includes 0.8.3 (merged to main first): Codanna runs through the plugin's own small connector instead of `codanna serve`, so several sessions can share one project.
 - Not yet seen with a real model: how Lead sounds and when it raises a doubt. Tested here with scripted runs only.
 
 ## 0.8.2 (Dec 23, 2026), cycle 43

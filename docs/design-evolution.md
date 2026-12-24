@@ -835,6 +835,14 @@ The checker's third round on 16ffdb0 found that a stop only the user can settle 
 - **Ask `next` after the end, too.** The random walk stopped at the merge, so a crash in `next` after it went unseen until `gap_walk.py` asked; the walk now asks once more after every merge.
 - **Caps reset on the user's word.** BLOCKED and commits-with-no-report count only since the user's last decision on that task.
 
+## Cycle 43b (Dec 24, 2026): Codanna without its server (0.8.3, merged before 0.9.0)
+**Trigger:** Codanna kept showing "Connection closed" on the user's PC. `codanna serve` holds a lock on the project's index, so a second session in the same project is always refused. The user asked for "our own codanna thing", then chose the small connector.
+- **Built:** `lib/cupid_codanna.py`, an MCP server over stdio (standard library only) with Codanna's nine tools. Each call runs `codanna mcp <tool> --watch` and ends, so no session holds the index between questions.
+- **Measured first:** with ten files edited and eight lookups at once, 36 of 40 answers came from the old index: Codanna's index takes one writer, and the others skip their refresh and answer anyway. One at a time, every answer was right. So calls take turns on a lock (the helper's own `locked`), a refresh that loses to another writer is tried again, and an answer that still couldn't refresh says so.
+- **Rejected:** writing our own index (many languages, a call graph and an embedding model to keep up). One shared `codanna serve --http` (tried on this PC: it needs a sign-in, a port per project, a background task and about 800 MB).
+- **Stricter than before:** a project with no index of its own is refused with the fix, as preflight does; `codanna serve` silently used a parent folder's.
+- **Known limit:** a `codanna` the user set up for themselves still runs `codanna serve` beside this one and can still show its own error.
+
 ## Cycle 44 (Dec 24, 2026): Lead is the user's own assistant (0.9.0)
 The user, Dec 24: Lead is "the leader", the user's "personal assistant", "by native natural speaking to the human"; "their trusted" assistant, whatever they call it; and Cupid.js is for weak or free models, not "cheap" ones. Until now the Lead file told Lead it was a cheap model, to follow every step, never improvise and never ask what the step didn't ask, which made it a clerk reading out helper output.
 - **The voice is free, the process isn't.** Lead keeps its own name, voice, memory and the user's preferences, and talks naturally. The loop, the invariants and what counts as proof are unchanged. Rejected: letting Lead judge PASS itself (I3), or skip steps it thinks are pointless (the reason the structure exists).
