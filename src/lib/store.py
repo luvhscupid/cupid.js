@@ -1,0 +1,252 @@
+"""Where Cupid.js keeps things: folders, settings, the run's record, git, and what the user really said.
+
+Two places. `.cupid/` in the project holds what people read (the plan, the checks, logs). The data folder, outside the
+project, holds what decides things (the run's record, the user's messages, global settings)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+WINDOWS = os.name == "nt"
+PLUGIN = Path(__file__).resolve().parent.parent
+
+
+class Stop(Exception):
+    """The run can't go on by itself. `say` is for the user, in plain words; `ask` is the question, if there is one."""
+
+    def __init__(self, say: str, ask: str = "", kind: str = "stopped"):
+        super().__init__(say)
+        self.say, self.ask, self.kind = say, ask, kind
+
+
+# ------------------------------------------------------------------ files
+
+def sha(data: bytes | str) -> str:
+    return hashlib.sha256(data.encode() if isinstance(data, str) else data).hexdigest()
+
+
+def read_json(path: Path, default=None):
+    """A missing or broken file gives the default. A file that is there but held by another program (antivirus, an
+    indexer) is tried for a second and then raises: treating it as empty would overwrite it."""
+    for n in range(20):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            return default
+        except OSError:
+            if n == 19:
+                raise
+            time.sleep(0.05)
+
+
+def write_text(path: Path, text: str) -> None:
+    """Whole or not at all: a temp file, then a rename, retried when Windows holds the old one for a moment."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(text.encode("utf-8"))
+    for n in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if n == 19:
+                raise
+            time.sleep(0.05)
+
+
+def write_json(path: Path, value) -> None:
+    write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+# ------------------------------------------------------------------ folders
+
+def claude_home() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def base_data_dir() -> Path:
+    """The same folder for hooks and for the Bash tool, worked out from where the plugin is installed
+    (<plugins>/cache/<marketplace>/<name>/<version>), as Claude Code names it."""
+    if os.environ.get("CUPID_DATA_DIR"):
+        return Path(os.environ["CUPID_DATA_DIR"]).expanduser().resolve()
+    parts = [PLUGIN, *PLUGIN.parents]
+    for i, p in enumerate(parts):
+        if p.name == "cache" and i >= 3:
+            plugin_id = re.sub(r"[^A-Za-z0-9_-]", "-", f"{parts[i - 2].name}@{parts[i - 1].name}")
+            return p.parent / "data" / plugin_id
+    return claude_home() / "plugins" / "data" / "js"
+
+
+def data_dir() -> Path:
+    moved = (read_json(base_data_dir() / "settings.json", {}) or {}).get("home")
+    return Path(moved).expanduser().resolve() if moved else base_data_dir()
+
+
+def project_root() -> Path:
+    if os.environ.get("CLAUDE_PROJECT_DIR"):
+        return Path(os.environ["CLAUDE_PROJECT_DIR"]).resolve()
+    here = Path.cwd().resolve()
+    return next((p for p in [here, *here.parents] if (p / ".cupid").is_dir()), here)
+
+
+def cupid_dir(root: Path) -> Path:
+    folder = root / ".cupid"
+    if not (folder / ".gitignore").exists():
+        write_text(folder / ".gitignore", "*\n")
+    return folder
+
+
+def project_key(root: Path) -> str:
+    return sha(os.path.normcase(root.resolve()))[:16]  # Windows: E:\\ and e:\\ are one place
+
+
+# ------------------------------------------------------------------ settings
+
+MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medium"}  # only when the user set nothing
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def settings(root: Path) -> dict:
+    """Project settings win over global ones, key by key and role by role."""
+    merged: dict = {"models": {}}
+    for f in (base_data_dir() / "settings.json", root / ".cupid" / "settings.json"):
+        for key, value in (read_json(f, {}) or {}).items():
+            if key == "models" and isinstance(value, dict):
+                merged["models"].update({r: v for r, v in value.items() if v != "auto"})
+            else:
+                merged[key] = value
+    return merged
+
+
+def model_for(root: Path, role: str) -> tuple[str, str]:
+    """(model, effort or ''). What the user set is used as it is, never replaced."""
+    model, _, effort = str(settings(root)["models"].get(role) or MODELS[role]).partition(":")
+    if not re.fullmatch(r"haiku|sonnet|opus|fable|claude-[a-z0-9.\[\]-]+", model):
+        raise Stop(f"The model set for {role}, \"{model}\", isn't one I know. Use haiku, sonnet, opus or a full claude-... name.")
+    if effort and effort not in EFFORTS:
+        raise Stop(f"The effort set for {role}, \"{effort}\", isn't one of {', '.join(EFFORTS)}.")
+    return model, effort
+
+
+def cap(root: Path) -> float:
+    return float(settings(root).get("cap_usd") or 1.0)
+
+
+# ------------------------------------------------------------------ the run's record
+
+def record_file(root: Path) -> Path:
+    return data_dir() / "runs" / f"{project_key(root)}.json"
+
+
+def load_record(root: Path) -> dict:
+    return read_json(record_file(root), {}) or {}
+
+
+def save_record(root: Path, rec: dict) -> None:
+    write_json(record_file(root), rec)
+
+
+# ------------------------------------------------------------------ git
+
+def git(cwd: Path, *args: str, check: bool = True) -> str:
+    r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=cwd, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if check and r.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {(r.stderr or r.stdout).strip()}")
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def git_ok(cwd: Path, *args: str) -> tuple[bool, str]:
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def identity(cwd: Path) -> list[str]:
+    """A name for commits only where git has none, for that command only."""
+    if git(cwd, "config", "user.email", check=False) and git(cwd, "config", "user.name", check=False):
+        return []
+    return ["-c", "user.name=Cupid.js", "-c", "user.email=cupid@localhost"]
+
+
+def head(cwd: Path) -> str:
+    return git(cwd, "rev-parse", "--verify", "-q", "HEAD", check=False)
+
+
+def remove_tree(path: Path) -> None:
+    """Only for folders this program made itself."""
+    def writable(fn, p, _exc):  # Windows: git marks its objects read-only
+        os.chmod(p, 0o700)
+        fn(p)
+    for n in range(20):
+        try:
+            if path.exists():
+                shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": writable})
+            return
+        except OSError:  # Windows: a program that was just closed still holds its folder for a moment
+            if n == 19:
+                raise
+            time.sleep(0.25)
+
+
+# ------------------------------------------------------------------ what the user said
+
+def messages_file(root: Path) -> Path:
+    return data_dir() / "messages" / f"{project_key(root)}.json"
+
+
+def remember_message(root: Path, text: str) -> None:
+    """Called by the hook with what the user typed or tapped. Only in a project Cupid already works in."""
+    if text.strip() and (root / ".cupid").is_dir():
+        kept = read_json(messages_file(root), []) or []
+        write_json(messages_file(root), [*kept, {"at": time.time(), "text": text[:4000]}][-40:])
+
+
+def said_since(root: Path, asked_at: float) -> list[str]:
+    return [m["text"] for m in read_json(messages_file(root), []) or [] if m["at"] > asked_at]
+
+
+YES = set("yes y yep yeah yup yea ya ok okay oke okey sure approve approved lgtm confirm confirmed proceed agree agreed go "
+          "ship merge build start continue execute run iya iyaa iyap yoi boleh setuju lanjut lanjutkan gas gass sip siap "
+          "betul benar bener mantap acc jalan jalankan 👍 ✅ 👌".split())
+NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
+         "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
+LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
+
+
+def reads_as(text: str) -> str:
+    """'yes', 'no' or 'unclear' for one whole message. Careful on purpose: a wrong yes builds or merges something, a
+    wrong 'unclear' costs one short question. "stop at $1" is a limit, not a no; "the hotkey can change later" is a
+    remark, "ok later" is not a yes."""
+    body = re.sub(r"[\"'`“”‘’]", "", text.lower())
+    if "?" in body:
+        return "unclear"
+    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b", " ", body)
+    clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n]|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
+    words = [w for c in clauses for w in c]
+    if any(w in NO for w in words):
+        return "no" if not any(w in YES for w in words) else "unclear"
+    for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"
+        if any(w in LATER for w in c) and (any(w in YES for w in c) or len(c) < 4):
+            return "unclear"
+    if re.search(r"\b(but|tapi)\b", body) and not any(w in LATER for w in clauses[-1]):
+        return "unclear"  # "yes but rename it first" asks for something else
+    return "yes" if any(w in YES for w in words) else "unclear"
+
+
+def user_said_yes(root: Path, asked_at: float) -> bool:
+    """The newest message since the question that says anything decisive is a yes, and nothing after it takes it back."""
+    verdict = ""
+    for text in said_since(root, asked_at):
+        reading = reads_as(text)
+        if reading == "no" or (reading == "unclear" and re.search(r"\b(wait|don'?t|do not|not yet|jangan|tunggu)\b", text, re.I)):
+            verdict = "no"
+        elif reading == "yes":
+            verdict = "yes"
+    return verdict == "yes"

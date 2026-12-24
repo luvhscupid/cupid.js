@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Starts the helper with the first Python 3.9+ it finds. Claude Code puts this folder on the Bash tool's PATH.
+set -euo pipefail
+lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/cupid.py"
+# Hooks run on every message and edit: outside a project Cupid works in, answer without starting Python.
+if [[ "${1:-}" == hook && -n "${CLAUDE_PROJECT_DIR:-}" && ! -d "$CLAUDE_PROJECT_DIR/.cupid" ]]; then exit 0; fi
+for py in python3 python "py -3"; do  # on Windows python3 can be a Store alias that prints nothing useful
+  if command -v "${py%% *}" >/dev/null 2>&1 && [[ "$($py --version 2>&1 || true)" =~ ^Python\ 3\.(9|[1-9][0-9]) ]]; then
+    exec $py "$lib" "$@"
+  fi
+done
+echo "cupid: needs Python 3.9 or newer on PATH" >&2
+exit 1

@@ -1,0 +1,3 @@
+# LF everywhere, Windows checkouts included: bash runs src/bin/cupid
+* text=auto eol=lf
+*.png binary

@@ -1,0 +1,10 @@
+{
+  "name": "js",
+  "displayName": "Cupid.js",
+  "version": "0.10.0-slim.1",
+  "description": "Plug Cupid.js into your agent, and it runs the whole team for you: one plan, one yes, a running app that was really tried.",
+  "author": { "name": "luvhscupid" },
+  "repository": "https://github.com/luvhscupid/cupid.js",
+  "license": "MIT",
+  "keywords": ["agents", "orchestration", "verification"]
+}

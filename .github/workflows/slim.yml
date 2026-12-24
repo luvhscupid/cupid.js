@@ -1,0 +1,50 @@
+# Tests for this branch only, on Windows and Linux. No model is called and no secret is needed: a script plays every role.
+name: slim
+on:
+  push:
+    branches: [slim]
+permissions:
+  contents: read
+concurrency:
+  group: slim
+  cancel-in-progress: true
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Saved faults, with scripted roles
+        run: python tests/replays.py -j 4
+      - name: A screen to try windows on (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q xvfb xdotool openbox imagemagick
+      - name: Real windows and keys (Linux)
+        if: runner.os == 'Linux'
+        run: APP_PYTHON="$(command -v python)" xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'openbox & sleep 2; python tests/real_use.py'
+      - name: Real windows and keys (Windows)
+        if: runner.os == 'Windows' && !cancelled()
+        run: python tests/real_use.py
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --quiet ruff vermin
+      - run: ruff check --select E9,F src tests
+      - name: Nothing newer than Python 3.9
+        run: vermin --no-tips --violations -t=3.9- src/lib
