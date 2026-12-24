@@ -91,7 +91,7 @@ The hooks see the edit tools and Bash commands that name the helper's files. A s
 
 ## Status
 
-Version 0.8.2. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux and Windows. macOS isn't tested. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist, the JavaScript dead-code check and the 0.6.1 fixes from real use: Lead's tokens per run, /js:install during a run, the project's own Codanna index, the "checks passed" wording and Claude starting a mode after your yes, and 0.7.0's setup stage) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.8.3. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux and Windows. macOS isn't tested. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist, the JavaScript dead-code check and the 0.6.1 fixes from real use: Lead's tokens per run, /js:install during a run, the project's own Codanna index, the "checks passed" wording and Claude starting a mode after your yes, and 0.7.0's setup stage) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -107,7 +107,7 @@ src/                              the plugin's source, named "js"
   bin/      cupid: the five helpers (lock, verdict, state, tidy, local)
   lib/      the helper's Python code (standard library only)
   server/   stub server for a future local model (no model wired in yet)
-  .mcp.json Codanna
+  .mcp.json Codanna, through a small connector (lib/cupid_codanna.py)
 tools/                            selftest.py, doctor_pane_test.mjs, release.py (builds public/js), validate.sh
 bin/                              recycle bin, never on PATH
 docs/          quickstart, architecture, SPEC, design-evolution (the ledger), threat-model
