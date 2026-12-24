@@ -315,7 +315,7 @@ class LayoutTests(unittest.TestCase):
             else:
                 self.assertEqual(fm.get("user-invocable"), "false", d.name)
         self.assertEqual({d.name for d in (SRC / "skills").iterdir()},
-                         modes | {"lead", "dig", "ficent"})
+                         modes | {"lead", "dig", "ficent", "real-use"})
         doctor = (SRC / "skills" / "doctor" / "SKILL.md").read_text()
         self.assertIn("never a yes to any change", doctor)  # started after a yes to look, it changes nothing on that yes
 
@@ -3802,9 +3802,10 @@ class Release081Tests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("smallest usable slice", r.stderr)
         self.assertIn("7 criteria", r.stderr)
-        self.p.write_spec(rd, acceptance="C1: a key opens the list\nC2: picking one starts it",
+        self.p.write_spec(rd, acceptance="C1 (core): a key opens the list\nC2: picking one starts it",
                           tasks="## T1 the list (medium)\nCriteria: C1, C2\n",
-                          setup="none\n## Later\n- search box\n- pinned apps\n")
+                          setup="none\n## Real use\nkind: window\nstart: picker.cmd\nrunning: a notice when ready\n"
+                                "## Later\n- search box\n- pinned apps\n")
         r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
         self.assertEqual(r.returncode, 0, r.stderr)
         later = (self.p.root / ".cupid" / "later.md").read_text()
