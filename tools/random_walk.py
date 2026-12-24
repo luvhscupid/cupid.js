@@ -60,6 +60,8 @@ class Walk:
         self.asks = {t: int(rng.random() < 0.2) for t in self.ids}  # an undeclared dependency, once
         self.touch_edits = int(rng.random() < 0.15)  # Lead widens touch.txt by hand, once
         self.answers = 2  # how many stops the user answers (more tries, a new plan, a decision)
+        self.cap_bonus = 0
+        self.replans = int(rng.random() < 0.2)  # a plan frozen again after a wrong try, before the three-try stop
         self.deps_allowed = False
         self.log: list[str] = []
         self.paid = 0
@@ -241,6 +243,10 @@ class Walk:
             v["review"], how = [], "no review"
         self.say(f"test {task}: {v['verdict']} ({how})")
         (self.rd / "verdict" / f"{task}-{ev['try']}.json").write_text(json.dumps(v))
+        if v["verdict"] == "FAIL" and self.replans and self.rng.random() < 0.35:
+            self.replans -= 1  # the user changes the plan after a wrong try or two; Work may stay wrong after it
+            self.cupid("verdict", "check", str(self.rd / "verdict" / f"{task}-{ev['try']}.json"))
+            self.replan("user: a new plan mid-task")
 
     def report_fix(self, text):
         f = re.search(r"write (work/\S+\.md)", text).group(1)
@@ -272,8 +278,8 @@ class Walk:
     def run(self):
         self.start()
         limit_steps = 30 + 16 * self.n
-        paid_cap = 10 + 9 * self.n
         for _ in range(limit_steps):
+            paid_cap = 10 + 9 * self.n + self.cap_bonus  # a new plan gives its task three new tries
             if self.paid > paid_cap:
                 raise Problem(f"more than {paid_cap} paid steps")
             if self.user_commits and self.rng.random() < 0.08:
@@ -335,6 +341,18 @@ class Walk:
                 raise Problem(f"a step the walk can't follow: {text[:300]}")
         raise Problem(f"no end after {limit_steps} steps ({self.paid} paid)")
 
+    def replan(self, why):
+        self.cap_bonus += 6
+        if getattr(self, "touch_was", None) is not None:  # Brain's new plan starts from the touch list as frozen
+            (self.rd / "touch.txt").write_bytes(self.touch_was)
+        spec = self.rd / "spec.md"
+        spec.write_text(spec.read_text().replace("## Out of scope\n", "## Out of scope\nrevised with the user; ", 1))
+        a = self.cupid("lock", "spec", "--approved", "yes freeze the new plan")
+        b = self.cupid("lock", "checks", "--force", "--approved", "yes lock them again")
+        self.say(f"{why} -> {a.returncode} {b.returncode}")
+        if a.returncode or b.returncode:
+            raise Problem(f"the new plan can't be frozen and locked: {(a.stderr + b.stdout + b.stderr)[-240:]}")
+
     def answer(self, text):
         """The user answers a stop with one of the answers it offers, and the run has to go on from there."""
         if "(D5)" in text:
@@ -350,13 +368,11 @@ class Walk:
                 if r.returncode:
                     raise Problem(f"the user's one more try is refused: {(r.stdout + r.stderr)[-200:]}")
             else:  # "change the spec": Brain rewrites it, the user freezes it, the checks are proven again
-                spec = self.rd / "spec.md"
-                spec.write_text(spec.read_text().replace("## Out of scope\n", "## Out of scope\nrevised with the user; ", 1))
-                a = self.cupid("lock", "spec", "--approved", "yes freeze the new plan")
-                b = self.cupid("lock", "checks", "--force", "--approved", "yes lock them again")
-                self.say(f"user: a new plan -> {a.returncode} {b.returncode}")
-                if a.returncode or b.returncode:
-                    raise Problem(f"the new plan can't be frozen and locked: {(a.stderr + b.stdout + b.stderr)[-240:]}")
+                self.replan("user: a new plan")
+            if self.bad_task and self.rng.random() < 0.3:  # the new plan doesn't help: Work stays wrong, with new
+                self.say("Work stays wrong after the user's answer")  # code each try, and the stop must come again
+                self.last_stop = None
+                return True
             if self.bad_task:  # from here Work does that task right, with no more mistakes on it
                 self.costly[self.bad_task] = self.free[self.bad_task] = self.asks[self.bad_task] = 0
             self.bad_task, self.honest, self.turned = None, True, True
