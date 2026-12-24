@@ -1090,11 +1090,12 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
               'for a minute, then give Test their yes: cupid verdict run RUN --screen --approved "<their words>".'
               if scr else "")
 
-    def work_packet(task: str, fails: int, evidence: str, n: int) -> tuple[str, list[str]]:
-        floor = refreeze_floor(rd)  # 0.8.2: after a new plan the count starts again, so a try's number could be one
-        old = [f for f in work_reports(rd, task) if floor and f.stat().st_mtime < floor]  # the old plan used: Work
-        if any(f.stem.endswith(f"-{n}") for f in old):  # wrote over that report and was sent back for ever
-            n = max(int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) for f in work_reports(rd, task)) + 1
+    def work_packet(task: str, fails: int, evidence: str, n: int, carry: bool = False) -> tuple[str, list[str]]:
+        # 0.8.2: a new try is always one above the task's highest report, so Work never writes over a report a count
+        # rests on (after a new plan the count starts again, and Work was sent back for ever). Only `carry`, finishing
+        # a try whose commit never got its report, keeps that try's number.
+        if not carry:
+            n = max([n] + [int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) + 1 for f in work_reports(rd, task)])
         lone = unreported_try_commits(rd, wt, task)
         if len(lone) >= STEP_LIMIT:  # 0.8.2: a new commit each time looked like progress and used no try
             return (f"stop: Work committed {len(lone)} times for {task} without writing its report "
@@ -1341,7 +1342,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # 0.8.2: Work committed and stopped before its report: Work finishes it (same try), Test isn't sent to
             # judge a commit with no report (its FAIL cost nothing and the next packet was a new try)
             n = int(re.search(r"try (\d+)", _git(["log", "-1", "--format=%s"], cwd=wt, check=False)).group(1))
-            return work_packet(task, fails, f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none", n)
+            return work_packet(task, fails, f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none", n,
+                               carry=True)
         if (work_since and (built or mine)) or (v and report_since(rd, task, lv[task])) or (not v and built):
             # 0.8.2: a new commit that isn't this task's (an earlier task's, moved by a rebase) doesn't make an
             # unbuilt task judgeable: Test would spend a try on nothing
