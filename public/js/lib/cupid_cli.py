@@ -2133,12 +2133,14 @@ def fix_step(root: Path, rd: Path, fix: dict) -> str:
     if fix["kind"] == "report":
         t = fix["task"]
         n = max([int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) for f in work_reports(rd, t)] + [0]) + 1
-        how = (f"the files exactly as {fix['show']} prints them" if fix.get("show") else
-               "the files exactly as written here: they're the list git gave the check")  # 0.9.0: one list for both
+        lines = f"`commit: {fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`"
+        if not fix.get("show"):  # 0.9.0: the list git gave the check, so the fix and the check use one list
+            return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no "
+                    f"try: send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with exactly these "
+                    f"two lines: {lines} (the files are the list git gave the check). Then a fresh Test judges again")
         return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no try: "
-                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with `commit: "
-                f"{fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`, those two lines, "
-                f"{how}. Then a fresh Test judges again")
+                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with {lines}, those two lines, "
+                f"the files exactly as {fix['show']} prints them. Then a fresh Test judges again")
     cs = ", ".join(fix["commits"]) or "see the evidence"
     return (f"the worktree has commits that no task's try claims and no Work report names ({cs}). Ask {who} which task "
             "each belongs to, and have it add a line `also: <hash>` to that task's latest Work report and its files "
