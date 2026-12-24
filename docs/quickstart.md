@@ -15,6 +15,8 @@ Turn on updates once, so new versions arrive without installing again: run `/plu
 
 `/js:doctor` shows whether auto-update is on, under Settings.
 
+To remove it: `claude plugin uninstall js@cupid --keep-data` keeps your settings, trusted folders, installed skills and run records for a later install. A plain uninstall deletes them (that's Claude Code's default for a plugin's data folder); your project's own `.cupid/` folder stays either way.
+
 ## 2. Check the project
 
 Open Claude Code in a git project and run:

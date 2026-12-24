@@ -360,8 +360,11 @@ def spec_shape_problems(rd: Path) -> list[str]:
     for ln in acc.splitlines():
         if re.search(r"\(keep\)", ln, re.I):
             continue  # protects behaviour that was there: an old project test is the right check (lock checks agrees)
-        # a command in the criterion (in backticks) that runs a file Work writes: Work would decide its own verdict
-        own = [f for cmd in re.findall(r"`([^`]+)`", ln) for f in works_own_file_run(cmd, touch, repo, head)]
+        # a command in the criterion (in backticks) that runs a TEST file Work writes: Work would decide its own
+        # verdict. Naming the app's own command is fine (a command-line tool's criterion should); lock checks
+        # applies the full rule to the locked commands
+        own = [f for cmd in re.findall(r"`([^`]+)`", ln) for f in works_own_file_run(cmd, touch, repo, head)
+               if is_test_file(f) or re.match(r"(^|.*/)(test|check|verify)[-_.]", f, re.I)]
         if own:
             cid = (re.findall(r"\bC\d+\b", ln) or ["a criterion"])[0]
             probs.append(f"{cid}'s command runs {', '.join(own)}, a file Work writes (on the touch list, not there "
@@ -1123,6 +1126,11 @@ def task_start(rd: Path, wt: Path, task: str, head: str) -> str:
             continue
         h = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head")
         if h and h != head and is_ancestor(h, head, wt):
+            # 0.9.0 (gap_walk 9004): another task judged again on a newer tree, one that already holds this task's
+            # own commits, isn't where this task began: its code would count as "before the change"
+            subjects = _git(["log", "--format=%s", f"{base}..{h}"], cwd=wt, check=False) if base else ""
+            if any(re.match(rf"{re.escape(task)} try\b", x.strip()) for x in subjects.splitlines()):
+                continue
             n = int(_git(["rev-list", "--count", h], cwd=wt, check=False) or 0)
             if n > best_n:
                 best, best_n = h, n
@@ -2108,7 +2116,7 @@ def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
         flags.append("kept on Work's word, not checked as used: " + ", ".join(sorted(keep)[:6]))
     flags += notes[:3] + js_flags[:4] + copied_code(wt, base, files, texts)[:3]
     try:
-        unread = unread_code(files, load_checks(rd)["checks"])
+        unread = unread_code(files, load_checks(rd)["checks"], rd / "accept")
     except (ValueError, OSError):
         unread = []
     if unread:  # 0.6.1: a Lua or shell file only ever read as text could still fail to load
@@ -2313,8 +2321,7 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     results = {}
     screen = [c for c in spec["checks"] if c.get("screen")]
     frozen_core = (read_json(rd / "spec.lock", {}) or {}).get("core") or {}
-    covered = bool(screen) and not frozen_core.get("manual", True) and \
-        all(c.get("core") and c["id"] == frozen_core.get("id") for c in screen)  # 0.9.0: the plan's yes said so
+    covered = bool(screen) and frozen_core.get("screen")  # 0.9.0: the plan's one question covered the screen
     if screen and task == RUN_TASK and not covered and \
             not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
         die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
@@ -2329,11 +2336,12 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             results[c["id"]] = {"screen": "runs in the run verdict, on the user's screen", "kind": c["kind"]}
         else:
             out_f = rd / "evidence" / f"{task}-{n}" / f"{c['id']}.out"
-            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"]}
+            scr = bool(c.get("screen"))
+            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f, screen=scr), "kind": c["kind"]}
             if c.get("screen") and res["exit"] != 0:  # a window that opened a moment late: measure once more
                 first = {k: res[k] for k in ("exit", "seconds", "output_sha256", "tail")}
                 os.replace(out_f, out_f.with_name(f"{c['id']}-first.out"))
-                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"], "screen": True,
+                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f, screen=True), "kind": c["kind"], "screen": True,
                        "first_try": first}
             elif c.get("screen"):
                 res["screen"] = True
@@ -2518,16 +2526,20 @@ def untested(rd: Path, root: Path) -> dict:
     base, branch = meta.get("base"), meta.get("branch")
     files = _git(["diff", "--name-only", base, branch], cwd=root, check=False).splitlines() if base and branch \
         else (changed_files(tree_dir(rd, root), base) if base else [])
-    return {"manual": manual, "unread": unread_code(files, checks)}
+    return {"manual": manual, "unread": unread_code(files, checks, rd / "accept")}
 
 
 UNREAD_SCRIPT_EXT = {".sh", ".bash", ".ps1"}  # scripts count too: a shell file nobody runs could still fail
 
 
-def unread_code(files: list[str], checks: list[dict]) -> list[str]:
+def unread_code(files: list[str], checks: list[dict], accept: Path | None = None) -> list[str]:
     """Changed code in a language Cupid doesn't read (not Python, JavaScript or TypeScript) that no locked check
-    names, so nothing has loaded it even once."""
+    names, so nothing has loaded it even once. 0.9.0: what a check's own script in accept/ names counts too (the
+    core check starts the app with its start file)."""
     commands = " ".join(str(c.get("run", "")) for c in checks).replace("\\", "/")
+    if accept and accept.is_dir():
+        commands += " " + " ".join(f.read_text(encoding="utf-8", errors="replace") for f in accept.iterdir()
+                                   if f.is_file() and f.name in commands and f.name != "checks.json")
     return [f for f in files if f and Path(f).suffix.lower() in CODE_EXT | UNREAD_SCRIPT_EXT and not f.endswith(".py")
             and not is_js_file(f) and Path(f).name not in commands]
 
@@ -2609,16 +2621,32 @@ def cmd_lock(a) -> int:
             if core and core["manual"]:  # 0.9.0: the user sees, before their yes, that nobody will have tried it
                 say = (f' Put this in the question, in plain words: "I can\'t try {core["id"]} myself because '
                        f'{core["reason"][:120]}; you\'d be the first to try it."')
-            elif core:  # 0.9.0: one yes for the plan and for the few seconds of their screen the real try takes
+            elif core and real_use_kind(spec.read_text(encoding="utf-8")) in ("window", "web"):
+                # 0.9.0: one yes for the plan and for the few seconds of their screen the real try takes
                 say = (f' Put this in the question: "When it\'s built, Test tries {core["id"]} for real: it starts the '
-                       'app and uses your screen for a few seconds, with no second question."')
+                       'app and uses your screen for a few seconds, with no second question. After the merge I start '
+                       'it for you."')
+            elif core:
+                say = (f' Put this in the question: "When it\'s built, Test tries {core["id"]} for real by running '
+                       f'{real_use_start(spec.read_text(encoding="utf-8")) or "it"}."')
+            if not _git(["rev-parse", "--verify", "HEAD"], cwd=root, check=False):  # 0.9.0: one question, not two
+                say += (" Add: \"It also makes this folder's first git commit, of what's in it now (nothing is "
+                        "pushed).\"")
+            # 0.9.0: a merge never happens without the user's yes; this question is that yes when nothing comes up
+            say += (' Add, word for word: "Your yes also lets me merge it into your project when every check passes '
+                    'and nothing is flagged; if anything is flagged, I ask you first."')
             die('freezing the spec needs the user\'s yes: cupid lock spec --approved "<their words>".' + say, code=2)
+        if C.make_first_commit(root):  # the question said so: the user's yes covers it
+            print("cupid: made the folder's first git commit (nothing is pushed)", file=sys.stderr)
         lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
                 "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
                 "deps_sha256": sha256_file(rd / "deps.txt")}
         lock["approved"] = a.approved.strip()[:300]
+        lock["merge_ok"] = True  # the question said so: the merge with nothing flagged is covered
         if core:  # 0.9.0: what the user's yes covered: the real try on their screen, or nobody trying it before them
-            lock["core"] = core
+            kind = real_use_kind(spec.read_text(encoding="utf-8"))
+            lock["core"] = {**core, "kind": kind, "start": real_use_start(spec.read_text(encoding="utf-8")),
+                            "screen": not core["manual"] and kind in ("window", "web")}
 
         def freeze(m, s):
             # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)

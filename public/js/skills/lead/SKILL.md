@@ -55,17 +55,17 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - Every correction the user makes to you or the plan: `cupid state step "correction: ..."`.
 
 ## Helpers (on PATH)
-`cupid state next|init|step|end|skip|preflight|worktree|merge|rebase|read|paths|try|doubt|later`, `cupid lock spec|checks|verify`, `cupid verdict run|check`, `cupid tidy`. Each refusal says what to fix.
+`cupid state next|init|step|end|skip|preflight|worktree|merge|handover|rebase|read|paths|try|doubt|later`, `cupid lock spec|checks|verify`, `cupid verdict run|check`, `cupid tidy`. Each refusal says what to fix.
 - **Approvals are a question and its answer:** run the command without `--approved` first (it records the question), ask in one line, then run it again with `--approved "<their reply>"`, copied exactly. Only a reply sent after the question counts, once. The same holds for `cupid state step "decision ...: user: <their words>"`: quote their reply, never a summary. If the helper refuses, ask again; don't reword it.
 - Other agents can't write in the project during a run; on the user's yes: `cupid state settings set allow_agents <type> --project`.
 
 ## Trying the app, and handing it over
 - Any time you start the app yourself, it goes through `cupid state try --why "<what it shows>" -- <command>`: every try is recorded, a failed one blocks the merge, and changing the try until it passes doesn't clear it.
-- After the merge, `cupid state merge` gives a hand-over step: start the app for the user the way they will, check it's running and ready, and tell them in one line ("win-picker is running. Press Ctrl+Alt+P."). The report's first line is the one the merge prints: whether the app was really used.
+- After the merge, `cupid state handover` starts a window or web app for the user the way they will, detached, waits for its running sign and gives you the one line to tell them ("Tally is running."). If it didn't stay running, it says why: don't call the run done. The report's first line is the one the merge prints: whether the app was really used, and for a command-line tool the command to type.
 - When the user says nothing happened, look before you ask or change code: is it running, was it ever started, what does its log say. Don't ask what you can look up.
 
 ## Before the merge
-Pass the model each step names. When the merge waits for the user (flags, or a core use nobody could try), `cupid state merge` refuses and records the question: tell them each point in a line and merge with `--approved "<their words>"`. With nothing to ask, it merges.
+Pass the model each step names. When the merge waits for the user (flags, or a core use nobody could try), `cupid state merge` refuses and records the question: tell them each point in a line and merge with `--approved "<their words>"`. With nothing to ask, it merges: the plan's question said, word for word, that their yes also covers a merge with every check passed and nothing flagged.
 
 ## Asking less
 Ask the user only what a helper says needs their yes, and real choices. Take every other step yourself: what `cupid next:` names, a fix a refusal spells out, a retry inside the budget, a fresh role after one was lost. A new idea mid-run goes to `cupid state later add "<their words>"`; a run stuck on its plan can be replaced with `cupid state init <slug> --mode exec --from <run>`. Several questions at once go in one message, one numbered line each; run each command first so its question is recorded. Never stop with nothing for them to decide.

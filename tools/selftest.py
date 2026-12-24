@@ -2255,6 +2255,18 @@ class DoctorTests(unittest.TestCase):
                     ("colour", "red")):
             self.assertNotEqual(self.p.cupid("state", "settings", "set", *bad).returncode, 0, bad)
         self.assertNotEqual(self.p.cupid("state", "settings", "set", "home", "/x", "--project").returncode, 0)
+        self.j("settings", "set", "models.test", "fable:high")  # 0.9.0: the short name works like the others
+        self.assertEqual(self.j("models")["roles"]["test"]["model"], "fable")
+        f = self.p.data / "settings.json"  # a hand-typed mistake names the role and the file
+        d = json.loads(f.read_text())
+        d["models"]["brain"] = "sonet"
+        f.write_text(json.dumps(d))
+        r = self.p.cupid("state", "models")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("models.brain in", r.stderr)
+        self.assertIn("settings.json", r.stderr)
+        d["models"].pop("brain")
+        f.write_text(json.dumps(d))
         ws = self.p.tmp / "ws"
         self.j("settings", "set", "workspace", str(ws))
         self.assertEqual(self.j("settings")["settings"]["workspace"], str(ws.resolve()))
@@ -2292,6 +2304,7 @@ class DoctorTests(unittest.TestCase):
     def test_auto_adapt_offer_follows_the_fixed_rule(self):
         def finish():
             self.assertEqual(self.p.cupid("state", "init", "r", "--mode", "exec").returncode, 0)
+            self.p.edit_meta(self.p.run, lambda m: m.__setitem__("merged", True))  # 0.9.0: passed means merged
             return self.j("end", "--status", "passed")["offer_auto_adapt"]
         self.assertEqual([finish() for _ in range(3)], [False, False, True])  # after the 3rd finished run
         offers = self.p.data / "adapt" / "offers.json"
@@ -3637,11 +3650,35 @@ class AskLessTests(unittest.TestCase):
         self.p.write_verdict(rd, wt, task="RUN")
         nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
         self.assertTrue(nxt.startswith("cupid state merge"))
-        self.assertIn("no question for the user", nxt)
+        self.assertIn("the user's yes to the plan covered a merge", nxt)
         lead = (SRC / "skills" / "lead" / "SKILL.md").read_text()
         # 0.9.0: the merge itself enforces the question now, so the Lead file only says how to answer it
         self.assertIn("With nothing to ask, it merges", lead)
         self.assertIn("`cupid state merge` refuses and records the question", lead)
+
+
+    def test_the_plans_question_covers_the_merge_in_plain_words_and_an_older_plan_asks(self):
+        r = self.p.cupid("state", "init", "fix-add", "--mode", "exec")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rd = self.p.run
+        self.p.write_spec(rd)
+        r = self.p.cupid("lock", "spec")
+        self.assertIn("Your yes also lets me merge it into your project when every check passes", r.stderr)
+        self.p.close()
+        self.p = Project()
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        self.assertTrue(json.loads((rd / "spec.lock").read_text()).get("merge_ok"))
+        # a plan frozen before 0.9.0's question said nothing about merging: the merge is its own question
+        lock = json.loads((rd / "spec.lock").read_text())
+        lock.pop("merge_ok")
+        import cupid_cli
+        self.assertTrue(cupid_cli.merge_covered(rd) is True)
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.assertFalse(cupid_cli.merge_covered(rd))
+        self.assertIn("frozen before its question covered the merge",
+                      cupid_cli.merge_question(rd, cupid_cli.run_meta(rd), [], ""))
 
 
 class JudgeOnceTests(unittest.TestCase):
@@ -6630,7 +6667,8 @@ class RealUseTests(unittest.TestCase):
         rd2 = self.p.run
         self.p.write_spec(rd2, acceptance="C1 (core): add(2, 3) == 5", setup=self.REAL)
         r = self.p.cupid("lock", "spec")
-        self.assertIn("uses your screen for a few seconds", r.stderr)  # one yes for the plan and the real try
+        self.assertIn("Test tries C1 for real by running python3 src/add.py 2 3", r.stderr)  # a CLI: no screen
+        self.assertNotIn("screen", r.stderr)
         self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
         self.p.cupid("state", "worktree")
         (rd2 / "accept" / "check_add.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\n"
@@ -6643,9 +6681,113 @@ class RealUseTests(unittest.TestCase):
             [{"id": "C1", "run": "python3 ../accept/check_add.py", "core": True}]))
         self.assertEqual(self.p.cupid("lock", "checks").returncode, 0)
 
+    def test_a_cli_criterion_may_name_its_own_command(self):
+        rd, r = self.freeze("C1 (core): `python3 src/count.py README.md` prints the line count",
+                            setup="none\n## Real use\nkind: cli\nstart: python3 src/count.py README.md\n")
+        self.assertNotIn("decide its own verdict", r.stderr)
+
+    def start_file(self, ok=True):
+        """A start file for this computer: a .cmd on Windows, a shell script elsewhere."""
+        if os.name == "nt":
+            body = ("@echo off\r\necho app is running\r\nping -n 30 127.0.0.1 >nul\r\n" if ok else
+                    "@echo off\r\necho missing module\r\nexit /b 3\r\n")
+            name = "app.cmd"
+        else:
+            body = "#!/bin/sh\necho 'app is running'\nsleep 30\n" if ok else "#!/bin/sh\necho 'missing module'\nexit 3\n"
+            name = "app.sh"
+        (self.p.root / name).write_text(body)
+        return name
+
+    def test_the_hand_over_starts_the_app_detached_and_says_it_runs(self):
+        import cupid_cli
+        rd, wt = self.p.exec_run()
+        name = self.start_file()
+        lock = json.loads((rd / "spec.lock").read_text())
+        lock["core"] = {"id": "C1", "manual": False, "reason": "", "kind": "window", "start": name, "screen": True}
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.p.edit_meta(rd, lambda m: m.update(merged="now"))
+        self.assertIn("cupid state handover", cupid_cli.handover_needed(rd, cupid_cli.run_meta(rd)))
+        r = self.p.cupid("state", "end", "--status", "passed")
+        self.assertEqual(r.returncode, 2)  # never started for the user: not a passed run
+        self.assertIn("never started", r.stderr)
+        t = time.time()
+        r = self.p.cupid("state", "handover")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.time() - t, 8)  # returns once it's running, never waits for the app to end
+        j = json.loads(r.stdout.split("\ncupid next")[0])
+        self.assertEqual(j["handover"], "ok")
+        self.assertIn("is running", j["tell_user"])
+        pid = json.loads((rd / "run.json").read_text())["handover"]["pid"]
+        if os.name == "nt":
+            alive = str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+            self.assertTrue(alive)  # still running after the command returned
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        else:
+            os.kill(pid, 0)  # still running after the command returned
+            os.kill(pid, 15)
+        self.assertEqual(cupid_cli.handover_needed(rd, cupid_cli.run_meta(rd)), "")
+
+    def test_an_app_that_stops_right_after_starting_is_a_failed_hand_over(self):
+        rd, wt = self.p.exec_run()
+        name = self.start_file(ok=False)
+        lock = json.loads((rd / "spec.lock").read_text())
+        lock["core"] = {"id": "C1", "manual": False, "reason": "", "kind": "window", "start": name, "screen": True}
+        (rd / "spec.lock").write_text(json.dumps(lock))
+        self.p.edit_meta(rd, lambda m: m.update(merged="now"))
+        r = self.p.cupid("state", "handover")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("didn't stay running", r.stdout)
+
+    def test_the_first_commit_is_part_of_the_plans_question(self):
+        import shutil
+        shutil.rmtree(self.p.root / ".git")
+        self.p.git("init", "-q", "-b", "main")
+        rd, r = self.freeze("C1 (core): `python3 src/add.py 2 3` prints 5",
+                            setup="none\n## Real use\nkind: cli\nstart: python3 src/add.py 2 3\n")
+        self.assertIn("first git commit", r.stderr)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.assertTrue(self.p.git("rev-parse", "--verify", "HEAD"))
+        self.assertNotIn(".cupid", self.p.git("ls-files"))
+
+    def test_an_empty_folder_with_no_repository_gets_one_at_the_freeze(self):
+        import shutil
+        import cupid_cli
+        shutil.rmtree(self.p.root / ".git")
+        self.assertIn("git init -b main", cupid_cli.first_commit_fix(self.p.root))
+        self.assertTrue(cupid_cli.make_first_commit(self.p.root))
+        self.assertTrue(self.p.git("rev-parse", "--verify", "HEAD"))
+        self.assertFalse(cupid_cli.make_first_commit(self.p.root))  # once only
+
+    def test_the_plans_yes_covers_the_screen_so_next_asks_no_second_question(self):
+        rd, wt = self.p.exec_run(judge="once", checks=[{"id": "C1", "run": "python3 ../accept/check_add.py",
+                                                         "screen": True}])
+        self.p.work_report(rd, wt)
+        nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.assertIn("--screen", nxt)  # no core use on the plan: the screen is its own question
+
+    def test_with_a_core_use_on_the_plan_the_screen_needs_no_second_question(self):
+        rd, wt = self.p.exec_run(
+            judge="once", acceptance="C1 (core): add(2, 3) == 5",
+            setup="none\n## Real use\nkind: window\nstart: app.sh\nrunning: prints running\n",
+            checks=[{"id": "C1", "run": "python3 ../accept/check_add.py app.sh", "screen": True, "core": True}])
+        self.p.work_report(rd, wt)
+        nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
+        self.assertNotIn("--screen", nxt)
+        self.assertIn("no second question", nxt)
+
+    def test_a_start_file_the_core_check_runs_is_not_unread_code(self):
+        import cupid_cli  # noqa: F401
+        from cupid_verdict import unread_code
+        acc = self.p.tmp / "acc"
+        acc.mkdir()
+        (acc / "check_c1.sh").write_text("sh ./notes-box.sh &\n")
+        checks = [{"id": "C1", "run": "sh ../accept/check_c1.sh", "core": True}]
+        self.assertEqual(unread_code(["notes-box.sh"], checks, acc), [])
+        self.assertEqual(unread_code(["notes-box.sh"], checks), ["notes-box.sh"])
+
     def test_the_start_rule_follows_the_kind_of_app(self):
         """A double-click start is for an app with a window or a key; a CLI, a web app or a library keeps its own."""
-        import cupid_verdict  # noqa: F401
+        import cupid_cli  # noqa: F401  (loads cupid_verdict through it)
         from cupid_verdict import core_problems
         root = self.p.root  # has code, so not a new app
 
@@ -6721,8 +6863,43 @@ class DecisionWordsTests(unittest.TestCase):
         self.assertIn("isn't in any message", r.stderr)
         self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "ok, yes add one more try"})
         self.assertEqual(self.p.cupid("state", "step", "decision T1: user: yes add one more try").returncode, 0)
-        # the same reply can't be used again for the next decision
+        # once the user has written again, that older reply can't back another decision
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "what's it doing now?"})
         self.assertEqual(self.p.cupid("state", "step", "decision T1: user: yes add one more try").returncode, 2)
+
+    def test_one_reply_backs_every_decision_asked_together(self):
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "Yes to all three"})
+        for t in ("T1", "T1", "RUN"):
+            r = self.p.cupid("state", "step", f"decision {t}: user: Yes to all three")
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_leads_pick_rests_on_the_users_standing_words(self):
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "always choose your pick for me"})
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "thanks"})
+        r = self.p.cupid("state", "step", "decision T1: lead's pick: one more round (user said: always choose your pick for me)")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.p.cupid("state", "step", "decision T1: lead's pick: stop (user said: you decide everything)")
+        self.assertEqual(r.returncode, 2)
+
+    def test_only_the_users_answer_to_that_try_clears_a_failed_try(self):
+        r = self.p.cupid("state", "try", "--why", "press the key", "--", "python3", "-c", "raise SystemExit(4)")
+        tid = json.loads(r.stdout.split("\ncupid next")[0])["id"]
+        self.p.cupid("state", "step", "decision: use the short name in the report")  # Lead's own note
+        self.assertIn(tid, [t["id"] for t in self._failed()])
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "fine, merge it anyway"})
+        self.p.cupid("state", "step", "decision T1: user: fine, merge it anyway")  # about something else
+        self.assertIn(tid, [t["id"] for t in self._failed()])
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "the key is fine, merge anyway"})
+        r = self.p.cupid("state", "step", f"decision {tid}: user: the key is fine, merge anyway")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self._failed(), [])
+
+    def _failed(self):
+        code = ("import sys, json; sys.path.insert(0, sys.argv[1]); import cupid_cli; from pathlib import Path; "
+                "print(json.dumps(cupid_cli.failed_tries(Path(sys.argv[2]), Path(sys.argv[3]))))")
+        r = subprocess.run([sys.executable, "-c", code, str(SRC / "lib"), str(self.rd), str(self.wt)],
+                           capture_output=True, text=True, env=self.p.env)
+        return json.loads(r.stdout)
 
     def test_doesnt_work_quotes_what_they_saw(self):
         self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "nope, nothing happened"})

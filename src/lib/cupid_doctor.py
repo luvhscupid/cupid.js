@@ -20,7 +20,7 @@ ROLES = ("brain", "work", "test", "digger")
 AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medium", "digger": "haiku:low"}
 # Auto's table (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only. A model the user sets always wins.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
+MODEL_RE = re.compile(r"^(haiku|sonnet|opus|fable|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
             "allow_agents": [], "check_env": [], "sandbox": False,
             "handoff_format": "auto", "write_less": True}
@@ -86,14 +86,17 @@ def merged(root: Path) -> tuple[dict, dict]:
     return eff, src
 
 
-def parse_model(val: str) -> tuple[str, str | None]:
+def parse_model(val: str, where: str = "") -> tuple[str, str | None]:
+    """A model setting: `model[:effort]` or auto. `where` names the role and the file a hand-typed value came from,
+    so a mistake in settings.json says where to fix it."""
+    at = f" (models.{where})" if where else ""
     if val == "auto":
         return "auto", None
-    model, _, effort = val.partition(":")
+    model, _, effort = str(val).partition(":")
     if not MODEL_RE.match(model):
-        C.die(f"unknown model {model!r}: use haiku, sonnet, opus, inherit, a full claude-... id, or auto")
+        C.die(f"unknown model {model!r}{at}: use haiku, sonnet, opus, fable, inherit, a full claude-... id, or auto")
     if effort and effort not in EFFORTS:
-        C.die(f"unknown effort {effort!r}: use one of {', '.join(EFFORTS)}")
+        C.die(f"unknown effort {effort!r}{at}: use one of {', '.join(EFFORTS)}")
     return model, effort or None
 
 
@@ -176,7 +179,9 @@ def models(root: Path) -> dict:
     for role in ROLES:
         val = eff["models"].get(role, "auto")
         auto = val == "auto"
-        model, effort = parse_model(AUTO_MODELS[role] if auto else val)
+        source = src.get(f"models.{role}", "default")
+        f = {"global": global_file(), "project": project_file(root)}.get(source)
+        model, effort = parse_model(AUTO_MODELS[role] if auto else val, f"{role} in {f}" if f else role)
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
         if role == "brain" and auto:  # what each command really starts Brain with
             rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
