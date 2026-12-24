@@ -18,7 +18,7 @@ import cupid_cli as C
 
 ROLES = ("brain", "work", "test", "digger")
 AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medium", "digger": "haiku:low"}
-# Haiku is the recommended /js:exec setup (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only.
+# Auto's table (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only. A model the user sets always wins.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
@@ -40,8 +40,10 @@ TOOLS = {
                 "guide": "on Windows: `cargo install codanna --locked` if Rust is installed, otherwise the PowerShell "
                          "installer in Codanna's installation guide (docs.codanna.sh)"},
     "context-mode": {"what": "keeps big tool output out of context (required)", "bin": "context-mode",
-                     "version": ["--version"], "install": {"any": "npm i -g context-mode"},
-                     "guide": "then run its Claude Code setup"},
+                     "version": ["--version"],
+                     "install": {"any": "claude plugin marketplace add mksglu/context-mode && "
+                                        "claude plugin install context-mode@context-mode"},
+                     "guide": "needs Node.js 24.15 or newer; then /reload-plugins or a restart"},
     "ponytail": {"what": "skill that simplifies how Work writes code (optional)", "skill": "ponytail",
                  "install": {}, "guide": "add it with /js:install <its source>"},
 }
@@ -178,8 +180,8 @@ def models(root: Path) -> dict:
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
         if role == "brain" and auto:  # what each command really starts Brain with
             rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
-    return {"lead": "the session's model (/model): your own trusted assistant, watching the roles. Pick the one "
-                    "you trust; a free or weak one still works, it just spots less", "roles": rows,
+    return {"lead": "the session's model (/model): your own agent, the one you talk to, watching the roles",
+            "roles": rows,
             "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
                     "With auto, /js:exec runs on Haiku: Brain's micro-spec, Work and Test, with Work and Test on "
                     "sonnet:medium when Brain sized a task large. /js:think's Brain keeps opus:high."}
@@ -614,10 +616,12 @@ def trusted_row(root: Path) -> dict:
                          value=f"not a project: {root}", step=f"open Claude Code in {first.name}")
         return _line("trusted folder", "missing", f"{root} doesn't look like a project (not a git repo)",
                      "open Claude Code in your project folder. If this folder is the project, run git init here first, "
-                     f'then on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". '
+                     f'then run cupid state trust add "{root}" (that records the question), ask the user once, and on '
+                     'their yes run it again with --approved "<their words>". '
                      + C.trust_hint(root), value=f"not a project: {root}", step="open Claude Code in your project")
     return _line("trusted folder", "missing", str(root),
-                 f'on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". ' + C.trust_hint(root),
+                 f'run cupid state trust add "{root}" (that records the question), ask the user once, then on their '
+                 'yes run it again with --approved "<their words>". ' + C.trust_hint(root),
                  value=f"not trusted: {root}", step="trust this folder")
 
 

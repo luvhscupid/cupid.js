@@ -9,7 +9,7 @@ From install to a merged change in a few minutes. Everything here runs inside Cl
 /plugin install js@cupid
 ```
 
-You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and context-mode. On Windows, Git Bash too.
+You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and [context-mode](https://github.com/mksglu/context-mode) (a Claude Code plugin that needs Node.js 24.15 or newer). On Windows, Git Bash too.
 
 Turn on updates once, so new versions arrive without installing again: run `/plugin`, open **Marketplaces**, pick **cupid** and turn on auto-update. Claude Code then fetches a new version a few minutes after you start a session, and it loads the next time you start Claude Code or run `/reload-plugins`. Claude Code leaves auto-update off for marketplaces like this one until you turn it on. To update by hand instead: `claude plugin update js@cupid` in your shell, then `/reload-plugins`. A run that's in progress carries on after an update.
 
@@ -27,9 +27,9 @@ Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at th
 
 ## 3. Pick your models
 
-Lead is the main session: the assistant you talk to, on whatever model you start Claude Code with. Use the one you trust; it watches the others for you. The other roles can be weak or free models, because the helper checks everything they claim. Leave them on `auto` in `/js:doctor`: Haiku, with Work and Test moved up to Sonnet when Brain sizes a task as large. (All Haiku, Lead included, was the cheapest setup that passed every check in the measured runs, so a free or weak Lead still works; it just talks and spots less.)
+Lead is the main session: your own agent, the one you talk to, on whatever model you start Claude Code with. It watches the others for you. Pick the models for Brain, Work and Test in `/js:doctor`, or leave them on `auto`: Haiku, with Work and Test moved up to Sonnet when Brain sizes a task as large. A model you set is always used as set; the helper checks everything a role claims, whichever model it is.
 
-If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index .` in the project folder.
+If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index` with your code folders (for example `codanna index src`), not built copies or docs. `/js:doctor` names the folders it would pick.
 
 ## 4. Make a small fix
 

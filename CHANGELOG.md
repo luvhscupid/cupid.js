@@ -3,11 +3,17 @@
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
 ## 0.9.0 (Dec 24, 2026), cycle 44
-Lead is your own assistant now, not a clerk reading out steps.
-- Lead is the model you trust and already talk to: it keeps its name, voice, memory and your preferences, in your language. Brain, Work and Test can be weak or free models; Lead watches them for you. It talks through ideas, explains in plain words what the roles are doing, pushes back on a weak plan and says when something looks off.
+Plug Cupid.js into your agent: it steps into Lead and keeps its own voice.
+- Lead is a role your own agent steps into, not a character: it keeps its name, voice, memory and your preferences, in your language, and speaks for you to the team and for the team to you. Brain, Work and Test run on the models you pick; Lead watches them for you. It talks through ideas, explains in plain words what the roles are doing, pushes back on a plan that looks wrong and says when something looks off.
 - What counts as proof didn't move: the helper alone decides PASS, the checks stay locked, approvals still need your own words, Lead still never edits project code in a run, and I1 to I8 hold.
 - New: `cupid state doubt <task|RUN> --reason "<why>"`. When Lead doesn't trust a PASS, it gets one fresh Test with its concern. If that passes and Lead still doubts the same code, `next` asks you (go on, or revise the spec), and your answer ends it.
-- Wording: Cupid.js is for weak or free models, with your trusted model as Lead. The quickstart, the READMEs and /js:doctor no longer tell you to start Lead on Haiku: start it on the model you trust (a free or weak one still works, it just spots less).
+- Trusting a folder is now a question and your later reply, like every other approval: `cupid state trust add` with no recorded question, or run from a shell where Cupid can't see your messages, is refused. In a setup run before the plugin is loaded, trust waits for the first session after the reload.
+- Fixed: Work could be paid with nothing judged and nobody asked (a commit amended with new code and no report each time, or a report under a new wrong name). Now Work sent to a task 5 times since its last judged try, valid verdict or answer from you is a stop for you. Fact lines written as a list, in bold or as headings read as facts, and a report Cupid can't read is named in the next packet with what's wrong.
+- Fixed: after a criterion was added to the plan, a task whose PASS had been refused for its own failing test was treated as built, and the test could be merged. The run verdict now runs the code checks of any task whose latest verdict no longer counts.
+- Fixed: a task judged again on a newer tree ran another task's failing test and was sent back for it; it now runs only its own tests. And after a lost record, `next` could name a verdict step the helper then refused for the three tries; it now gives the three-try stop instead.
+- Fixed: a report fix could ask for a file list the check then refused; both now use the list git gave the check.
+- The Codanna fix names your code folders (not built copies or docs) instead of `codanna index .`, and context-mode installs as a Claude Code plugin (it needs Node.js 24.15 or newer).
+- Wording: the docs, the agent files and /js:doctor describe Cupid.js by what it checks, not by which models it's for, and doctor no longer recommends a model for Lead: your model choice is yours.
 - Not yet seen with a real model: how Lead sounds and when it raises a doubt. Tested here with scripted runs only.
 
 ## 0.8.2 (Dec 23, 2026), cycle 43

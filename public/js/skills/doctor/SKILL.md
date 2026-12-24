@@ -10,7 +10,7 @@ effort: low
 
 Input: $ARGUMENTS
 
-Doctor is cheap on purpose: the helper does the checking, you only show what it prints. Don't read files, don't load other skills, don't explore.
+Doctor is light on purpose: the helper does the checking, you only show what it prints. Don't read files, don't load other skills, don't explore.
 
 When the user types /js:doctor in Claude Code's terminal or desktop app, the doctor pane opens instead (Claude Code draws it; you don't run then). You run when the pane can't: `claude -p`, Remote Control from the phone or web, another plugin, or words after /js:doctor.
 
@@ -23,7 +23,7 @@ When the user types /js:doctor in Claude Code's terminal or desktop app, the doc
 | A model for a role | `cupid state settings set models.<brain\|work\|test\|digger> <model[:effort]\|auto>` (add `--project` for this project only) |
 | Auto-Adapt on or off | `cupid state adapt on` or `cupid state adapt off` |
 | See or delete a preference | `cupid state adapt list`, `cupid state adapt remove <P-id>` |
-| Trust a folder | `cupid state trust add "<folder>" --approved "<their words>"` |
+| Trust a folder | `cupid state trust add "<folder>"` records the question; after their yes, the same with `--approved "<their words>"` |
 | Stop trusting a folder | `cupid state trust remove "<folder>"` (its .cupid/ data stays) |
 | Move the home | `cupid state settings set home "<folder>"` asks first (the seal moves with it); on their yes, the same with `--approved "<their reply>"`. It copies; the old copy stays |
 | Set the workspace | `cupid state settings set workspace "<folder>"` |

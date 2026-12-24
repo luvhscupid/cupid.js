@@ -133,8 +133,19 @@ class Project:
         (self.root / "README.md").write_text("demo\n")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "init")
-        trust = self.cupid("state", "trust", "add", str(self.root), "--approved", "test fixture")
-        assert trust.returncode == 0, trust.stderr
+        self.trust()
+
+    def trust(self, root=None):
+        """A fixture, not the user's yes: since 0.9.0 trust add needs a recorded question and a later reply
+        (TrustApprovalTests), and a record would make every other test's approvals checked. So the fixture writes
+        the trusted list the way the helper does."""
+        root = str(Path(root or self.root).resolve())
+        f = Path(json.loads(self.cupid("state", "paths").stdout)["data"]) / "settings.json"
+        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        d.setdefault("trusted", []).append(root) if root not in d.get("trusted", []) else None
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(d, indent=2), encoding="utf-8")
+        return d["trusted"]
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env, check=True,
@@ -691,9 +702,9 @@ class Stage5Tests(unittest.TestCase):
         self.assertIn("one math module", (self.p.root / ".cupid" / "backlog.md").read_text())
 
 
-class WeakModelTests(unittest.TestCase):
-    """The weak-model rule: every step a weak model takes is checked mechanically, so Haiku or a local
-    model can fill a role without anyone trusting its judgment or its self-report."""
+class CheckedStepsTests(unittest.TestCase):
+    """The checked-steps rule: every step a role takes is checked mechanically, so whatever model the user puts
+    in a role, nobody has to trust its judgment or its self-report."""
 
     def setUp(self):
         self.p = Project()
@@ -1389,7 +1400,8 @@ class LiveRunFixTests(unittest.TestCase):
         r = self.p.cupid("state", "init", "y", "--mode", "exec", cwd=other)
         self.assertEqual(r.returncode, 3)
         self.assertIn("claude -p", r.stderr)
-        self.assertIn(f'{(SRC / "bin" / "cupid").resolve().as_posix()}" state trust add "', r.stderr)
+        self.assertIn(f"open Claude Code in {other.resolve().as_posix()}", r.stderr)
+        self.assertIn('cupid state trust add "', r.stderr)
 
     def test_no_role_is_asked_for_its_reasoning(self):
         pat = re.compile(r"\b(show|log|write|quote|record|hand over|paste|explain)\b[^.\n]{0,30}\b(your|its|the model's)"
@@ -1400,7 +1412,7 @@ class LiveRunFixTests(unittest.TestCase):
         self.assertEqual(hits, [])
         self.assertFalse([f.name for f in files if "think.md" in f.read_text()])
 
-    def test_doctor_is_cheap(self):
+    def test_doctor_is_light(self):
         text = (SRC / "skills" / "doctor" / "SKILL.md").read_text()
         self.assertEqual(frontmatter(SRC / "skills" / "doctor" / "SKILL.md").get("model"), "haiku")
         self.assertNotIn("js:lead", text)
@@ -2119,7 +2131,7 @@ class Round2Tests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)  # the user's yes to one more try, through the helper
         self.assertNotIn("(D5)", self.nxt())
 
-    def test_format_traps_dont_trip_a_weak_model(self):
+    def test_format_traps_dont_trip_a_model(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
         rd = self.p.run
         self.p.write_spec(rd, tasks="## T1 fix add (Tiny)\nCriteria: C1\n")
@@ -2215,7 +2227,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         self.assertIn("trusted folder", r.stderr)
         self.assertTrue((self.p.root / ".cupid" / "keep.txt").exists())  # removing trust never deletes data
-        self.assertIn(root, self.j("trust", "add", root, "--approved", "yes")["trusted"])
+        self.assertIn(str(Path(root).resolve()), self.p.trust())
         self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "think").returncode, 0)
         self.assertEqual(self.j("trust", "list")["trusted"], [str(self.p.root.resolve())])
 
@@ -2326,7 +2338,8 @@ class DoctorTests(unittest.TestCase):
         (d2 / "SKILL.md").write_text("changed\n")
         self.assertEqual(self.j("doctor", "--json")["skills"][0]["status"], "changed since approved")
         res = self.j("doctor", "install", "context-mode")  # no --approved: shows the command, runs nothing
-        self.assertEqual((res["command"], res["ran"]), ("npm i -g context-mode", False))
+        self.assertEqual(res["ran"], False)
+        self.assertIn("claude plugin install context-mode@context-mode", res["command"])
 
 
 class EvoTidyReleaseTests(unittest.TestCase):
@@ -3182,7 +3195,7 @@ class Fixes061Tests(unittest.TestCase):
         self.assertEqual(st, "broken")
         self.assertIn(str(parent), what)
         self.assertIn("codanna init", fix)
-        self.assertIn("codanna index .", fix)
+        self.assertIn("codanna index src", fix)  # the code folders only (0.9.0), not "."
         (self.p.root / ".codanna").mkdir()
         self.assertEqual(cupid_cli.codanna_index(self.p.root)[0], "ok")
 
@@ -3415,7 +3428,7 @@ class SetupStageTests(unittest.TestCase):
         self.assertIn("no `## Setup` section", msg)
         self.assertIn("by hand", msg)
 
-    def test_setup_steps_have_a_shape_a_weak_model_can_be_held_to(self):
+    def test_setup_steps_have_a_shape_any_model_can_be_held_to(self):
         bad = {
             "isn't a step": "sign in somewhere\n",
             "has no real try": "- [you] sign in\n",
@@ -4501,7 +4514,7 @@ class Review4Tests(unittest.TestCase):
         try:
             p.data = p.tmp / "my data"
             p.env["CUPID_DATA_DIR"] = str(p.data)
-            p.cupid("state", "trust", "add", str(p.root), "--approved", "test fixture")
+            p.trust()
             p.cupid("state", "init", "x", "--mode", "exec")
             p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hello"})
             rec = next((p.data / "prompts").glob("*.jsonl")).as_posix()
@@ -4822,8 +4835,7 @@ class InstalledProject(Project):
                   "FORCE_AUTOUPDATE_PLUGINS"):
             self.env.pop(k, None)
         self.use("0.9.0")
-        r = self.cupid("state", "trust", "add", str(self.root), "--approved", "test fixture")
-        assert r.returncode == 0, r.stderr
+        self.trust()
 
     def use(self, version):
         ver = self.plugins / "cache" / "cupid" / "js" / version
@@ -6456,6 +6468,110 @@ class RefusalOwnerTests(unittest.TestCase):
                         ("PASS needs a diff review: a list of {claim, at: file:line}", "test"),
                         ("evidence_sha256 doesn't match the evidence file (edited after the run?)", "user")):
             self.assertEqual(V.refusal_owner(t), want, t)
+
+
+class WorkSendLimitTests(unittest.TestCase):
+    """0.9.0 (the checker, round 4): paid Work with nothing judged stops at five sends, whatever changes between, and
+    a report written as a list or in bold still reads."""
+
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run(fix=False)
+
+    def tearDown(self):
+        self.p.close()
+
+    def next(self):
+        r = self.p.cupid("state", "next")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["next"]
+
+    def test_amending_without_a_report_stops_at_five(self):
+        sends = 0
+        for i in range(10):
+            text = self.next()
+            if "Task T1 try" not in text:
+                break
+            sends += 1
+            (self.wt / "src" / "add.py").write_text(f"def add(a, b):\n    return a - b  # {i}\n")
+            self.p.git("add", "-A", cwd=self.wt)
+            self.p.git("commit", "-q", *(["--amend"] if i else []), "-m", "T1 try 1: fix", cwd=self.wt)
+        self.assertEqual(sends, 5)
+        self.assertIn("since its last judged try", text)
+        self.p.cupid("state", "step", "decision T1: user: one more round")  # the user's answer gives five more
+        self.assertIn("Task T1 try", self.next())
+
+    def test_asking_next_again_is_the_same_send(self):
+        for _ in range(8):
+            self.assertIn("Task T1 try", self.next())
+
+    def test_a_report_under_a_wrong_name_is_named_in_the_packet(self):
+        (self.rd / "work").mkdir(exist_ok=True)
+        (self.rd / "work" / "T1.md").write_text("commit: abc1234\n")
+        self.assertIn("work/T1.md isn't read", self.next())
+
+    def test_fact_lines_as_a_list_bold_or_heading_still_read(self):
+        import cupid_cli  # noqa: F401  (loads cupid_verdict through it)
+        import cupid_verdict as V
+        for text in ("- commit: abc1234\n- files changed: src/a.py\n", "**commit:** abc1234\n**files changed:** src/a.py\n",
+                     "## commit abc1234\n## files changed: src/a.py\n"):
+            with self.subTest(text=text):
+                self.assertEqual(V.canonical_report(text), "commit: abc1234\nfiles changed: src/a.py\n")
+        kept = V.canonical_report("commit: abc1234\ncommands run:\n- commit: not a fact\n")
+        self.assertEqual(kept.count("commit:"), 2)  # a command under commands run stays a command
+        self.assertIn("- commit: not a fact", kept)
+
+
+class TrustApprovalTests(unittest.TestCase):
+    """0.9.0: trusting a folder is a recorded question and the user's later yes, never an unchecked --approved."""
+
+    def setUp(self):
+        self.p = Project()
+        self.other = self.p.tmp / "other"
+        self.other.mkdir()
+        self.p.git("init", "-q", "-b", "main", cwd=self.other)
+
+    def tearDown(self):
+        self.p.close()
+
+    def trusted(self):
+        return json.loads(self.p.cupid("state", "trust", "list").stdout)["trusted"]
+
+    def say(self, text):
+        return self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text, "cwd": str(self.other)})
+
+    def test_a_bare_shell_yes_is_refused_and_the_question_recorded(self):
+        r = self.p.cupid("state", "trust", "add", str(self.other), "--approved", "yes", cwd=self.other)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("can't see the user's messages", r.stderr)
+        self.assertNotIn(str(self.other.resolve()), self.trusted())
+        self.say("yes, trust it")  # the hook keeps this folder's messages now, though it has no .cupid/
+        self.assertFalse((self.other / ".cupid").exists())
+        r = self.p.cupid("state", "trust", "add", str(self.other), "--approved", "yes, trust it", cwd=self.other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(str(self.other.resolve()), self.trusted())
+
+    def test_no_question_no_record(self):
+        before = sorted((self.p.data / "prompts").glob("*.jsonl"))
+        self.say("yes")  # nothing asked: a folder without .cupid/ keeps nothing
+        self.assertEqual(sorted((self.p.data / "prompts").glob("*.jsonl")), before)
+
+    def test_a_yes_before_the_question_or_a_no_never_counts(self):
+        self.p.cupid("state", "trust", "add", str(self.other), cwd=self.other)
+        self.say("no, not this one")
+        r = self.p.cupid("state", "trust", "add", str(self.other), "--approved", "no, not this one", cwd=self.other)
+        self.assertNotEqual(r.returncode, 0)
+        r = self.p.cupid("state", "trust", "add", str(self.other), "--approved", "I trust this folder", cwd=self.other)
+        self.assertNotEqual(r.returncode, 0)  # words the user never wrote
+        self.assertNotIn(str(self.other.resolve()), self.trusted())
+
+    def test_a_yes_for_one_folder_doesnt_trust_another(self):
+        self.p.cupid("state", "trust", "add", str(self.other), cwd=self.other)
+        self.say("yes")
+        elsewhere = str(self.p.tmp / "elsewhere")
+        r = self.p.cupid("state", "trust", "add", elsewhere, "--approved", "yes", cwd=self.other)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn(str(Path(elsewhere).resolve()), self.trusted())
 
 
 class LeadDoubtTests(unittest.TestCase):

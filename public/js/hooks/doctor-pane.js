@@ -100,7 +100,7 @@ function rows(d, tab) {
   }
   if (tab === 1) {
     const out = [{ name: 'lead', value: "session's model",
-      detail: "Lead is the session's model, your own trusted assistant watching the roles: change it with /model. A free or weak one still works; it just spots less." }]
+      detail: "Lead is the session's model: your own agent, the one you talk to, watching the roles. Change it with /model." }]
     for (const [role, m] of Object.entries(d.models.roles)) {
       const shown = m.auto ? `auto (${m.model}${m.effort ? ':' + m.effort : ''})` : `${m.model}${m.effort ? ':' + m.effort : ''}`
       const per = m.by_command ? ' With auto: ' + Object.entries(m.by_command).map(([k, v]) => `${k} ${v}`).join(', ') + '.' : ''

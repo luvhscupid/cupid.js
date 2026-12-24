@@ -1094,6 +1094,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         # a try whose commit never got its report, keeps that try's number.
         if not carry:
             n = max([n] + [int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) + 1 for f in work_reports(rd, task)])
+        sends = count_work_send(rd, wt, task, n)
+        if sends > WORK_SEND_LIMIT:  # 0.9.0: one limit on paid Work with nothing judged, whatever changed between
+            return (f"stop: Work has been sent to {task} {sends - 1} times since its last judged try, PASS or answer "
+                    "from the user, and nothing it did could be judged. Tell the user what keeps happening (read "
+                    f"work/ and the commits since then), and ask how to go on: one more round, a new plan, or stop. Log "
+                    f'their answer with cupid state step "decision {task}: user: <their words>" and ask for the next '
+                    "step again" + alerts, r("ledger.md", "work/"))
         lone = unreported_try_commits(rd, wt, task)
         if len(lone) >= STEP_LIMIT:  # 0.8.2: a new commit each time looked like progress and used no try
             return (f"stop: Work committed {len(lone)} times for {task} without writing its report "
@@ -1127,6 +1134,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
              "something is left; ")
         skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
+        unread = unreadable_reports(rd, task)
+        if unread:  # 0.9.0: say what's wrong with the report, not only that an earlier Work stopped
+            resumed += (f"a report is there but Cupid can't read it ({'; '.join(unread)}): write work/{task}-{n}.md "
+                        "with one `commit: <sha>` line and one `files changed: <files>` line, plain, no list marks; ")
         return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
                 f"{write_less(meta)}{resumed}commit with: {commit_command(wt, task, n)}; {report_format(meta)}report: work/{task}-{n}.md; "
@@ -1148,6 +1159,11 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         new = read_json(evf, {}) or {}
         judged_head = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head")
         return not (new.get("extra_try") and new.get("head") == judged_head)
+
+    def _extra(task: str) -> int:
+        """0.9.0: tries the user added, read as `verdict run` reads them (both records), so `next` never names a
+        verdict step the helper then refuses (gap_walk 9094: after a lost record the grant is in run.json only)."""
+        return extra_tries(meta, read_pair(rd)[1], task)
 
     def judge_again(task: str) -> tuple[str, list[str]]:
         return (f"{task}'s checks ran but no verdict came for them (a Test that stopped): start a fresh Test "
@@ -1227,7 +1243,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # the task that added it fixes it, or Work on this task was sent back for ever
             t = (other or task) if task != RUN_TASK else task_for_reasons(rd, wt, reasons, read_json(vpath, {}) or {})
             tries = task_tries(rd, t)
-            if tries >= 3 + int(meta.get("extra_tries", {}).get(t, 0)):
+            if tries >= 3 + _extra(t):
                 return (f"{t} used {tries} tries (D5) and its verdict is still refused ({why}): stop and give the user "
                         f"options (more tries, change the spec, stop the run). {more_try(t)}" + alerts,
                         r(f"verdict/{vpath.name}"))
@@ -1316,7 +1332,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     return uf
                 task = failing_task(rd, rv)
                 tries = task_tries(rd, task)
-                if tries >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+                if tries >= 3 + _extra(task):
                     return (f"{task} failed {tries} tries (D5): stop and give the user options (more tries, change the "
                             f"spec, stop the run). {more_try(RUN_TASK)}" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
                 return work_packet(task, tries, f"evidence/{run_ev.name}", tries + 1)
@@ -1331,7 +1347,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return uf
         if v and v.get("verdict") == "FAIL" and counted_fail(rd, lv[task]) and not work_since:
             used = max(counted_fails(rd, task), task_tries(rd, task))
-            if used >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):  # 0.8.2: before a claim or report fix,
+            if used >= 3 + _extra(task):  # 0.8.2: before a claim or report fix,
                 return (f"{task} used {used} tries (D5): stop and give the user options (more tries, change the "  # which
                         f"spec, stop the run). {more_try(task)}" + alerts, r(f"verdict/{lv[task].name}"))  # can't help
         if v and v.get("verdict") == "PASS" and report_since(rd, task, lv[task]) and not unjudged(task):
@@ -1376,7 +1392,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if fix:  # a FAIL caused only by the report or a stray commit is fixed by a report, not a new try
             return fix_step(root, rd, fix) + alerts, r(f"evidence/{task}-{run_try(rd, task)}.json")
         used = max(fails, task_tries(rd, task))  # 0.8.2: the same count `cupid verdict run` uses
-        if used >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+        if used >= 3 + _extra(task):
             return (f"{task} used {used} tries (D5): stop and give the user options (more tries, change the spec, "
                     f"stop the run). {more_try(task)}" + alerts, r(f"verdict/{lv[task].name}"))
         evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
@@ -1400,7 +1416,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return uf
             task = failing_task(rd, rv)
             tries = task_tries(rd, task)
-            if tries >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+            if tries >= 3 + _extra(task):
                 return (f"the run verdict failed and {task} used {tries} tries (D5): stop and give the user options "
                         f"(more tries, change the spec, stop the run). {more_try(task)}" + alerts,
                         r(f"verdict/{lv[RUN_TASK].name}"))
@@ -1430,7 +1446,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             r(f"verdict/{lv[RUN_TASK].name}"))
 
 
-# Write less (0.6.0): Cupid's own checklist, asked in the order a weak model can follow. It shapes how code is
+# Write less (0.6.0): Cupid's own checklist, asked in an order any model can follow. It shapes how code is
 # written, never what the spec asks for. Steps 1, 2 and 4 are partly checked by the helper (dead code blocks,
 # a copied function and an over-budget diff are flagged); step 3 by the deps.txt check; the rest is advice.
 WRITE_LESS = ("write less, in order: 1 does a criterion need it? no: leave it out; 2 already in this project "
@@ -1595,11 +1611,34 @@ SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (
                    "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
 
 
+CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h",
+             ".cpp", ".hpp", ".rb", ".php", ".swift", ".scala", ".lua", ".sh", ".ps1"}
+NOT_CODE = {"docs", "doc", "public", "dist", "build", "out", "vendor", "third_party", "node_modules", "archive",
+            "examples", "assets", "static", "coverage", "site", "bin"}
+
+
+def code_folders(root: Path) -> list[str]:
+    """The folders Codanna should index (0.9.0): top-level folders git tracks code in, minus docs, built copies,
+    vendored code and archives, so one index doesn't hold the same code twice. Code at the top level, or nothing
+    found, means the whole project (".")."""
+    files = (_git(["ls-files"], cwd=root, check=False) or "").splitlines()
+    tops, loose = set(), False
+    for f in files:
+        parts = f.split("/")
+        if Path(f).suffix.lower() not in CODE_EXTS:
+            continue
+        if len(parts) == 1:
+            loose = True
+        elif parts[0].lower() not in NOT_CODE and not parts[0].startswith("."):
+            tops.add(parts[0])
+    return ["."] if loose or not tops else sorted(tops)
+
+
 def codanna_index(root: Path) -> tuple[str, str, str]:
     """Whose Codanna index this project gets (0.6.1). Codanna looks for `.codanna` in the folder and then up through
     its parents, so a project without its own index silently reads a parent folder's, which may point at other or
     deleted files. Returns (ok | broken | missing, what was found, the fix)."""
-    fix = f'in {root}: codanna init, then codanna index .'
+    fix = f'in {root}: codanna init, then codanna index {" ".join(code_folders(root))}'
     if (root / ".codanna").is_dir():
         return "ok", "this project's own index (.codanna)", ""
     for p in root.parents:
@@ -1695,6 +1734,25 @@ def verify_frozen_tasks(rd: Path) -> bool:
         sha256_file(rd / "tasks.md") == lock["tasks_sha256"]
 
 
+def unreadable_reports(rd: Path, task: str) -> list[str]:
+    """Reports Work wrote that no check can read (0.9.0): a file in work/ not named <task>-<try>.md, or this task's
+    newest report with no `commit:` line. One line each, for the packet."""
+    w = rd / "work"
+    if not w.is_dir():
+        return []
+    import cupid_verdict
+    ids = set(task_ids(rd))
+    out = []
+    for f in sorted(w.glob("*.md")):
+        m = re.match(r"^(.+)-(\d+)$", f.stem)
+        if not (m and m.group(1) in ids):
+            out.append(f"work/{f.name} isn't read: reports are work/<task>-<try>.md")
+    reps = work_reports(rd, task)
+    if reps and not re.search(r"^commit:\s*\S+", cupid_verdict.read_work_report(reps[-1]), flags=re.M):
+        out.append(f"work/{reps[-1].name} has no `commit:` line it can read")
+    return out[:4]
+
+
 def work_reports(rd: Path, task: str) -> list[Path]:
     return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
 
@@ -1746,6 +1804,23 @@ def repeated_step(rd: Path, step: str) -> str:
     except OSError:
         pass
     return "limit" if n > STEP_LIMIT else "repeat" if same else ""  # three tries at a step, then the user
+
+
+def d5_guard(rd: Path, step: str) -> str:
+    """0.9.0: `next` never names a task's verdict step that `verdict run` would refuse for its three tries (gap_walk
+    9094: after a lost record the user's extra try lived in run.json only). Same test as `verdict run`."""
+    m = re.search(r"cupid verdict run (T\d+)\b(?! --extra-try)", step)
+    if not m or step.startswith("stop"):
+        return step
+    task = m.group(1)
+    meta, sealed, _ = read_pair(rd)
+    allowed = 3 + extra_tries(meta, sealed, task)
+    used, fails = task_tries(rd, task), counted_fails(rd, task)
+    if fails >= allowed or used > allowed:
+        return (f"stop: {task} has used its {allowed} tries (D5). Give the user options (one more try, change the "
+                f"spec, stop the run); on their yes to one more: cupid verdict run {task} --extra-try --approved "
+                '"<their words>"')
+    return step
 
 
 def state_doubt(root: Path, rd: Path | None, a) -> int:
@@ -1878,6 +1953,38 @@ def try_start(wt: Path, head: str, task: str, n: int) -> str:
             return h
         start = log[i + 1].split("\t")[0] if i + 1 < len(log) else start
     return start
+
+
+WORK_SEND_LIMIT = 5  # 0.9.0: paid Work sends at one task between two judged tries, PASSes or user answers
+
+
+def count_work_send(rd: Path, wt: Path, task: str, n: int) -> int:
+    """How many times Work has been sent to `task` since its last counted try, valid verdict or answer from the
+    user, this send included (0.9.0). Asking `next` again with nothing changed is the same send, not a new one; any
+    change at all (a new commit, an amend, a report rewritten) makes the next packet a new send. Spotting "nothing
+    changed" can't catch a Work that changes something useless each time; this count can."""
+    decisions = sum(1 for e in run_meta(rd).get("log") or []
+                    if isinstance(e, dict) and str(e.get("step", "")).startswith("decision"))
+    verdicts = sorted(f"{f.name}:{sha256_file(f)}" for f in (rd / "verdict").glob(f"{task}-*.json")) \
+        if (rd / "verdict").is_dir() else []
+    reset = _fp([str(task_tries(rd, task)), str(decisions)] + verdicts)
+    reports = sorted(f"{f.name}:{sha256_file(f)}" for f in (rd / "work").iterdir() if f.is_file()) \
+        if (rd / "work").is_dir() else []  # any file there: a report under a wrong name is still Work's doing
+    head = _git(["rev-parse", "HEAD"], cwd=wt, check=False) if wt.exists() else ""
+    send = _fp([head, str(n)] + reports)
+    mark = rd / ".work-sends.json"
+    st = read_json(mark, {}) or {}
+    cur = st.get(task) or {}
+    if cur.get("reset") != reset:
+        cur = {"reset": reset, "sends": []}
+    if not cur["sends"] or cur["sends"][-1] != send:
+        cur["sends"].append(send)
+    st[task] = cur
+    try:
+        write_json(mark, st)
+    except OSError:
+        pass
+    return len(cur["sends"])
 
 
 def task_tries(rd: Path, task: str) -> int:
@@ -2166,6 +2273,8 @@ def cmd_state(a) -> int:
         note = version_note(rd)
         if note:
             res["note"] = note
+        if rd:
+            nxt = res["next"] = d5_guard(rd, nxt)
         rep = repeated_step(rd, nxt) if rd else ""
         if rep == "limit":  # 0.8.2: never a paid step for ever, whatever changed in between
             res["next"] = (f"stop: this step has come back {STEP_LIMIT} times for the same reason while the code, the plan "
@@ -2277,17 +2386,18 @@ def cmd_state(a) -> int:
 
 
 def trust_hint(root: Path) -> str:
-    """For sessions nobody can answer (claude -p): the exact command the user runs themselves."""
-    helper = (Path(__file__).resolve().parent.parent / "bin" / "cupid").as_posix()
-    return (f'If nobody can answer here (claude -p), stop and tell the user to run this once in a terminal '
-            f'(Git Bash on Windows): "{helper}" state trust add "{root.as_posix()}" --approved "I trust this folder"')
+    """For sessions nobody can answer (claude -p). Since 0.9.0 a yes typed in a terminal doesn't count either: the
+    user trusts the folder in a Claude Code session there, where Cupid sees their reply."""
+    return (f'If nobody can answer here (claude -p), stop and tell the user to open Claude Code in {root.as_posix()} '
+            'and say yes to trusting it there; a yes in a terminal doesn\'t count.')
 
 
 def state_init(root: Path, a) -> int:
     import cupid_doctor
     if not cupid_doctor.is_trusted(root):
-        die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. Ask the user once; on their "
-            f'yes: cupid state trust add "{root}" --approved "<their words>". ' + trust_hint(root), 3)
+        die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. "
+            f'Run cupid state trust add "{root}" (that records the question), ask the user once, then on their '
+            'yes run it again with --approved "<their words>". ' + trust_hint(root), 3)
     cd = ensure_cupid_dir(root)
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
@@ -2433,7 +2543,7 @@ def state_preflight(root: Path, rd: Path) -> int:
                                          "re-run /js:install for it")
     # D12: Codanna and context-mode are required.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
-                      ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
+                      ("context-mode", "install context-mode as a Claude Code plugin (it needs Node.js 24.15 or newer), "
                                        "then re-run preflight")):
         found = find_tool(tool)
         if not found and tool in skipped:
@@ -2484,7 +2594,7 @@ CONFIRM_MIN_QUOTE = 4  # characters; a 1-character quote is found almost anywher
 
 def state_confirm(root: Path, a) -> int:
     """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
-    really in that file within 3 lines of the cited one. A weak root model gets a checked list instead of re-reading
+    really in that file within 3 lines of the cited one. The root gets a checked list instead of re-reading
     (the dig ability's "the root confirms every finding", made cheap)."""
     src = Path(a.slug or "")
     if not src.is_file():
@@ -3309,6 +3419,7 @@ def cmd_local(a) -> int:
 # cupid lock and verdict live in cupid_verdict.py, the hook handlers in cupid_hooks.py. They import what they need
 # from above, so they are imported here, after it, and every name stays reachable as cupid_cli.<name>.
 from cupid_verdict import (  # noqa: E402,F401
+    extra_tries,
     verify_spec,
     TAGS,
     CLASSES,
@@ -3570,10 +3681,42 @@ def read_prompts(root: Path) -> tuple[list[dict], bool]:
     return entries, ok
 
 
+def trust_marker() -> Path:
+    """The folders with a trust question waiting, one per line. The launcher looks only at whether this file is
+    there before it starts Python for a message in a folder with no .cupid/ (hooks get CLAUDE_PLUGIN_DATA, which is
+    this same folder)."""
+    return base_data_dir() / "trust-asked"
+
+
+def _mark_trust(root: Path, on: bool) -> None:
+    m = trust_marker()
+    try:
+        rows = [x for x in (m.read_text(encoding="utf-8").splitlines() if m.exists() else []) if x and x != str(root)]
+        rows += [str(root)] if on else []
+        if rows:
+            write_text_atomic(m, "\n".join(rows) + "\n")
+        elif m.exists():
+            m.unlink()
+    except OSError:
+        pass
+
+
+def _trust_asked(root: Path) -> bool:
+    """A trust question waits for this folder (0.9.0): keep the user's messages from now on, though it has no
+    .cupid/ yet, so their yes can be checked like any other."""
+    try:
+        asks = read_json(asks_path(root), {}) or {}
+    except Exception:
+        return False
+    cutoff = time.time() - PROMPT_HOURS * 3600
+    return any(str(x.get("action", "")).startswith("state trust add") and _ts(x.get("at")) >= cutoff
+               for x in asks.get("asks", []))
+
+
 def hook_user_prompt(event: dict, root: Path) -> int:
     """UserPromptSubmit: keep the user's message, so an approval can be checked against what they said."""
     text = str(event.get("prompt") or "")
-    if not text.strip() or not cupid_dir(root).is_dir():
+    if not text.strip() or not (cupid_dir(root).is_dir() or _trust_asked(root)):
         return 0
     p = prompts_path(root)
     try:
@@ -3597,8 +3740,11 @@ def hook_user_prompt(event: dict, root: Path) -> int:
 
 
 def approval_action(a) -> str | None:
-    """The question a command asks the user, or None when it needs no yes. Trust add is left out (see above)."""
+    """The question a command asks the user, or None when it needs no yes."""
     cmd, sub = a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)
+    if cmd == "state" and sub == "trust" and getattr(a, "slug", None) == "add" and a.text:
+        # 0.9.0: trusting a folder is a question and the user's later yes, like every other approval
+        return "state trust add " + str(Path(a.text[0]).expanduser().resolve()).replace("\\", "/")
     if cmd == "lock" and sub == "spec" and not getattr(a, "verify", False):
         return "lock spec"
     if cmd == "lock" and sub == "checks" and getattr(a, "force", False):
@@ -3672,6 +3818,8 @@ def record_ask(root: Path, action: str) -> bool:
         update_json(p, ch)
     except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"question not recorded: {e}")
+    if action.startswith("state trust add"):
+        _mark_trust(root, True)
     return new[0]
 
 
@@ -3695,6 +3843,13 @@ def approval_problem(root: Path, words: str, action: str | None = None) -> tuple
     rd = active_run(root)
     sl = (read_json(seal_path(rd), {}) or {}) if rd else {}
     if not entries:
+        if action and action.startswith("state trust add"):
+            record_ask(root, action)  # from now on the hook keeps this folder's messages, so the next yes can count
+            # 0.9.0: trust is never allowed unchecked. A bare shell (a setup before the plugin is loaded) keeps no
+            # record of the user's messages, so trust waits for the first Claude Code session after the reload.
+            return ("Cupid can't see the user's messages here yet, so it can't check their yes to trusting this "
+                    "folder. The question is recorded: once Cupid.js is loaded (/reload-plugins or a restart), ask "
+                    "the user in that session and run this again with their reply quoted exactly.", None)
         if sl.get("prompts_seen"):
             return ("the record of the user's messages for this run is missing, so this approval can't be checked; "
                     "ask the user again", None)
@@ -3755,6 +3910,8 @@ def use_answer(root: Path, action: str, h: str) -> None:
         update_json(asks_path(root), ch)
     except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"approval not marked used: {e}")
+    if action.startswith("state trust add") and not _trust_asked(root):
+        _mark_trust(root, False)
 
 
 HOOKS = {
@@ -3902,7 +4059,7 @@ def main(argv=None) -> int:
         if why:
             die(why, 2)
     action, answer, asked = approval_action(a), None, False
-    if (getattr(a, "approved", None) or "").strip() and not (a.cmd == "state" and a.sub == "trust"):
+    if (getattr(a, "approved", None) or "").strip():
         why, answer = approval_problem(project_root(), a.approved, action)
         if why:
             die(why, 2)
@@ -3942,8 +4099,9 @@ def _leads_next(a) -> bool:
 def _print_next() -> None:
     try:
         root = project_root()
-        nxt, _ = next_action(root, active_run(root))
-        print(f"cupid next: {nxt}", file=sys.stderr)
+        rd = active_run(root)
+        nxt, _ = next_action(root, rd)
+        print(f"cupid next: {d5_guard(rd, nxt) if rd else nxt}", file=sys.stderr)
     except Exception:  # a hint must never turn a finished command into a failure
         pass
 

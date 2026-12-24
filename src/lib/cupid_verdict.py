@@ -210,8 +210,8 @@ def acceptance_ids(rd: Path) -> list[str]:
 
 
 def spec_shape_problems(rd: Path) -> list[str]:
-    """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
-    on it (the weak-model rule). Every rule is mechanical: nothing here needs judgment."""
+    """Rigid shape for Brain's output, so a spec with mistakes is caught with exact errors before anyone builds
+    on it (the checked-steps rule). Every rule is mechanical: nothing here needs judgment."""
     text = (rd / "spec.md").read_text(encoding="utf-8")
     probs = [f"spec.md has no `## {s}` section" + (SETUP_MISSING if s == "Setup" else "")
              for s in SPEC_SECTIONS if spec_section(text, s) is None]
@@ -786,6 +786,24 @@ REPORT_KEYS = {"commit", "files changed", "commands run", "not done", "skills re
 _REPORT_KEY = re.compile(r"^([A-Za-z][\w -]{0,40}?)\s*:\s*(.*)$")
 
 
+# 0.9.0: a fact line written as a list item, in bold or as a heading (`- commit: ...`, `**commit:** ...`,
+# `## files changed: ...`, `commit abc1234`) still reads as that fact. Only these keys: a "- ..." line under
+# `commands run:` is a command and stays as written.
+_FACT_KEYS = ("commit", "also", "files changed", "not done", "side effects", "skills read")
+_DECORATED = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?\s*(" + "|".join(_FACT_KEYS) +
+                        r")\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*?)\s*$", re.I)
+_BARE_COMMIT = re.compile(r"^\s*(?:[-*+]\s+|#{1,6}\s+)?(?:\*\*|__)?(commit|also)(?:\*\*|__)?\s+`?([0-9a-f]{7,40})`?\s*$", re.I)
+
+
+def _undecorate(ln: str) -> str:
+    if not ln.strip() or re.match(r"^(%s)\s*:" % "|".join(_FACT_KEYS), ln, flags=re.I):
+        return ln
+    m = _DECORATED.match(ln) or _BARE_COMMIT.match(ln)
+    if not m:
+        return ln
+    return f"{m.group(1).lower()}: {m.group(2).strip()}"
+
+
 def _report_key(k: str) -> str:
     """files_changed, Files-Changed and "files changed" are one key. Only the first separator after "evidence" is
     loosened, so an evidence key like ui_shot keeps its own name."""
@@ -806,7 +824,7 @@ def _report_value(v) -> str:
 
 def canonical_report(text: str) -> str:
     """Work's report in any handoff format (English `key: value`, YAML, JSON, fenced or not) as the canonical
-    `key: value` lines every check reads. Tolerant on purpose: a weak model's format slip is not a failed try.
+    `key: value` lines every check reads. Tolerant on purpose: a model's format slip is not a failed try.
     Anything it can't place stays as it was, so a BLOCKED report or prose still reads the same."""
     body = text.strip()
     fence = re.match(r"^```[\w-]*\s*\n(.*?)\n```\s*$", body, flags=re.S)
@@ -835,7 +853,14 @@ def canonical_report(text: str) -> str:
             else:
                 out.append(f"{key}: {_report_value(v)}")
         return "\n".join(out) + "\n"
-    lines = body.splitlines()
+    lines, in_cmds = [], False
+    for x in body.splitlines():
+        if in_cmds and (x[:1] in (" ", "\t", "-", "*") and x.strip()):
+            lines.append(x)  # a command under `commands run:` stays as written
+            continue
+        x = _undecorate(x)
+        in_cmds = bool(re.match(r"^commands[ _-]run\s*:\s*$", x.strip(), flags=re.I))
+        lines.append(x)
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -1828,6 +1853,16 @@ def later_try_commits(rd: Path, wt: Path, base: str, head: str, task: str) -> li
     return out
 
 
+def own_task_files(wt: Path, since: str, task: str) -> set[str]:
+    """Files touched by this task's own commits (`<task> try ...`) since `since`. Empty when none follow that form."""
+    out: set[str] = set()
+    for ln in _git(["log", "--format=%x00%s", "--name-only", f"{since}..HEAD"], cwd=wt, check=False).split("\x00"):
+        subj, _, names = ln.partition("\n")
+        if re.match(rf"{re.escape(task)} try\b", subj.strip()):
+            out |= {x.strip() for x in names.splitlines() if x.strip()}
+    return out
+
+
 def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> tuple[list[str], list[str]]:
     """The ficent code checks for one task: (problems that block a PASS, flags for the user to see).
     Dead code is checked once, on the final tree, by the run verdict (a helper T1 adds may be used by T2)."""
@@ -1845,6 +1880,10 @@ def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> t
             added_code += int(parts[0])
     code = [f for f in files if is_code_file(f)]
     suite = has_test_suite(wt, since) if since else None
+    if task != RUN_TASK and since:  # 0.9.0: a task judged again on a newer tree runs its own tests, not another
+        # task's (gap_walk 9004: T2's failing test sent T1 back, and T1 can't fix it)
+        mine = own_task_files(wt, since, task)
+        files = [f for f in files if f in mine or not is_test_code(f)] if mine else files
     tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
              TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")] \
         if since and code and added_code else []
@@ -2089,9 +2128,13 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             problems += fp
             flags += once_flags + ff + task_size_flags(rd, wt, base)
         else:  # 0.9.0: a task's try committed after its verdict, with no report yet (a repair after the run verdict
-            # FAILed): nothing judged it, so the run verdict checks it like the task's own verdict would have
+            # FAILed): nothing judged it, so the run verdict checks it like the task's own verdict would have. The
+            # same for a task whose latest verdict no longer counts as valid (stale after a new plan, superseded or
+            # refused): `next` leaves those to the run verdict, so the run verdict runs the task's own code checks
+            lv = latest_verdicts(rd)
             for t in task_ids(rd):
-                if later_try_commits(rd, wt, base, head, t):
+                stale = t in lv and check_verdict(lv[t], rd, C.project_root())["status"] != "valid"
+                if later_try_commits(rd, wt, base, head, t) or stale:
                     WORK_TESTS.clear()
                     reps = C.work_reports(rd, t)
                     fp, ff = ficent_code(rd, wt, t, head, read_work_report(reps[-1]) if reps else "")
@@ -2157,7 +2200,7 @@ def current_touch_sha(rd: Path) -> str | None:
 
 
 def lock_touch(root: Path, rd: Path, a) -> int:
-    """Widen the touch list mid-run, only with the user's words recorded (the weak-model rule: no judgment call
+    """Widen the touch list mid-run, only with the user's words recorded (the checked-steps rule: no judgment call
     about whether a path "stays inside the spec"). Hand edits to touch.txt are flagged by the evidence."""
     path = (a.path or "").strip().replace("\\", "/")
     if not path or path.startswith("/") or ".." in path.split("/"):
@@ -2763,7 +2806,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
 
 
 def verdict_fix(p: Path) -> int:
-    """Repair only the types and spelling of a verdict a weak model wrote ("2" for 2, "pass" for PASS, a string
+    """Repair only the types and spelling of a verdict a model wrote ("2" for 2, "pass" for PASS, a string
     where a list goes). It never changes what the verdict says, so it needs no one's yes; check it afterwards."""
     data = read_json(p)
     if not isinstance(data, dict):

@@ -1,6 +1,6 @@
 # Cupid.js
 
-A from-scratch Claude Code plugin built so weak or free models do the work properly. You talk to one Lead, your own trusted assistant; behind it a Brain plans, Work builds and Test proves the result with evidence. Every step is spelled out and checked by a helper, so a cheaper model can fill a role and still get caught when it's wrong. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
+Plug Cupid.js into your agent, and it runs the whole team for you. A from-scratch Claude Code plugin: you keep talking to the agent you trust, which steps into the Lead role; behind it a Brain plans, Work builds and Test proves the result with evidence. Every step is spelled out and checked by a helper, so whatever model fills a role, it gets caught when it's wrong. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
 
 - **Quickstart:** [docs/quickstart.md](docs/quickstart.md): install to a merged change in a few minutes
 - **Architecture:** [docs/architecture.md](docs/architecture.md): the parts on one page, and who decides what
@@ -33,10 +33,10 @@ Measured on a real Windows install, each setup run once on the same tiny task (a
 | Version | Lead | Brain | Cost | Code quality |
 |---|---|---|---|---|
 | 0.4.4 | Sonnet | Sonnet | $0.71 | good |
-| 0.4.5 | Haiku | Sonnet | $0.28 | weakest |
+| 0.4.5 | Haiku | Sonnet | $0.28 | lowest of the three |
 | 0.4.5 | Haiku | Haiku | **$0.11** | best (passed every check) |
 
-So start Claude Code on the model you trust for Lead (it's the main session: your own assistant, watching the others) and leave the other roles on `auto`, which means Haiku for /js:exec. All Haiku was the cheapest setup that passed, so a free or weak Lead still works; Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs. Start each run in a new chat: Lead's context then holds only that run. For a fix that's one small task, skip /js:think and go straight to /js:exec, which writes a short micro-spec itself.
+Lead is your own agent, the main session, on whatever model you start Claude Code with; it watches the others and is most of the cost. Pick the other roles' models in /js:doctor, or leave them on `auto`, which means Haiku for /js:exec; a model you set is always used as set. A task Brain sizes large moves Work and Test up to Sonnet on auto, and /js:think's Brain stays on Opus. Start each run in a new chat: Lead's context then holds only that run. For a fix that's one small task, skip /js:think and go straight to /js:exec, which writes a short micro-spec itself.
 
 To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). Lead's count covers only the time the run was open: chat before it, between runs and while it was stopped doesn't count (0.6.1; earlier versions counted the whole chat, so two runs in one chat looked far bigger than they were). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
 
