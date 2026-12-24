@@ -6740,7 +6740,7 @@ class RealUseTests(unittest.TestCase):
 
     def test_the_first_commit_is_part_of_the_plans_question(self):
         import shutil
-        shutil.rmtree(self.p.root / ".git")
+        shutil.rmtree(self.p.root / ".git", onerror=lambda f, x, _: (os.chmod(x, 0o700), f(x)))  # Windows: read-only
         self.p.git("init", "-q", "-b", "main")
         rd, r = self.freeze("C1 (core): `python3 src/add.py 2 3` prints 5",
                             setup="none\n## Real use\nkind: cli\nstart: python3 src/add.py 2 3\n")
@@ -6752,7 +6752,7 @@ class RealUseTests(unittest.TestCase):
     def test_an_empty_folder_with_no_repository_gets_one_at_the_freeze(self):
         import shutil
         import cupid_cli
-        shutil.rmtree(self.p.root / ".git")
+        shutil.rmtree(self.p.root / ".git", onerror=lambda f, x, _: (os.chmod(x, 0o700), f(x)))  # Windows: read-only
         self.assertIn("git init -b main", cupid_cli.first_commit_fix(self.p.root))
         self.assertTrue(cupid_cli.make_first_commit(self.p.root))
         self.assertTrue(self.p.git("rev-parse", "--verify", "HEAD"))
