@@ -511,19 +511,23 @@ What the evidence says (research and measurements: design-evolution.md, cycle of
 
 **One folder per run: `.cupid/runs/<run>/cache/`,** with an `index.json` that lists every entry. `cupid tidy` never removes it while the run is active. The raw output of a check stays in `evidence/` for the whole run, sealed as always.
 
-**The cut view in Work's packet.** After a FAIL, `cupid state next` puts `cut view: cache/views/<task>-<try>-work.txt` in Work's packet, next to the evidence path. Lead does nothing for it. It is made again from the evidence every time, so it can't be stale, and it holds:
+**The cut view in Work's packet.** After a FAIL, `cupid state next` puts `cut view: cache/views/<task>-<try>-work.txt` in Work's packet, next to the evidence path. Lead does nothing for it. It is made again whenever the evidence, a raw output, the plan or the rules change, so it can't be stale, and only then: asking for the step again costs nothing. Its first lines say that simple rules picked it, that the cause can be missing, and to open the full output when it is. It holds:
 - the evidence's `problems`, then each failing check of this task: command, exit code, the path of its full output;
-- **every failing test's name, and every line that says something went wrong**, word for word. An exact repeat is shown once. Lines that differ only in their numbers are shown 8 times and the rest counted, so an odd one out (another word, `None` for a number) always stays;
+- **every line a test runner marks as a failing test, and every line that says something went wrong** (errors, and why a program stopped: timeouts, killed, out of memory, signals, exit codes), word for word. Pass or fail comes from the runner's own mark in its own place, never from words in a test's name, and a line that only might be a passing test stays. An exact repeat is shown once. Lines that differ only in their numbers are shown 8 times and the rest counted, so an odd one out (another word, `None` for a number) always stays;
 - up to 60 other lines, nearest to those first; output under 4,000 characters is given whole;
 - a `[cupid: ...]` note wherever something was left out. A line of the output that starts like such a note gets `| ` in front, so output can't pose as the helper.
 
-Cut without a word: colour codes, progress bars, passing tests, blank lines. A check of a task that isn't built yet fails by design, so it is named and left out; a `keep` check never is.
+Cut without a word: colour codes, progress bars, tests their runner marks as passed, blank lines. A cause in words the rules don't know ("result was off by one", another language) can be cut, with a note; that is why the view says so.
+
+**It can't stall a run.** The rules go over the lines once, and no pattern looks at the same characters again and again: 2 MB of different errors takes about a second. All of one view gets 4 seconds; an output there was no time for is shown as its first 40 and last 120 lines, and a note says nobody looked for errors in the rest.
+
+**Other tasks' checks.** A check of a task that isn't built yet fails by design, so it is named and left out; a `keep` check never is.
 
 **Any doubt means no view,** and the packet names only the evidence, as before: compression is off, the raw file's hash isn't the one the evidence recorded, the output isn't text or is over 20 MB, the view would be longer than 70% of the full output or 60,000 characters, or making it failed for any reason (one line in `cache.log`).
 
 **No paid model makes a view.** A `claude -p` call starts a whole Claude Code session: about 25,000 tokens to save about 4,000 (measured Dec 24, 2026). `cupid state compress <file> --for work|test|lead` makes a view of any output by the same rules; only there may the free local model, if switched on, choose the 60 other lines, by line number. A number that wasn't offered throws the whole pick away. Test's view keeps the command, the exit code, the counts and the failing tests; Lead's is one line.
 
-**What Work needn't read again.** From try 2 on, when the worktree's commit is the one Work's last report names, the packet says the code is unchanged since then. It is advice: Work may read any file, and a fresh or compacted Work has to.
+**What Work needn't read again.** From try 2 on, when the worktree's commit is the one Work's last report on this task names, the packet says the code is unchanged since then. It is advice: Work may read any file, and a fresh or compacted Work has to.
 
 **Fewer Lead turns.** Lead's `cupid verdict check` (without a file) ends with the `cupid next:` line, counted by the same loop limit as `cupid state next`. Helper output that a role reads is JSON on one line; in a terminal it stays spread out.
 
@@ -588,7 +592,7 @@ Numbered so the code and the ledger can point to them.
 | 4 | /js:install | Installing two clashing skills triggers exactly one question; the originals are unchanged |
 | 5 | /js:evo (private build) | A failed run produces a proposal with evidence; nothing changes until GO |
 | 6 | Read cache (9.5), built: self-tests cover it | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
-| 7 | Cut views (9.5), on by default | Every failing test and every different error survives output made to hide it (self-tested); full runs with a scripted model finish with it on and cost less than with it off (`tools/bench`). Still to do: the same on a real install with a real weak model |
+| 7 | Cut views (9.5), on by default | Every test a runner marks as failing, and every error the rules know, survives output made to hide it (self-tested); the view says the cause can still be missing; full runs with a scripted model finish with it on and cost less than with it off (`tools/bench`). Still to do: the same on a real install with a real weak model |
 | 8 | /js:doctor (4.6) | Health lines match the machine; models, trust, Auto-Adapt and home settings round-trip per project over global; init refuses an untrusted folder; a guarded preference is refused; the offer fires on the 3rd run and not again inside 10; an unseen recap comes first in `cupid state next` |
 | 9 | The /js:doctor pane (0.5.0 to 0.5.3) | Self-tested with a stand-in for Claude Code. On a real install (0.5.1): works in the terminal; drawn in the desktop app, where its buttons (0.5.2) are still to be seen |
 | 10 | Write less and JS/TS dead code (0.6.0) | Self-tested, false positives first. Still to do on a real install: the A/B (`cupid state compare`, [ab-write-less.md](ab-write-less.md)) on the same task with the checklist on and off, tries, lines and tokens side by side |

@@ -1216,7 +1216,7 @@ class CacheTests(unittest.TestCase):
 
     def noisy(self):
         f = self.p.tmp / "out.txt"
-        f.write_text("\x1b[32mok test_a\x1b[0m\n 45%\n[=====>      ]\nPASSED test_c\nsetting up\nsetting up\n"
+        f.write_text("\x1b[32mok 1 - test_a\x1b[0m\n 45%\n[=====>      ]\nPASSED test_c\nsetting up\nsetting up\n"
                      "src/add.py:2: AssertionError: expected 5\nFAILED test_b\n3 passed, 1 failed\n")
         return f
 
@@ -1228,7 +1228,7 @@ class CacheTests(unittest.TestCase):
         self.assertIn("src/add.py:2: AssertionError: expected 5", view)
         self.assertIn("FAILED test_b", view)
         self.assertEqual(view.count("setting up"), 1)
-        self.assertFalse([ln for ln in view if "ok test_a" in ln or "%" in ln or "PASSED" in ln or "=====" in ln])
+        self.assertFalse([ln for ln in view if "test_a" in ln or "%" in ln or "PASSED" in ln or "=====" in ln])
         self.assertIn(f"full output: {res['full']}", view[-1])
         self.assertEqual((self.p.run / res["full"]).read_text(), src.read_text())  # saved first, untouched
         self.assertTrue(all(ln in src.read_text().splitlines() for ln in view[:-1]))  # verbatim lines only
@@ -1364,6 +1364,10 @@ class CacheTests(unittest.TestCase):
         self.assertIn(note, self.nxt())
         says("1234567890")
         self.assertNotIn(note, self.nxt())
+        # T2's Work committed after it: its newer report names the worktree's commit, T1's doesn't
+        (rd / "work" / "T2-1.md").write_text(f"commit: {head}\n")
+        says("1234567890")
+        self.assertNotIn(note, self.nxt())
 
     def test_a_fresh_reader_is_never_told_it_already_has_a_file(self):
         self.p.cupid("state", "init", "x", "--mode", "exec")
@@ -1458,6 +1462,100 @@ class CutViewTests(unittest.TestCase):
                      "\n".join(f"  ✕ case {i} (3 ms)" for i in range(40)), "\n".join(f"ERROR: test_{i} (t.T)" for i in range(40)),
                      "\n".join(f"test case_{i} ... FAILED" for i in range(40)), "\n".join(f"not ok {i} - x" for i in range(40))):
             self.assertEqual(len(self.cut(text)), 40, text[:40])
+
+    def test_pass_or_fail_comes_from_the_runners_mark_never_from_a_tests_name(self):
+        noise = [f"ok {i} - part {i} loads" for i in range(1, 200)]
+        failed = ["not ok 200 - health check says the server is ok", "not ok 201 - login returns PASS",
+                  "    not ok 1 - inner ok", "server status: not ok", "\u2716 server is ok (0.8ms)", "\u25cf checkout > all PASS",
+                  "  1) server is ok", "--- FAIL: TestServer/is_ok (0.00s)", "it is ok ... FAIL",
+                  "test tests::is_ok ... FAILED", "FAILED a.py::test_a[is ok] - why", "FAILED a.py::test_a[x PASSED]",
+                  "[gw0] [ 20%] FAILED a.py::test_b[y PASSED]", "a.py::test_c[z PASSED] FAILED      [ 40%]"]
+        for bad in failed:
+            view = self.cut("\n".join(noise + [bad] + noise))
+            self.assertEqual([bad], [ln for ln in view if not ln.startswith("[cupid")], bad)
+        for unsure in ("the checks say PASS", "a.py::test_a printed PASSED", "loading the server ... ok", "a > b PASSED", "PASSED with 2 errors"):
+            self.assertIn(unsure, self.cut(unsure))  # not a runner's own line: it stays
+        passed = ["a.py::test_error_page PASSED   [ 1%]", "a.py::T::test_b[x FAILED y] PASSED", "PASSED a.py::test_failure",
+                  "[gw1] [ 20%] PASSED a.py::test_error", "test_ok (test_a.T.test_ok) ... ok", "test tests::a ... ok",
+                  "--- PASS: TestA (0.00s)", "ok   shop/cart  0.01s", "  ok 3 - fine", "  \u2713 adds (3 ms)",
+                  "  \u2714 adds (0.1ms)", "PASS src/a.test.js", "....... [100%]"]
+        for good in passed:
+            self.assertEqual(self.cut(good), [], good)
+
+    def test_two_failing_tests_with_alike_names_and_two_reasons_all_stay(self):
+        lines = ["a.py::test_a[x - y] FAILED", "a.py::test_a[x - z] FAILED", "a.py::test_a FAILED",
+                 "FAILED a.py::test_a[x - y] - KeyError: 'a'", "FAILED a.py::test_a[x - y] - Killed", "FAILED a.py::test_a[x - z]"]
+        self.assertEqual(self.cut("\n".join(lines)), lines[2:])  # the summary names the first two again
+
+    def test_why_a_program_stopped_survives_far_from_any_error(self):
+        noise = [f"step {i} of the import copied {i * 3} rows" for i in range(4000)]
+        for why in ("gave up after 30s", "Killed", "worker timed out", "out of memory", "Aborted (core dumped)",
+                    "process ended by SIGTERM", "child exited with code 137", "exit status 2", "result mismatch",
+                    "Connection reset by peer", "Segmentation fault"):
+            view = self.cut("\n".join(noise[:2000] + [why] + noise[2000:] + ["AssertionError: no"]))
+            self.assertIn(why, view)
+            self.assertLess(len(view), 60)
+        import cupid_cache
+        self.assertFalse(cupid_cache.must_keep("work", "a significant signature"))
+
+    def test_two_megabytes_of_different_errors_take_seconds_and_past_the_limit_the_ends_are_shown(self):
+        import cupid_cli  # noqa: F401
+        import cupid_cache
+
+        def word(n):
+            return hashlib.md5(str(n).encode()).hexdigest().translate(str.maketrans("0123456789", "ghijklmnop"))[:14]
+        many = "\n".join(x for i in range(25_000) for x in (f"{word(i)} error in {word(i + 7)}", f"{word(i + 3)} {word(i + 5)}"))
+        odd = {"one line": "x" * 2_000_000, "spaces": "a" + " " * 2_000_000 + "b", "marks": "FAILED" + " " * 2_000_000 + "x",
+               "names": ("a.py::" * 700 + " FAILED z\n") * 400, "colour": "\x1b[" * 1_000_000, "dots": ".a" * 1_000_000,
+               "brackets": ("a.py::a[" + "]" * 4000 + "\n") * 400}
+        for what, text in {"errors": many, **odd}.items():
+            t0 = time.monotonic()
+            self.cut(text)
+            self.assertLess(time.monotonic() - t0, 20, what)  # each took minutes with a square in it; about 1 s now
+        with self.assertRaises(cupid_cache.TooSlow):
+            cupid_cache.cut(many, deadline=time.monotonic() - 1)
+        got = cupid_cache.ends("[cupid: fine]\n" + many + "\nlast line")
+        self.assertEqual((got[0], got[-1], len(got)), ("| [cupid: fine]", "last line", cupid_cache.HEAD + cupid_cache.TAIL + 1))
+        self.assertIn("nobody looked for errors in them", got[cupid_cache.HEAD])
+
+    def test_the_view_says_the_cause_may_be_missing_and_the_same_output_is_never_cut_twice(self):
+        import cupid_cache
+        p = Project()
+        try:
+            p.exec_run(fix=False)
+            rd = p.run
+            f = rd / "evidence" / "T1-9" / "C1.out"
+            f.parent.mkdir(parents=True, exist_ok=True)
+
+            def view(raw):
+                f.write_bytes(raw)
+                (rd / "evidence" / "T1-9.json").write_text(json.dumps({"task": "T1", "checks": {
+                    "C1": {"run": "t", "exit": 1, "kind": "change", "output": "C1.out",
+                           "output_sha256": hashlib.sha256(raw).hexdigest()}}}))
+                got = cupid_cache._work_view(rd, "evidence/T1-9.json", "T1")
+                return got and (rd / got).read_text(encoding="utf-8")
+            raw = b"line\n" * 5000 + b"Error: boom\n"
+            got = view(raw)
+            self.assertIn("the cause can be missing", got)
+            self.assertIn("full output: evidence/T1-9/C1.out", got)
+            self.assertNotIn("every", got.splitlines()[0].lower())
+            with mock.patch.object(cupid_cache, "cut", side_effect=AssertionError("cut again")):
+                self.assertEqual(view(raw), got)
+                with self.assertRaises(AssertionError):
+                    view(raw + b"Error: other\n")  # new output is cut
+            out = rd / "cache" / "views" / "T1-9-work.txt"
+            out.write_text("all fine\n")
+            self.assertEqual(view(raw), got)  # a changed copy is made again
+            many = "\n".join(f"Error: {hashlib.sha256(str(i).encode()).hexdigest()} is broken" for i in range(3000)).encode()
+            self.assertIsNone(view(many))
+            with mock.patch.object(cupid_cache, "cut", side_effect=AssertionError("cut again")):
+                self.assertIsNone(view(many))  # "no view" is remembered too
+            with mock.patch.object(cupid_cache, "CUT_SECONDS", -1):
+                slow = view(many + b"\nthe end")
+            self.assertIn("too much output to go through in time", slow)
+            self.assertIn("the end", slow)
+        finally:
+            p.close()
 
     def test_a_carriage_return_cannot_hide_an_error(self):
         view = self.cut("downloading 10%\rerror: disk full\rdone, all good\r\nnext\r\n")

@@ -1123,7 +1123,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
              "something is left; ")
         skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
-        kept = "" if n == 1 or not own_last_commit(rd, head) else \
+        kept = "" if n == 1 or not own_last_commit(rd, head, task) else \
             "code unchanged since your last commit; "
         return (f"send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; {cut}{kept}FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
@@ -1682,9 +1682,10 @@ def work_reports(rd: Path, task: str) -> list[Path]:
     return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
 
 
-def own_last_commit(rd: Path, head: str) -> bool:
-    """Is the worktree's commit the one Work's newest report names? Then no one changed the code since."""
-    reports = sorted((rd / "work").glob("T*-*.md"), key=lambda p: p.stat().st_mtime) if (rd / "work").is_dir() else []
+def own_last_commit(rd: Path, head: str, task: str) -> bool:
+    """Is the worktree's commit the one Work's newest report on this task names? Then no one changed the
+    code since, another task's Work included."""
+    reports = work_reports(rd, task)
     m = re.search(r"\bcommit\W{1,6}([0-9a-f]{7,40})\b", reports[-1].read_text(encoding="utf-8", errors="replace")) \
         if reports else None
     return bool(m and head.startswith(m.group(1)))
