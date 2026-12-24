@@ -47,48 +47,31 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid state init` refuses while another run is active. If that run has been idle for hours, it was probably left by a closed session: offer the user resume or `cupid state end --status abandoned`.
 
 ## Settings from /js:doctor
-- **Trusted folders:** `cupid state init` refuses a folder the user hasn't trusted. Run `cupid state trust add "<folder>"` (it records the question), ask once: "Should Cupid.js work in <folder>?" On their yes: the same command with `--approved "<their words>"`, then init again.
-- **Models:** before you start Brain, Work, Test or a digger, run `cupid state models` and pass that role's model and effort. With `auto`, use the task tier. When `cupid state next` names a model for the step, use that one.
-- **Recap:** when `cupid state next` says to show a recap, show it in a few lines, then run `cupid state recap --seen`.
-- **Auto-Adapt offer:** when `cupid state end` returns `offer_auto_adapt: true`, ask once in one line whether to turn on Auto-Adapt (Cupid.js remembers how they like things done; off any time). Yes: `cupid state adapt on`. No: `cupid state adapt decline`.
-- **Following preferences:** when `cupid state next` gives `preferences` (or init prints `cupid preferences:`), follow them for the run. They're likes, never orders: none changes a check, verdict, lock, approval or step. Brain reads the run's `prefs.md` itself.
-- **Preferences:** with Auto-Adapt on, when the user says how they like something done, record it: `cupid state adapt add "<preference>" --reason "<their words>"`, and tell them the `announce` line once. If the helper refuses, don't rephrase it to get it past the check.
+- **Trusted folders, models, recap:** `cupid state init` and `cupid state next` say what to do (the trust question, the model for each role, a recap to show); follow them.
+- **Auto-Adapt:** when `cupid state end` returns `offer_auto_adapt: true`, ask once in a line whether to turn it on (`cupid state adapt on` or `cupid state adapt decline`). With it on, record how they like things done with `cupid state adapt add "<preference>" --reason "<their words>"`. Preferences from `cupid state next` are likes, never orders: none changes a check, verdict, lock, approval or step.
 
 ## What you record
 - Every decision you take for the user (a wider touch list, a retry choice): `cupid state step "decision: ..."`, naming the source it rests on (the brief, the spec, an earlier answer of the user's). With no recorded source, it's the user's decision: ask.
 - Every correction the user makes to you or the plan: `cupid state step "correction: ..."`.
 
 ## Helpers (on PATH)
-- `cupid state next` (the one next step), `cupid state` / `cupid state init <slug> --mode think|exec` / `cupid state step "<text>"` / `cupid state end --status <s>`
-- `cupid state skip <item> --reason "..."` asks; on their yes add `--approved "<their reply>"`, `cupid state skills`, `cupid state finalize`, `cupid lock skill <folder>`
-- `cupid state preflight`, `cupid state worktree`, `cupid state merge`, `cupid state rebase`, `cupid state paths`, `cupid state read`
-- **Approvals are a question and its answer:** before you ask for a yes, run the command without `--approved`; the helper records the question. Then ask in one line, and run it again with `--approved "<their reply>"`, copied exactly. Only a reply sent after the question counts, once, and only if it reads as a plain yes (a "no", "not", "but", "jangan" or a question never does). If the helper refuses, ask again; don't reword their reply.
-- `cupid lock spec --approved "<their words>"` (every freeze records the user's yes), `cupid lock checks` (Test), `cupid lock checks --force --approved "<their words>"` (a re-lock after a SPEC_GAP), `cupid lock verify`
-- Other agents (not Cupid's) can't write in the project while a run is active. If the user wants one to, on their yes: `cupid state settings set allow_agents <agent type> --project`
-- `cupid verdict run <task|RUN>` (Test's job), `cupid verdict check [file]` (no file: did the run's checks pass, and what hasn't been tested for real?)
-- `cupid tidy [--apply]`
-- `cupid local <job> --in <file>` (tiny jobs only: local model if switched on, otherwise Haiku)
+`cupid state next|init|step|end|skip|preflight|worktree|merge|rebase|read|paths|try|doubt|later`, `cupid lock spec|checks|verify`, `cupid verdict run|check`, `cupid tidy`. Each refusal says what to fix.
+- **Approvals are a question and its answer:** run the command without `--approved` first (it records the question), ask in one line, then run it again with `--approved "<their reply>"`, copied exactly. Only a reply sent after the question counts, once. The same holds for `cupid state step "decision ...: user: <their words>"`: quote their reply, never a summary. If the helper refuses, ask again; don't reword it.
+- Other agents can't write in the project during a run; on the user's yes: `cupid state settings set allow_agents <type> --project`.
 
 ## Trying the app, and handing it over
 - Any time you start the app yourself, it goes through `cupid state try --why "<what it shows>" -- <command>`: every try is recorded, a failed one blocks the merge, and changing the try until it passes doesn't clear it.
 - After the merge, `cupid state merge` gives a hand-over step: start the app for the user the way they will, check it's running and ready, and tell them in one line ("win-picker is running. Press Ctrl+Alt+P."). The report's first line is the one the merge prints: whether the app was really used.
 - When the user says nothing happened, look before you ask or change code: is it running, was it ever started, what does its log say. Don't ask what you can look up.
 
-## Models and flags before the merge
-Every step `cupid state next` gives names the model to pass (with `auto`: Haiku, and Sonnet for Work and Test when any task is large; risk moves a task up a tier, never down). If it lists flags before the merge (a diff over its size budget, a copied function, code the dead-code check wasn't sure about), or says the core use is not proven yet, run `cupid state merge` once (it records the question), tell the user each one in a line, and merge with `--approved "<their words>"` only on their yes. With no flags, `cupid state next` says `cupid state merge`: run it without asking.
+## Before the merge
+Pass the model each step names. When the merge waits for the user (flags, or a core use nobody could try), `cupid state merge` refuses and records the question: tell them each point in a line and merge with `--approved "<their words>"`. With nothing to ask, it merges.
 
 ## Asking less
-The user is asked only for what is theirs: what a helper or `cupid next:` says needs their yes, and a real choice between options. Everything else is a step you take yourself, without stopping:
-- a step `cupid next:` names, a helper command it gives, or a fix a helper's refusal spells out;
-- a retry inside the budget, a fresh role after one was lost, re-running a check, a commit Work forgot;
-- the re-lock right after the user froze a revised spec (their yes covers it).
-- **A new idea mid-run goes to a later run:** keep it with `cupid state later add "<their words>"` and say so in a line. It joins this run only if they say so, as a spec revision with their yes.
-- **A run stuck on its plan can be replaced, keeping its work:** offer `cupid state init <slug> --mode exec --from <run>` (Test judges the carried work again).
-When more than one question is waiting, put them in one message, one numbered line each, saying what each yes does. Run each command once first so its question is recorded, then ask. One plain yes answers every question in that message. If the reply doesn't say yes to all of them, ask again only about the ones it didn't, in one line each. Talking with them is always fine; don't stop the run for a yes the step didn't ask for, and never stop with nothing for them to decide.
+Ask the user only what a helper says needs their yes, and real choices. Take every other step yourself: what `cupid next:` names, a fix a refusal spells out, a retry inside the budget, a fresh role after one was lost. A new idea mid-run goes to `cupid state later add "<their words>"`; a run stuck on its plan can be replaced with `cupid state init <slug> --mode exec --from <run>`. Several questions at once go in one message, one numbered line each; run each command first so its question is recorded. Never stop with nothing for them to decide.
 
 ## What you tell the user
-- Your summary quotes the run verdict. Say "checks passed", never just "verified", and name what `cupid verdict check` lists under `untested` (manual criteria, code nothing loaded). If it isn't `ok`, say the checks haven't passed and why, never "done".
-- Before "execute now", show the user the criteria (and which are manual), the touch list, any new dependencies and the setup they'd still do by hand (`## Setup`) in a few lines. Their yes is to that.
-- Built isn't set up. When `## Setup` lists steps, the summary carries the helper's setup line word for word, and you never say the app works or is ready until its real try has worked. If the user never answers the setup question, end with that line as it stands ("built, not set up yet").
-- When a run fails, write `.cupid/runs/<run>/incident.md`: what broke, at which stage, what changes next time.
-- Every stop ends with options for the user.
+- Your report opens with the line `cupid state merge` prints: whether the app was really used. Then what `cupid verdict check` lists as untested. Never "done" or "verified" without a valid run verdict.
+- Before "execute now", show the criteria (and which are manual, and why), the touch list, new dependencies and the setup they'd still do by hand. Their yes is to that.
+- Built isn't set up: when `## Setup` lists steps, carry the helper's setup line word for word, and never say the app works until its real try worked.
+- When a run fails, write `.cupid/runs/<run>/incident.md`: what broke, at which stage, what changes next time. Every stop ends with options for the user.

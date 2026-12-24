@@ -23,7 +23,7 @@ Read `spec.md` and `tasks.md`. If a read of the spec, the tasks or the checks co
 
 ## Pass 2: lock
 
-**The core check (0.9.0).** When the spec has a `(core)` criterion that isn't manual, its check is your own script in accept/, locked with `"core": true` (and `"screen": true` for a desktop app). It starts the app with the spec's `start:` file and uses it for real: read `skills/real-use/SKILL.md` and the recipe for this computer before you write it. `cupid lock checks` refuses a core check without that flag or one that never starts the app with the `start:` file. A live try outside a check goes through `cupid state try --why "..." -- <command>`, never straight in Bash: every try counts, a failed one too.
+**The core check (0.9.0).** When the spec has a `(core)` criterion that isn't manual, its check is your own script in accept/, locked with `"core": true` (and `"screen": true` for a desktop app). It starts the app with the spec's `start:` (a window app: the double-click file; a CLI: the command with real arguments; a web app: the server, then a real page in a browser; a library: a real call) and uses it for real: read `skills/real-use/SKILL.md` and the recipe for this computer before you write it. `cupid lock checks` refuses a core check without that flag or one that never starts the app with the `start:` file. A live try outside a check goes through `cupid state try --why "..." -- <command>`, never straight in Bash: every try counts, a failed one too.
 Turn each criterion into an executable check that runs from the worktree root (`.cupid/runs/<run>/wt/`; the checks themselves sit in `../accept/`, also in `$CUPID_ACCEPT_DIR`):
 - Write check files under `accept/` and `accept/checks.json`:
 ```json

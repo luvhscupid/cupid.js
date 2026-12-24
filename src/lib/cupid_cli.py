@@ -1919,6 +1919,41 @@ def d5_guard(rd: Path, step: str) -> str:
     return step
 
 
+DECISION_HIT: list[str] = []
+DECISION_WORDS = re.compile(r"^decision(?:\s+(?:T\d+|RUN))?:\s*(?:user|take out):\s*(?:(?:it )?(?:doesn't|does not|"
+                            r"didn't|did not) work:\s*)?(.+)$", re.I | re.S)
+
+
+def decision_words_problem(root: Path, rd: Path, step: str) -> tuple[str | None, bool]:
+    """0.9.0: a `decision ...: user: <their words>` line Lead types is checked like an approval: the words must be in
+    a message the user sent since the run's last decision, so Lead can't put words in their mouth. With no record of
+    their messages (no hook) it's allowed and marked as Lead's word. Returns (problem, unchecked)."""
+    m = DECISION_WORDS.match(step.strip())
+    if not m:
+        return None, False
+    want = _norm(m.group(1))
+    entries, ok = read_prompts(root)
+    sl = (read_json(seal_path(rd), {}) or {})
+    if not entries:
+        if sl.get("prompts_seen"):
+            return ("the record of the user's messages for this run is missing, so their words can't be checked; ask "
+                    "them again", False)
+        return None, True
+    if not ok:
+        return ("the record of the user's messages was changed outside Cupid, so no words in it count; ask the user "
+                "again", False)
+    since = max([str(e.get("at", "")) for e in run_meta(rd).get("log") or []
+                 if isinstance(e, dict) and str(e.get("step", "")).startswith("decision")] or [""])
+    used = set(run_meta(rd).get("decision_msgs") or [])
+    msgs = [e for e in entries if "h" in e and str(e.get("at", "")) >= since and e["h"] not in used]
+    hit = next((e for e in reversed(msgs) if want and want in _norm(str(e.get("text", "")))), None)
+    if hit:
+        DECISION_HIT.append(hit["h"])  # spent once the step is logged: one reply backs one decision
+        return None, False
+    return (f"\"{m.group(1)[:80]}\" isn't in any message the user sent since the run's last decision: write their "
+            "reply exactly (their words, not a summary), or ask them first", False)
+
+
 def state_doubt(root: Path, rd: Path | None, a) -> int:
     """`cupid state doubt <task|RUN> --reason "<why>"`: Lead, watching for the user, doesn't trust a PASS (a thin
     review, a criterion that reads too easy). The PASS still counts as proof; the doubt only buys one fresh Test with
@@ -2457,12 +2492,19 @@ def cmd_state(a) -> int:
         die("no active run (start one with: cupid state init <slug> --mode think|exec)")
     meta = run_meta(rd)
     if sub == "step":
-        said = re.match(r"decision RUN: user: (?:it )?(?:doesn't|does not|didn't|did not) work:?\s*(.*)$",
-                        " ".join(a.text), flags=re.I | re.S)
+        why_not, unchecked = decision_words_problem(root, rd, " ".join(a.text))
+        if why_not:
+            die(why_not, 2)
+        if unchecked:
+            a.text = [*a.text, "[Lead's word: no record of the user's messages to check it against]"]
+        said = re.match(r"decision RUN: user: (?:it )?(?:doesn't|does not|didn't|did not) work:?\s*(.*?)"
+                        r"(?: \[Lead's word: [^\]]*\])?$", " ".join(a.text), flags=re.I | re.S)
 
         def stepped(m):
             m["step"] = " ".join(a.text)
             add_log(m, m["step"])
+            if DECISION_HIT:
+                m["decision_msgs"] = (m.get("decision_msgs") or []) + DECISION_HIT[-1:]
             if said:  # 0.9.0: what the user saw goes to Work as the failure to reproduce, with no new plan
                 m["user_fail"] = {"at": now(), "words": said.group(1).strip()[:600],
                                   "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
@@ -3272,7 +3314,8 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
     res = {"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches,
            "first_line_of_your_report": used}
-    start = real_use_start((rd / "spec.md").read_text(encoding="utf-8")) if (rd / "spec.md").exists() else ""
+    stext = (rd / "spec.md").read_text(encoding="utf-8") if (rd / "spec.md").exists() else ""
+    start = real_use_start(stext) if real_use_kind(stext) in ("window", "web") else ""
     if start:  # 0.9.0: done means the user has it running (the plan's question said Lead would start it)
         res["hand_over"] = (f"start it for the user now, the way they will: cupid state try --why \"hand-over\" -- "
                             f"{start}. Check it's running and ready (the process, its notice or window, its log), then "
@@ -3604,6 +3647,7 @@ from cupid_verdict import (  # noqa: E402,F401
     SECRET_LIKE,
     acceptance_ids,
     core_info,
+    real_use_kind,
     real_use_start,
     spec_shape_problems,
     accept_entries,

@@ -853,6 +853,9 @@ The user, Dec 24: Lead is "the leader", the user's "personal assistant", "by nat
   - `cupid state try` records every live try; a failed one blocks the merge until the same try passes on Work's next commit or the user decides. Rejected: letting a passing try replace the failed one (that's exactly what hid the hidden-window failure).
   - Done means running: the merge gives a hand-over step (start it the user's way, check it's running, one line). The merge's first line says whether the app was used.
   - Enforced at the merge, not only asked: flags and an untried core use are a recorded question; Lead ran `next` and `merge` in one Bash command and merged past "only on their yes".
+  - The start follows the kind of app (`kind:` window, cli, web, library): only a window or hotkey app needs a file to double-click; a CLI's start is its command, a web app's its server plus a real page, a library needs none.
+  - `decision ...: user: <words>` lines were Lead's word, checked by nothing: now the words must be in a message the user sent since the run's last decision, each reply backing one decision; with no record they're kept and marked "Lead's word".
+  - The Lead file lost what the helper now enforces (the merge question, trust, models, the long helper list): 1,607 words, from 1,970. Rules only written down were skipped on the PC run; what's left there is how to talk and what to tell the user.
   Limits: Cupid can't stop Lead running the app outside `state try` (the Lead file says not to, and only recorded tries count in the report); `running:` is required only when `## Real use` reads as a background app.
 - **Codanna indexes code folders, not "."""**: the fix text names the top-level folders git tracks code in, minus docs, built copies, vendored code and archives, so one index doesn't hold the same code twice (our own repo indexed src/ and public/js/). The smarter index the user asked for comes with the next version.
 

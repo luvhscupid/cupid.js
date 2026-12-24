@@ -3639,8 +3639,9 @@ class AskLessTests(unittest.TestCase):
         self.assertTrue(nxt.startswith("cupid state merge"))
         self.assertIn("no question for the user", nxt)
         lead = (SRC / "skills" / "lead" / "SKILL.md").read_text()
-        self.assertIn("With no flags, `cupid state next` says `cupid state merge`: run it without asking", lead)
-        self.assertIn("merge only on their yes", lead)
+        # 0.9.0: the merge itself enforces the question now, so the Lead file only says how to answer it
+        self.assertIn("With nothing to ask, it merges", lead)
+        self.assertIn("`cupid state merge` refuses and records the question", lead)
 
 
 class JudgeOnceTests(unittest.TestCase):
@@ -6595,7 +6596,7 @@ class RealUseTests(unittest.TestCase):
     """0.9.0, after win-picker got a PASS and a merge and didn't work for the user: the core use is proven by running
     the real app, a failed live try counts, and what nobody here could try is tried by the user before it lands."""
 
-    REAL = "none\n## Real use\nstart: src/add.py\nthe sum prints within 3 seconds\n"
+    REAL = "none\n## Real use\nkind: cli\nstart: python3 src/add.py 2 3\nprints 5 within 3 seconds\n"
 
     def setUp(self):
         self.p = Project()
@@ -6641,6 +6642,26 @@ class RealUseTests(unittest.TestCase):
             [{"id": "C1", "run": "python3 ../accept/check_add.py", "core": True}]))
         self.assertEqual(self.p.cupid("lock", "checks").returncode, 0)
 
+    def test_the_start_rule_follows_the_kind_of_app(self):
+        """A double-click start is for an app with a window or a key; a CLI, a web app or a library keeps its own."""
+        import cupid_verdict  # noqa: F401
+        from cupid_verdict import core_problems
+        root = self.p.root  # has code, so not a new app
+
+        def spec(real):
+            return "## Acceptance\nC1 (core): it works\n## Real use\n" + real
+
+        self.assertEqual(core_problems(spec("kind: cli\nstart: python3 tool.py list\n"), root), [])
+        self.assertEqual(core_problems(spec("kind: library\na call returns the sum\n"), root), [])
+        self.assertEqual(core_problems(spec("kind: web\nstart: python3 -m http.server 8000\n"), root), [])
+        self.assertEqual(core_problems(spec("kind: window\nstart: win-picker.cmd\nrunning: a notice\n"), root), [])
+        bad = core_problems(spec("kind: window\nstart: powershell -File win-picker.ps1\n"), root)
+        self.assertTrue(any("isn't a file to double-click" in x for x in bad), bad)
+        bad = core_problems(spec("kind: window\nstart: win-picker.cmd\na hotkey opens the list\n"), root)
+        self.assertTrue(any("`running:` line" in x for x in bad), bad)
+        self.assertTrue(any("`kind:` line" in x for x in core_problems(spec("start: x.cmd\n"), root)))
+        self.assertTrue(any("`start:` line" in x for x in core_problems(spec("kind: cli\n"), root)))
+
     def test_a_failed_live_try_blocks_the_merge_and_a_changed_script_doesnt_clear_it(self):
         import cupid_cli
         rd, wt = self.p.exec_run()
@@ -6671,6 +6692,41 @@ class RealUseTests(unittest.TestCase):
         self.assertIn("C1 untried", cupid_cli.used_for_real(rd, {}) + cupid_cli.merge_question(rd, {}, [], "C1")
                       .replace("couldn't try C1", "C1 untried"))
         self.assertIn("Not used for real", cupid_cli.used_for_real(rd, {}))
+
+
+class DecisionWordsTests(unittest.TestCase):
+    """0.9.0: a `decision ...: user: <words>` line Lead types must quote a message the user sent since the run's last
+    decision; with no record of their messages it's kept and marked as Lead's word."""
+
+    def setUp(self):
+        self.p = Project()
+        self.rd, self.wt = self.p.exec_run()
+
+    def tearDown(self):
+        self.p.close()
+
+    def log(self):
+        return [e.get("step", "") for e in json.loads((self.rd / "run.json").read_text()).get("log", [])]
+
+    def test_no_record_marks_it_as_leads_word(self):
+        r = self.p.cupid("state", "step", "decision T1: user: go on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any("Lead's word" in x for x in self.log()))
+
+    def test_words_the_user_never_sent_are_refused(self):
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "hmm let me think"})
+        r = self.p.cupid("state", "step", "decision T1: user: yes add one more try")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("isn't in any message", r.stderr)
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "ok, yes add one more try"})
+        self.assertEqual(self.p.cupid("state", "step", "decision T1: user: yes add one more try").returncode, 0)
+        # the same reply can't be used again for the next decision
+        self.assertEqual(self.p.cupid("state", "step", "decision T1: user: yes add one more try").returncode, 2)
+
+    def test_doesnt_work_quotes_what_they_saw(self):
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "nope, nothing happened"})
+        r = self.p.cupid("state", "step", "decision RUN: user: doesn't work: nothing happened")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class TrustApprovalTests(unittest.TestCase):

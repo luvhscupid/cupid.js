@@ -294,26 +294,49 @@ def core_problems(text: str, repo: Path) -> list[str]:
         return probs
     real = spec_section(text, "Real use")
     if real is None or not real.strip():
-        probs.append(f"{core['id']} is the core use, so the spec needs a `## Real use` section: `start:` the file the "
-                     "user double-clicks to start it (part of the app, on the touch list), the real input (a key, a "
-                     f"click, a request) and what must be visible, within {REAL_USE_SECONDS} seconds unless it says "
-                     "otherwise")
+        probs.append(f"{core['id']} is the core use, so the spec needs a `## Real use` section: `kind:` window, cli, web "
+                     "or library; `start:` how the user starts it (for a window or key app, the file they double-click; "
+                     "for a command-line tool, the command; for a web app, the command that serves it); the real input "
+                     f"and what must be visible, within {REAL_USE_SECONDS} seconds unless it says otherwise")
         return probs
-    if not real_use_start(text):
-        probs.append("`## Real use` needs a `start:` line: the file the user double-clicks to start the app (a .cmd or "
-                     "shortcut on Windows, a .desktop file or script on Linux), built and tried for real like the rest. "
-                     "A terminal command that has to stay open isn't a start")
-    if re.search(r"\b(background|tray|hotkey|hot key|keeps running|resident|daemon|service|listens)\b", real, re.I) \
-            and not re.search(r"^\s*[-*]?\s*running:\s*\S", real, re.I | re.M):
+    kind = real_use_kind(text)
+    if kind not in REAL_USE_KINDS:
+        probs.append("`## Real use` needs a `kind:` line: window (an app with a window or a hotkey), cli (a command-line "
+                     "tool), web (a page in a browser) or library (code other code calls)")
+        return probs
+    start = real_use_start(text)
+    if kind != "library" and not start:
+        probs.append({"window": "`## Real use` needs a `start:` line: the file the user double-clicks to start the app "
+                                "(a .cmd or shortcut on Windows, a .desktop file or script on Linux), built and tried "
+                                "for real like the rest. A terminal command that has to stay open isn't a start",
+                      "cli": "`## Real use` needs a `start:` line: the command the user types, with real arguments",
+                      "web": "`## Real use` needs a `start:` line: the command that serves the app; Test then opens a "
+                             "real page in a browser"}[kind])
+    elif kind == "window" and (" " in start.strip() or not re.search(r"\.(cmd|bat|lnk|desktop|sh|exe|ps1|pyw|app)$",
+                                                                      start.strip(), re.I)):
+        probs.append(f"`start: {start}` isn't a file to double-click: an app with a window or a hotkey needs one (a "
+                     ".cmd or shortcut on Windows, a .desktop file or script on Linux), not a terminal command")
+    if kind == "window" and re.search(r"\b(background|tray|hotkey|hot key|keeps running|resident|daemon|listens)\b",
+                                      real, re.I) and not re.search(r"^\s*[-*]?\s*running:\s*\S", real, re.I | re.M):
         probs.append("this app keeps running in the background, so `## Real use` needs a `running:` line: how it shows "
                      "it's running once it's ready (a tray icon, a short notice) and how it says why when it can't start")
     return probs
 
 
+REAL_USE_KINDS = ("window", "cli", "web", "library")
+
+
+def real_use_kind(text: str) -> str:
+    m = re.search(r"^\s*[-*]?\s*kind:\s*`?(\w+)", spec_section(text, "Real use") or "", re.I | re.M)
+    k = m.group(1).lower() if m else ""
+    return {"desktop": "window", "gui": "window", "app": "window", "command": "cli", "lib": "library"}.get(k, k)
+
+
 def real_use_start(text: str) -> str:
-    """The file the user double-clicks to start the app, from `## Real use` (0.9.0), or ''."""
-    m = re.search(r"^\s*[-*]?\s*start:\s*`?([^`\s]+)`?", spec_section(text, "Real use") or "", re.I | re.M)
-    return m.group(1).strip() if m else ""
+    """How the user starts the app, from `## Real use` (0.9.0): the file to double-click for a window app, the
+    command for a CLI or a web app. '' when none is given."""
+    m = re.search(r"^\s*[-*]?\s*start:\s*(.+?)\s*$", spec_section(text, "Real use") or "", re.I | re.M)
+    return m.group(1).strip().strip("`").strip() if m else ""
 
 
 def spec_shape_problems(rd: Path) -> list[str]:
@@ -619,7 +642,8 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
             die(f"{core['id']} is the core use: its check is Test's real-use script in accept/, locked with \"core\": true "
                 "(and \"screen\": true for a desktop app). It starts the app as the setup step tells the user, sends "
                 f"real input and needs a visible result within {REAL_USE_SECONDS} seconds (see skills/real-use/)")
-        start = real_use_start((rd / "spec.md").read_text(encoding="utf-8"))
+        spec_text_ = (rd / "spec.md").read_text(encoding="utf-8")
+        start = real_use_start(spec_text_) if real_use_kind(spec_text_) == "window" else ""
         named = " ".join([cc["run"]] + [f.read_text(encoding="utf-8", errors="replace")
                                         for f in (rd / "accept").glob("*") if f.is_file() and f.name in cc["run"]])
         if start and Path(start).name.lower() not in named.lower():  # the hand-over start is tried, not another way
