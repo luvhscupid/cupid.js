@@ -159,8 +159,11 @@ def an_app_that_never_shows_up_fails_with_its_own_words():
 def a_black_window_next_to_the_app_is_no_stranger():
     if not WINDOWS:
         return "only Windows opens one"
-    ok, said = check(CORE, command=f'"{PYTHON}" box.py')
-    assert ok, said
+    look = "print('black window in', [drive.screen.program(p) for w, (p, _) in drive.screen.windows().items() if w not in app.before and drive.screen.is_console(w)])\n"
+    ok, said = check(CORE + "\nimport drive\n" + look, command=f'"{PYTHON}" box.py')
+    seen = [line for line in said.splitlines() if line.startswith("black window in")]
+    print(seen, "and before:", [screen.program(p) for w, (p, _) in screen.windows().items() if screen.is_console(w)])
+    assert ok and seen and os.environ.get("BLACK_WINDOW", ".exe") in seen[-1], said
 
 
 def a_cut_off_check_doesnt_leave_the_app():

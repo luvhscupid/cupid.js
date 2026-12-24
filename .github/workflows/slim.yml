@@ -35,6 +35,15 @@ jobs:
       - name: Real windows and keys (Linux)
         if: matrix.part == 'real_use' && runner.os == 'Linux'
         run: APP_PYTHON="$(command -v python)" xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'openbox & sleep 2; python tests/real_use.py'
+      - name: Black windows open in Windows Terminal, as on Windows 11
+        if: matrix.part == 'real_use' && runner.os == 'Windows' && matrix.python == '3.13'
+        shell: pwsh
+        run: |
+          Get-AppxPackage Microsoft.WindowsTerminal | Format-Table Name, Version
+          New-Item 'HKCU:\Console\%%Startup' -Force | Out-Null
+          Set-ItemProperty 'HKCU:\Console\%%Startup' DelegationConsole '{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}'
+          Set-ItemProperty 'HKCU:\Console\%%Startup' DelegationTerminal '{E12CFF52-A866-4C77-9A90-F570A7AA2C6B}'
+          'BLACK_WINDOW=windowsterminal.exe' >> $env:GITHUB_ENV
       - name: Real windows and keys (Windows)
         if: matrix.part == 'real_use' && runner.os == 'Windows'
         run: python tests/real_use.py
