@@ -1890,6 +1890,18 @@ class FicentCodeTests(unittest.TestCase):
         self.assertEqual(self.p.cupid("verdict", "reuse").returncode, 0)
         nxt = json.loads(self.p.cupid("state", "next").stdout)["next"]
         self.assertIn("tell the user these flags", nxt)
+        # 0.9.0 (the real win-picker run merged past "only on their yes"): the merge itself refuses without it
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "go on"})  # the hook is on
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("budget 60", r.stderr)
+        self.assertIn('state merge (flags', r.stderr)  # the question is recorded, with the flags in it
+        r = self.p.cupid("state", "merge", "--approved", "yes merge it")  # words the user never wrote
+        self.assertNotEqual(r.returncode, 0)
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "yes merge it"})
+        r = self.p.cupid("state", "merge", "--approved", "yes merge it")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout.split("\ncupid next")[0])["merged"])
 
     def test_a_large_task_runs_work_and_test_on_sonnet_with_auto(self):
         rd, wt = self.p.exec_run(fix=False, tasks="## T1 fix add (large)\nCriteria: C1\n")
@@ -3198,6 +3210,14 @@ class Fixes061Tests(unittest.TestCase):
         self.assertIn("codanna index src", fix)  # the code folders only (0.9.0), not "."
         (self.p.root / ".codanna").mkdir()
         self.assertEqual(cupid_cli.codanna_index(self.p.root)[0], "ok")
+
+    def test_codannas_own_folder_in_home_is_no_index(self):
+        """0.9.0, a self-test on the user's PC: ~/.codanna is Codanna's settings, not a parent project's index."""
+        import cupid_cli
+        home = self.p.tmp  # the project sits inside this fake home folder
+        (home / ".codanna").mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+            self.assertEqual(cupid_cli.codanna_index(self.p.root)[0], "missing")
 
     def test_preflight_and_doctor_name_a_parent_folders_codanna_index_and_skipping_waives_it(self):
         fake = self.p.tmp / "fakebin"

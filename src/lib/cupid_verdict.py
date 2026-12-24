@@ -2744,8 +2744,13 @@ def check_verdict(path: Path, rd: Path, root: Path, pair: tuple | None = None) -
         if not [c for c in need if c not in manual_ids] and not screen_only:
             reasons.append("PASS needs at least one criterion proven by a check")
         reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
-        if data["missed"]:
-            reasons.append("PASS with items in missed")
+        # 0.9.0 (the real win-picker run: Test deleted an honest note to get its PASS through): a missed item that only
+        # names manual criteria says what the spec already says, so it's fine; anything else is still a reason
+        other = [m for m in data["missed"] if not (re.findall(r"\bC\d+\b", str(m)) and
+                                                   set(re.findall(r"\bC\d+\b", str(m))) <= set(manual_ids))]
+        if other:
+            reasons.append("PASS with items in missed (a note about a manual criterion is fine there; anything else "
+                           "that wasn't checked makes it a FAIL or BLOCKED): " + "; ".join(str(x)[:80] for x in other[:3]))
         review = data.get("review")
         cite = lambda r: re.fullmatch(r"(.+):(\d+)(?:-\d+)?", str(r.get("at", "")).strip().replace("\\", "/"))  # noqa: E731
         if not isinstance(review, list) or not review or not all(isinstance(r, dict) and cite(r) for r in review):

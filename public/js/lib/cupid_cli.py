@@ -1440,8 +1440,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
     flags = run_flags(rd)
     if flags:
-        return ("before the merge, tell the user these flags and merge only on their yes: " + "; ".join(flags[:4])
-                + ". Then cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+        return ("before the merge, run cupid state merge once (it records the question and refuses), tell the user "
+                "these flags and ask: " + "; ".join(flags[:4]) + '. On their yes: cupid state merge --approved '
+                '"<their words>"' + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     return ("cupid state merge (no question for the user: the checks passed and nothing is flagged)" + alerts,
             r(f"verdict/{lv[RUN_TASK].name}"))
 
@@ -1641,7 +1642,12 @@ def codanna_index(root: Path) -> tuple[str, str, str]:
     fix = f'in {root}: codanna init, then codanna index {" ".join(code_folders(root))}'
     if (root / ".codanna").is_dir():
         return "ok", "this project's own index (.codanna)", ""
+    home = Path.home().resolve()
     for p in root.parents:
+        # 0.9.0 (a self-test on the user's PC): ~/.codanna is Codanna's own settings folder, not a project's index,
+        # so a project under the home folder with no index of its own is "missing", not "broken"
+        if p.resolve() == home:
+            continue
         if (p / ".codanna").is_dir():
             return "broken", (f"no index here, so Codanna uses the one in {p}, built for other files"), fix
     return "missing", "no index in this project yet", fix
@@ -3127,6 +3133,10 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         if problems:
             out({"merged": False, "problems": problems})
             return 1
+        flags = run_flags(rd)
+        if flags and not (getattr(_ARGS, "approved", None) or "").strip():  # 0.9.0: asked, and now enforced
+            die("the run has flags for the user, so the merge waits for their yes: tell them, in a few lines, "
+                + "; ".join(flags[:4]) + ', then on their yes: cupid state merge --approved "<their words>"', 2)
         before = _git(["rev-parse", "HEAD"], cwd=root)
         _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
               f"cupid: merge run {meta['id']}"], cwd=root)
@@ -3744,6 +3754,16 @@ def hook_user_prompt(event: dict, root: Path) -> int:
 def approval_action(a) -> str | None:
     """The question a command asks the user, or None when it needs no yes."""
     cmd, sub = a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)
+    if cmd == "state" and sub == "merge":
+        # 0.9.0 (the real win-picker run: Lead ran next and merge in one command and merged past "only on their
+        # yes"): with flags, the merge is a question and the user's later yes. The flags are part of the question,
+        # so a flag that appears or changes after the yes needs a new one. No flags: no question.
+        try:
+            rd = active_run(project_root())
+            flags = run_flags(rd) if rd else []
+        except Exception:
+            flags = []
+        return f"state merge (flags {_fp(flags)[:8]})" if flags else None
     if cmd == "state" and sub == "trust" and getattr(a, "slug", None) == "add" and a.text:
         # 0.9.0: trusting a folder is a question and the user's later yes, like every other approval
         return "state trust add " + str(Path(a.text[0]).expanduser().resolve()).replace("\\", "/")
