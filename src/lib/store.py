@@ -141,7 +141,7 @@ def cap(root: Path) -> float:
 
 # List prices in dollars per million tokens, (read, written), the dearer step where a model has two. Only for what a cut-off call
 # may have cost and for what one more answer may cost: every other figure is Claude Code's own.
-PRICES = [(r"haiku-5-5|^haiku$", (0.5, 2.5)), (r"haiku", (1, 5)), (r"sonnet-5", (2, 10)), (r"sonnet", (3, 15)), (r"opus-5-[56]", (4, 20)),
+PRICES = [(r"haiku-5-5|^haiku$", (0.5, 2.5)), (r"haiku", (1, 5)), (r"sonnet-5|^sonnet$", (2, 10)), (r"sonnet", (3, 15)), (r"opus-5-[56]|^opus$", (4, 20)),
           (r"opus", (5, 25)), (r"fable-5-2", (8, 40)), (r"", (10, 50))]
 LONGEST_ANSWER, FULL = 16_000, 100_000  # tokens: what a role may write in one answer, and when Claude Code sums up its chat
 
