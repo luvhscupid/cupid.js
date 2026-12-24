@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(Path(os.environ.get("CUPID_SRC") or HERE.parent / "src") / "lib")]
 import screen  # noqa: E402
 from checks import Checks  # noqa: E402
+from roles import kill_tree  # noqa: E402
 from replays import CUPID, Project  # noqa: E402
 from slips import START, WINDOWS, start_file  # noqa: E402
 
@@ -54,7 +55,9 @@ def check(body, app=BOX, left=0, **plan):
 def other_window(title):
     p = subprocess.Popen([PYTHON, "-c", f"import tkinter as tk; r=tk.Tk(); r.title({title!r}); r.bind('<Key>', lambda e: print(e.keysym, flush=True)); "
                           "r.focus_force(); r.mainloop()"], stdout=subprocess.PIPE, text=True)
+    end = time.time() + 20
     while title not in [t for _, t in screen.windows().values()]:
+        assert time.time() < end, f"the window {title} never showed; there are {list(screen.windows().values())}"
         time.sleep(0.05)
     return p
 
@@ -246,14 +249,29 @@ def an_app_that_passes_but_wont_start_from_the_real_folder():
     assert "NOT running now" in out and "box is running" not in out, out
 
 
-if __name__ == "__main__":
+def main():
+    """Each test in a process of its own, so one that hangs is cut off, named, and doesn't take the rest with it."""
+    names = [n for n, f in globals().items() if callable(f) and getattr(f, "__module__", "") == "__main__" and n[0] != "_"
+             and n not in ("check", "other_window", "main") and f.__class__.__name__ == "function"]
+    if len(sys.argv) == 3 and sys.argv[1] == "--one":
+        why = globals()[sys.argv[2]]()
+        print(f"SKIP  {sys.argv[2]}: {why}" if why else f"pass  {sys.argv[2]}")
+        return 0
     failed = 0
-    for name, fn in list(globals().items()):
-        if callable(fn) and getattr(fn, "__module__", "") == "__main__" and name[0] != "_" and name not in ("check", "other_window", "Project", "start_file") and (len(sys.argv) < 2 or name in sys.argv[1:]):
+    for name in [n for n in names if len(sys.argv) < 2 or n in sys.argv[1:]]:
+        with tempfile.TemporaryFile() as out:
+            p = subprocess.Popen([sys.executable, "-X", "faulthandler", __file__, "--one", name], stdout=out, stderr=subprocess.STDOUT)
             try:
-                why = fn()
-                print(f"SKIP  {name}: {why}" if why else f"pass  {name}", flush=True)
-            except Exception as e:
-                failed += 1
-                print(f"FAIL  {name}\n      {type(e).__name__}: {str(e)[-1200:]}")
-    raise SystemExit(bool(failed))
+                p.wait(150)
+            except subprocess.TimeoutExpired:
+                kill_tree(p)
+                p.returncode = "cut off after 150 s"
+            out.seek(0)
+            said = out.read().decode("utf-8", "replace").strip()
+        failed += p.returncode != 0
+        print(said if p.returncode == 0 else f"FAIL  {name} ({p.returncode})\n{said[-2500:]}", flush=True)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

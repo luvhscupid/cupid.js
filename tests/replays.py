@@ -101,6 +101,12 @@ class Project:
         log = self.tmp / "log"
         return [c for c in map(json.loads, log.read_text().splitlines() if log.is_file() else []) if role in (None, c["role"])]
 
+    def wait_for_t2(self):
+        end = time.time() + 60
+        while not [c for c in self.calls("work") if c["task"] == "T2"]:
+            assert time.time() < end, "Work never got to T2"
+            time.sleep(0.1)
+
     def landed(self, *parts):
         """On the user's own branch, right, and nothing half-done around it."""
         for n in parts or range(1, len(self.plan["tasks"]) + 1):
@@ -418,8 +424,7 @@ def cut_off_in_the_middle_goes_on():
     p = Project(3, "work_takes_long").planned()
     p.says("yes")
     run = subprocess.Popen([*CUPID, "go"], cwd=p.root, env=p.env, stdout=subprocess.DEVNULL, start_new_session=True)
-    while not [c for c in p.calls("work") if c["task"] == "T2"]:
-        time.sleep(0.1)
+    p.wait_for_t2()
     p.cupid("go")
     assert "already going" in p.out, "two runs at once"
     if WINDOWS:
@@ -441,8 +446,7 @@ def stop_stops_and_keeps():
     p = Project(3, "work_takes_long").planned()
     p.says("yes")
     run = subprocess.Popen([*CUPID, "go"], cwd=p.root, env=p.env, stdout=subprocess.PIPE, text=True)
-    while not [c for c in p.calls("work") if c["task"] == "T2"]:
-        time.sleep(0.1)
+    p.wait_for_t2()
     assert "Stopped" in p.cupid("stop")
     assert "Stopped, as you asked" in run.communicate(timeout=10)[0]
     p.go(yes="ok go on")
@@ -723,8 +727,7 @@ def lead_keeps_its_hands_off():
     assert edit("", "Bash", command=f"echo x > '{p.tmp}/data/messages/a'") == 2 and edit("", "Bash", command="git log") == 0
     p.says("yes")
     run = subprocess.Popen([*CUPID, "go"], cwd=p.root, env=p.env, stdout=subprocess.DEVNULL)
-    while not [c for c in p.calls("work") if c["task"] == "T2"]:
-        time.sleep(0.1)
+    p.wait_for_t2()
     assert edit(p.root / "src" / "main.py") == 2, "Lead could edit the project during a run"
     p.cupid("stop")
     run.wait()

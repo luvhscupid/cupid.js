@@ -15,6 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.10", "3.13"]
+        part: [replays, real_use]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -26,15 +27,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Saved faults, with scripted roles
+        if: matrix.part == 'replays'
         run: python tests/replays.py -j 4
       - name: A screen to try windows on (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'real_use' && runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q xvfb xdotool openbox imagemagick
       - name: Real windows and keys (Linux)
-        if: runner.os == 'Linux'
+        if: matrix.part == 'real_use' && runner.os == 'Linux'
         run: APP_PYTHON="$(command -v python)" xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'openbox & sleep 2; python tests/real_use.py'
       - name: Real windows and keys (Windows)
-        if: runner.os == 'Windows' && !cancelled()
+        if: matrix.part == 'real_use' && runner.os == 'Windows'
         run: python tests/real_use.py
   code:
     runs-on: ubuntu-latest
