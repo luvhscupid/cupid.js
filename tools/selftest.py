@@ -6221,7 +6221,7 @@ class SealRecoveryTests(IntegrityCase):
         self.refused("lock", "checks", "--force", "--approved", "yes re-lock")
         self.assertFalse(self.sp.exists())
         check.write_text(good)
-        self.assertEqual(json.loads(self.relock().split("\n}")[0] + "\n}")["record_remade"], "missing")
+        self.assertEqual(json.loads(self.relock().splitlines()[0])["record_remade"], "missing")
         self.assertEqual(self.sealed()["accept_history"], [])
         self.assertEqual(self.meta()["accept_history"], [])  # the forged one is gone from the copy too
         self.assertEqual(set(self.sealed()["evidence"]), {"base.json"})
