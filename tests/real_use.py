@@ -264,6 +264,35 @@ app.enter(expecting="Notepad"); app.opened("Notepad"); app.gone("picker")''', ap
     assert ok, said
 
 
+def a_shortcut_the_app_itself_holds_isnt_taken():
+    """The user changes an app that's running for them: its own shortcut may stay in the plan, and it's closed before the new one is tried."""
+    if not WINDOWS:
+        return "a global shortcut needs Windows here"
+    import plan
+    from run import Run
+    root = Path(tempfile.mkdtemp())
+    (root / "picker.py").write_text(PICKER, encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "picker.py"], cwd=root)
+    end = time.time() + 20
+    while not screen.shortcut_taken("ctrl+alt+f9") and time.time() < end:
+        time.sleep(.2)
+
+    def says_taken():
+        return any("already used" in b for b in plan.problems({**PLAN, "shortcut": "ctrl+alt+f9"}, root))
+    assert says_taken(), "another program holds it and the plan was let through"
+    app = {"id": "old", "pids": [p.pid], "born": [screen.born(p.pid)]}
+    real, plan.load_record = plan.load_record, lambda _: {"app": app}
+    try:
+        assert not says_taken(), "its own shortcut counts as another program's"
+    finally:
+        plan.load_record = real
+    old = Run.__new__(Run)
+    old.rec, old.say = {"app": app}, print
+    old._stop_our_app()
+    p.wait(10)
+    assert not says_taken(), "still held after the app was closed"
+
+
 def _light(files, checks, *args, again=False):
     p = tried(files, checks, *args)
     first = p.out

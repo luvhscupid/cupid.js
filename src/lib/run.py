@@ -267,6 +267,7 @@ class Run:
         self.say("trying the checks on today's code and on a stand-in")
         bad, base = [], self.tree(head(self.root), "base")
         self.prepare(base) if has_code(self.root) else None
+        self._stop_our_app() if self.checks.on_screen(self.plan) else None
         for c, got in self.checks.run(self.checks.ids, base, self.plan, self.folder / "out" / "base", self.tick).items():
             if got["ok"]:
                 bad.append(f"{c}.py already passes without the change, so it proves nothing. It printed:\n{got['tail']}")
@@ -623,7 +624,9 @@ class Run:
         old = self.rec.get("app") or {}
         if old.get("id"):
             still = {p for p, born in zip(old["pids"], old["born"]) if screen.born(p) == born}  # not another program with its number
-            screen.kill(screen.processes_of(old["id"], still))
+            running = screen.processes_of(old["id"], still)
+            self.say("closing your running copy of the app: it would answer in place of the new one") if running else None
+            screen.kill(running)
 
     def _hand_over(self) -> dict:
         """Start the app for the user from their own folder, and see its running sign. {"running": what was seen or ""}."""
