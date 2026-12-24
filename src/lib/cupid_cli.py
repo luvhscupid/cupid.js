@@ -1181,6 +1181,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
                     f"verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts, r("accept/checks.json"))
         owners = {refusal_owner(x) or "user" for x in reasons}  # no owner known: the user decides, never a loop
+        take_out = f'cupid state step "decision {task}: take out: <their words>"'
         why = "; ".join(reasons)[:240]
         if "user" in owners:
             acted = user_acted_since(rd, evf)
@@ -1199,12 +1200,15 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"stop: {task}'s verdict is refused because touch.txt or deps.txt was changed by hand ({why}). "
                     "Tell the user what changed. Put it back, or, on their yes, widen the touch list with cupid lock "
                     "touch <path> --approved \"<their words>\"; a new dependency goes back to Brain and a new freeze "
-                    f"of the spec with their yes ({LOCK_SPEC})" + alerts, r(f"verdict/{vpath.name}"))
+                    f"of the spec with their yes ({LOCK_SPEC}). If they'd rather Work takes it out: {take_out}"
+                    + alerts, r(f"verdict/{vpath.name}"))
         if "user" in owners:
+            allow = (f"to allow a new dependency, add it to deps.txt and freeze the spec again with their yes ({LOCK_SPEC}); "
+                     if re.search(r"dependency manifests", why) else "")
             return (f"stop: {task}'s verdict is refused for a reason only the user can settle ({why}). Tell the user "
-                    "what it says; nothing more is judged until it's settled. If they want the run to go on with the "
-                    f'checks proven again: {FORCE_LOCK} (run it once without --approved first, so the question is '
-                    "recorded)" + alerts, r(f"verdict/{vpath.name}"))
+                    f"what it says in plain words; nothing more is judged until it's settled. Their answer: {allow}"
+                    f"to have Work take it out: {take_out}; to go on with the checks proven again: {FORCE_LOCK} (run it "
+                    "once without --approved first, so the question is recorded)" + alerts, r(f"verdict/{vpath.name}"))
         if "report" in owners:
             fix = evidence_fix(rd, wt, evf, None if task == RUN_TASK else task)
             if fix:
@@ -1788,23 +1792,29 @@ def lead_doubt(rd: Path, lv: dict) -> tuple[str, str, int] | None:
 
 
 def user_acted_since(rd: Path, evf: Path) -> str:
-    """What the user did after this evidence was recorded, that a refusal only they could settle might hang on: a
-    decision in their words ("take out" when it says to remove something), a new freeze, a re-lock, touch.txt or
-    deps.txt changed back. '' when nothing."""
+    """What the user did after this evidence was recorded, that a refusal only they could settle might hang on:
+    "take out" when Lead recorded their no with the command the stop prints (cupid state step "decision T1: take out:
+    <their words>"), a new freeze, a re-lock, touch.txt or deps.txt changed back. Whichever came last wins, so a new
+    freeze after a no allows it. Their words are never guessed at (0.9.0: "don't remove it, keep it" read as a no).
+    '' when nothing."""
     if not evf.is_file():
         return ""
     t0 = evf.stat().st_mtime
     stamp = _dt.datetime.fromtimestamp(int(t0), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    words = [str(e.get("step", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
-             and re.match(r"decision( T\d+)?:\s*user:", str(e.get("step", ""))) and str(e.get("at", "")) >= stamp]
-    if words and re.search(r"\b(take (it |them )?out|remove|revert|drop|undo|delete)\b", words[-1], re.I):
-        return "take out"
+    outs = [str(e.get("at", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
+            and str(e.get("at", "")) >= stamp and re.match(
+                r"decision( T\d+| RUN)?:\s*(take out:|user:\s*(take (it|them) out|remove (it|them))\b)",
+                str(e.get("step", "")), re.I)]
+    changed = []
     for name, what in (("spec.lock", "a new freeze"), ("accept.lock", "the checks locked again"),
                        ("touch.txt", "touch.txt changed"), ("deps.txt", "deps.txt changed")):
         f = rd / name
         if f.is_file() and f.stat().st_mtime > t0:
-            return what
-    return "a decision in their words" if words else ""
+            changed.append((_dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
+                            .strftime("%Y-%m-%dT%H:%M:%SZ"), what))
+    if outs and not any(at > max(outs) for at, _ in changed if _ in ("a new freeze", "the checks locked again")):
+        return "take out"
+    return changed[0][1] if changed else ""
 
 
 def blocked_since_user(rd: Path, task: str) -> int:

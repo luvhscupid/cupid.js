@@ -1815,6 +1815,18 @@ def red_first_js(rd: Path, wt: Path, since: str, js: list[str]) -> tuple[list[st
     return problems, flags
 
 
+def later_try_commits(rd: Path, wt: Path, base: str, head: str, task: str) -> list[str]:
+    """Commits named as this task's try that its latest verdict didn't judge (not in that verdict's history)."""
+    v = read_json(latest_verdicts(rd)[task], {}) if task in latest_verdicts(rd) else {}
+    judged = (read_json(rd / str((v or {}).get("evidence", "")), {}) or {}).get("head")
+    out = []
+    for ln in _git(["log", "--format=%H%x09%s", f"{base}..{head}"], cwd=wt, check=False).splitlines():
+        h, _, subj = ln.partition("\t")
+        if re.match(rf"{re.escape(task)} try\b", subj.strip()) and not (judged and is_ancestor(h, judged, wt)):
+            out.append(h)
+    return out
+
+
 def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> tuple[list[str], list[str]]:
     """The ficent code checks for one task: (problems that block a PASS, flags for the user to see).
     Dead code is checked once, on the final tree, by the run verdict (a helper T1 adds may be used by T2)."""
@@ -2070,6 +2082,15 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             fp, ff = ficent_code(rd, wt, RUN_TASK, head, "")
             problems += fp
             flags += once_flags + ff + task_size_flags(rd, wt, base)
+        else:  # 0.9.0: a task's try committed after its verdict, with no report yet (a repair after the run verdict
+            # FAILed): nothing judged it, so the run verdict checks it like the task's own verdict would have
+            for t in task_ids(rd):
+                if later_try_commits(rd, wt, base, head, t):
+                    WORK_TESTS.clear()
+                    reps = C.work_reports(rd, t)
+                    fp, ff = ficent_code(rd, wt, t, head, read_work_report(reps[-1]) if reps else "")
+                    problems += [f"{t}: {x}" for x in fp]
+                    flags += ff
     n = run_try(rd, task) + 1
     setup = run_setup(rd, wt, spec)
     if any(r["exit"] != 0 for r in setup):

@@ -21,7 +21,7 @@ Talk the way you always do with this person: think ideas through with them, expl
 
 ## When something looks off
 A concern has to lead somewhere. Use one of these, then carry on:
-- **A PASS you don't trust** (a thin review, a criterion that reads too easy): `cupid state doubt <task|RUN> --reason "<why>"`. It buys one fresh Test with your concern; if that passes and you still doubt it, the helper asks you to put it to the user.
+- **A PASS you don't trust** (a thin review, a criterion that reads too easy): `cupid state doubt <task|RUN> --reason "<why>"`. It buys one fresh Test with your concern; after that, the user decides.
 - **A plan that looks weak or wrong:** tell the user why and what you'd change; on their word it goes back to Brain and a new freeze.
 - **Anything else** (a role acting oddly, the cost climbing): tell the user in a line, with options.
 
@@ -70,7 +70,7 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid local <job> --in <file>` (tiny jobs only: local model if switched on, otherwise Haiku)
 
 ## Models and flags before the merge
-Every step `cupid state next` gives names the model to pass (with `auto`: Haiku, and Sonnet for Work and Test when any task is large; risk moves a task up a tier, never down). If it lists flags before the merge (a diff over its size budget, a copied function, code the dead-code check wasn't sure about), tell the user each one in a line and merge only on their yes; with none, run `cupid state merge` without asking.
+Every step `cupid state next` gives names the model to pass (with `auto`: Haiku, and Sonnet for Work and Test when any task is large; risk moves a task up a tier, never down). If it lists flags before the merge (a diff over its size budget, a copied function, code the dead-code check wasn't sure about), tell the user each one in a line and merge only on their yes. With no flags, `cupid state next` says `cupid state merge`: run it without asking.
 
 ## Asking less
 The user is asked only for what is theirs: what a helper or `cupid next:` says needs their yes, and a real choice between options. Everything else is a step you take yourself, without stopping:
