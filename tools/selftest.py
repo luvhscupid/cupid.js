@@ -6522,6 +6522,49 @@ class WorkSendLimitTests(unittest.TestCase):
         self.assertIn("- commit: not a fact", kept)
 
 
+class WorkOwnTestCheckTests(unittest.TestCase):
+    """0.9.0, from the first real win-picker run: a criterion or a check that runs a test file on Work's touch list
+    grades Work with its own file (I4). The spec freeze names it before asking anything, and lock checks refuses it."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def test_a_criterion_naming_works_test_file_is_refused_before_the_question(self):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance="C1: tests/test-win-picker.ps1 passes", touch="src/\ntests/\n")
+        r = self.p.cupid("lock", "spec")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("tests/test-win-picker.ps1", r.stderr)
+        self.assertIn("I4", r.stderr)
+        self.assertNotIn("recorded the question", r.stderr)
+        asks = list((self.p.data / "prompts").glob("*.asks.json"))
+        self.assertFalse(any("lock spec" in a.read_text() for a in asks))
+
+    def test_lock_checks_refuses_a_check_that_runs_works_test(self):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        rd = self.p.run
+        self.p.write_spec(rd)
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.p.cupid("state", "worktree")
+        (rd / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 -m pytest src/test_add.py"}]))
+        r = self.p.cupid("lock", "checks")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("src/test_add.py", r.stdout + r.stderr)
+
+    def test_a_check_that_runs_built_code_from_accept_is_fine(self):
+        import cupid_cli  # noqa: F401  (loads cupid_verdict through it)
+        from cupid_verdict import work_test_named
+        globs = ["src/", "tests/"]
+        self.assertEqual(work_test_named("python3 ../accept/check_add.py", globs), [])
+        self.assertEqual(work_test_named("pwsh -File ../accept/check.ps1 # loads src/win-picker.ps1", globs), [])
+        self.assertEqual(work_test_named("pwsh -File tests/test-win-picker.ps1", globs), ["tests/test-win-picker.ps1"])
+        self.assertEqual(work_test_named("python3 -m pytest tests/test_x.py", ["src/"]), [])  # not Work's: fine
+
+
 class TrustApprovalTests(unittest.TestCase):
     """0.9.0: trusting a folder is a recorded question and the user's later yes, never an unchecked --approved."""
 

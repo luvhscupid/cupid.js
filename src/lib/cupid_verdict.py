@@ -209,6 +209,25 @@ def acceptance_ids(rd: Path) -> list[str]:
     return list(dict.fromkeys(re.findall(r"\bC\d+\b", sec or "")))
 
 
+_PATHISH = re.compile(r"[\w.\-/\\]+\.(?:py|ps1|sh|bash|js|mjs|cjs|ts|tsx|jsx|go|rb|php|java|kt|cs|bat|cmd)\b", re.I)
+
+
+def work_test_named(text: str, globs: list[str]) -> list[str]:
+    """0.9.0 (the first real win-picker run): test files on Work's touch list that a criterion or a check names. A
+    check that runs Work's own test grades Work with Work's own file (I4). Only test files count (tests/, test_*.py,
+    *.test.js and the like): running or loading a built file from Test's own script stays allowed."""
+    out = []
+    for m in _PATHISH.finditer(text or ""):
+        rel = m.group(0).replace("\\", "/").strip("`'\"")
+        rel = rel[2:] if rel.startswith("./") else rel
+        if rel.startswith(("/", "../")) or re.match(r"^[A-Za-z]:", rel) or ".cupid/" in rel or rel.startswith("accept/"):
+            continue
+        if (is_test_file(rel) or re.match(r"(^|.*/)test[-_.]", rel, re.I)) and in_touch_list(rel, globs) \
+                and rel not in out:
+            out.append(rel)
+    return out
+
+
 def spec_shape_problems(rd: Path) -> list[str]:
     """Rigid shape for Brain's output, so a spec with mistakes is caught with exact errors before anyone builds
     on it (the checked-steps rule). Every rule is mechanical: nothing here needs judgment."""
@@ -224,6 +243,14 @@ def spec_shape_problems(rd: Path) -> list[str]:
     touch = touch_globs(rd)
     if not touch:
         probs.append("touch.txt lists nothing Work may change")
+    acc = spec_section(text, "Acceptance") or ""
+    for ln in acc.splitlines():
+        own = work_test_named(ln, touch)
+        if own:
+            cid = (re.findall(r"\bC\d+\b", ln) or ["a criterion"])[0]
+            probs.append(f"{cid} names {', '.join(own)} as its check, a test file on Work's touch list: Work's own "
+                         "tests never count (I4). Write the behaviour and the interface Test needs (a function, a "
+                         "command, an output); Test writes the check in accept/")
     sec = spec_section(text, "Touch list")
     if sec is not None and touch:  # the one that's enforced is touch.txt; the spec's copy must say the same
         listed = {re.sub(r"\s+\([^)]*\)\s*$", "", re.sub(r"^[-*]\s*", "", ln.strip())).strip().strip("`").strip()
@@ -491,6 +518,11 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
     spec_manual = {c for ln in sec.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
     check_manual = {c["id"] for c in spec["checks"] if "manual" in c}
     run_checks = [c for c in spec["checks"] if "run" in c]
+    for c in run_checks:  # 0.9.0: a check that runs Work's own test file grades Work with its own file (I4)
+        own = work_test_named(str(c["run"]), touch_globs(rd))
+        if own:
+            die(f"{c['id']}'s check runs {', '.join(own)}, a test file on Work's touch list: Work's own tests never "
+                "count (I4). Write the check in accept/ (it may load or run the built code), then lock again")
     spec_keep = {c for ln in sec.splitlines() if re.search(r"\(keep\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
     if run_checks and all(c["kind"] == "keep" for c in run_checks) and \
             not all(c["id"] in spec_keep for c in run_checks):

@@ -4092,6 +4092,9 @@ def main(argv=None) -> int:
     except (Unreadable, LockTimeout) as e:
         die(str(e))
     except SystemExit as e:
+        if asked and action == "lock spec" and e.code not in (0, None, 2):
+            drop_ask(project_root(), action)  # 0.9.0: a spec that isn't ready asks nothing; Brain fixes it first
+            raise
         if asked and e.code not in (0, None):
             print(f'cupid: Cupid recorded the question "{action}". Ask the user in one line; when they answer, run '
                   'this again with --approved "<their reply, exactly>". Only a reply sent after now counts.',
