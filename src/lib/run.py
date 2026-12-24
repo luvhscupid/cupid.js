@@ -107,7 +107,7 @@ class Run:
         test = self.folder / "test"
         (test / "checks").mkdir(parents=True, exist_ok=True)
         (test / "standin").mkdir(exist_ok=True)
-        self.save(state="planning", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False)
+        self.save(state="planning", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False, ready=False)
         facts = (f"Computer: {'Windows' if WINDOWS else 'Linux'}. Project folder: {self.root}\n{machine()}\n"
                  f"{'The project has code. Read what the change touches before you plan.' if has_code(self.root) else 'The folder has no code yet: this is a new app.'}\n")
         skills = [f"- {name}: {what}" for name, (_, what) in skills_here(self.root).items()][:40]
@@ -219,9 +219,10 @@ class Run:
             raise Stop(f"You have changes that aren't committed yet: {', '.join(loose[:6])}. I'd build without them, and the merge "
                        "could collide with them.", "Shall I wait while you commit or put them aside, and then go on?", "dirty")
         branch = f"cupid/{self.rec['run']}"
+        self._clear_locks(branch)
         git(self.root, "worktree", "prune")
-        if not (self.wt / ".git").exists():
-            remove_tree(self.wt)
+        if not (self.wt / ".git").exists() or not self.rec.get("ready"):  # not there, or cut off before it was whole
+            self.drop(self.wt)
             known = git(self.root, "rev-parse", "--verify", "-q", branch, check=False)
             if known and not self.rec.get("branch"):  # an old branch with this name, from a run that's gone
                 git(self.root, "branch", "-m", branch, f"{branch}-old-{int(time.time())}")
@@ -231,6 +232,15 @@ class Run:
             bad = self.prepare(self.wt)
             if bad and known:
                 raise Stop(bad[0], "Shall I try again?")
+            self.save(ready=True)
+
+    def _clear_locks(self, branch: str) -> None:
+        """git, killed in the middle, leaves a lock that stops it for ever. Only those of this run's own copies: no other run is going."""
+        common = Path(self.root, git(self.root, "rev-parse", "--git-common-dir"))
+        ours = [a for a in (common / "worktrees").glob("*") if (a / "gitdir").is_file()
+                and self.folder.resolve() in Path((a / "gitdir").read_text(encoding="utf-8").strip()).resolve().parents]
+        for lock in [*(x for a in ours for x in a.glob("*.lock")), common / "refs" / "heads" / f"{branch}.lock"]:
+            lock.unlink() if lock.is_file() else None
 
     def _lock(self) -> None:
         """Prove the checks before Work may start: they fail on today's code and pass on Test's stand-in."""

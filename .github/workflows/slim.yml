@@ -37,7 +37,15 @@ jobs:
         run: APP_PYTHON="$(command -v python)" xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'openbox & sleep 2; python tests/real_use.py'
       - name: Real windows and keys (Windows)
         if: matrix.part == 'real_use' && runner.os == 'Windows'
+        env:
+          CUPID_KEEP: pictures
         run: python tests/real_use.py
+      - uses: actions/upload-artifact@v4
+        if: matrix.part == 'real_use' && runner.os == 'Windows' && !cancelled()
+        with:
+          name: pictures-${{ matrix.python }}
+          path: pictures
+          retention-days: 3
   code:
     runs-on: ubuntu-latest
     timeout-minutes: 10

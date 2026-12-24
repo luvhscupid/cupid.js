@@ -6,6 +6,7 @@
 Needs xdotool, a window manager, and a python3 with tkinter (set APP_PYTHON when it isn't the first one)."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -114,7 +115,8 @@ app.type("secret"); app.keys("enter")''')
 
 def a_program_nobody_named_stops_the_check():
     if WINDOWS:  # started by the app itself, and still not the app
-        ok, said = check('import drive, time\napp = drive.start(); app.window("box"); time.sleep(4); app.keys("enter")',
+        ok, said = check('import drive, time\napp = drive.start(); app.window("box"); [time.sleep(.2) for _ in range(100) if not '
+                         'any("notepad" in t.lower() for _, t in drive.screen.windows().values())]; time.sleep(1); app.keys("enter")',
                          app="import subprocess, threading\nthreading.Timer(1.5, lambda: subprocess.Popen(['notepad.exe'])).start()\n" + BOX)
         subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True)
         assert not ok and "notepad" in said.lower() and "keys: enter" not in said, said
@@ -191,6 +193,13 @@ def a_page_leaves_a_picture_for_test():
     assert "http://127.0.0.1:8765/" in said and "--user-data-dir=" in said, said
 
 
+def _keep(pictures):
+    """For whoever wants to see what the tests saw (CUPID_KEEP: a folder)."""
+    for p in pictures if os.environ.get("CUPID_KEEP") else []:
+        Path(os.environ["CUPID_KEEP"]).mkdir(exist_ok=True)
+        shutil.copy2(p, Path(os.environ["CUPID_KEEP"]) / f"{sys.argv[-1]}.png")
+
+
 def _a_real_browser_takes_it(tree, folder, out):
     """Windows always has Edge, so nothing stands in for it there."""
     (tree / "index.html").write_text("<!doctype html><html><body style='background:#00f'>hello</body></html>")
@@ -198,6 +207,7 @@ def _a_real_browser_takes_it(tree, folder, out):
     (folder / "C1.py").write_text('import drive\napp = drive.start(); assert "hello" in app.page("/")')
     got = Checks(folder).run(["C1"], tree, {**PLAN, "kind": "web", "start": "serve" + START, "running": {"url": "http://127.0.0.1:8765/"}}, out, lambda: None)["C1"]
     pictures = list(out.rglob("C1-*.png"))
+    _keep(pictures[-1:])
     assert got["ok"] and pictures and pictures[0].read_bytes()[:4] == b"\x89PNG", (got["tail"], pictures)
 
 
@@ -208,6 +218,7 @@ def the_window_ends_up_in_a_picture():
     (folder / "C1.py").write_text(CORE, encoding="utf-8")
     got = Checks(folder).run(["C1"], tree, PLAN, out, lambda: None)["C1"]
     pictures = list(out.rglob("C1-*.png"))
+    _keep(pictures[-1:])
     assert got["ok"] and pictures and all(p.read_bytes()[:4] == b"\x89PNG" and p.stat().st_size > 100 for p in pictures), (got["tail"], pictures)
 
 

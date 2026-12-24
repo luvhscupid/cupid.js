@@ -849,6 +849,18 @@ def killed_at_any_moment_it_goes_on():
         p.landed()
 
 
+@covers("git_killed_leaves_a_lock")
+def a_lock_git_left_behind_doesnt_stop_it():
+    p = Project(2, "work_blocked_on_t2").planned()
+    p.go()
+    p.not_landed("Work can't go on")
+    (next((p.root / ".git" / "worktrees").glob("*")) / "index.lock").write_text("")
+    (p.root / ".git" / "refs" / "heads" / (p.record()["branch"] + ".lock")).write_text("")
+    p.env["FAKE_SLIP"] = "none"
+    p.go(yes="ok go on")
+    p.landed()
+
+
 @covers("really_updated_while_it_ran")
 def the_plugin_is_replaced_while_it_runs():
     p = Project(3, "work_takes_long").planned()

@@ -6,9 +6,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
@@ -112,19 +114,46 @@ def is_console(wid: int) -> bool:
 
 def picture(wid: int, file: Path) -> None:
     """A picture of this one window, if this computer has something to take it with. Never a reason to fail."""
-    if WINDOWS:
-        box = wintypes.RECT()
-        user32.GetWindowRect(wintypes.HWND(wid), ctypes.byref(box))
-        size = f"{box.right - box.left},{box.bottom - box.top}"
-        command = ["powershell", "-NoProfile", "-Command", "Add-Type -A System.Drawing; "
-                   f"$b=New-Object Drawing.Bitmap({size}); $g=[Drawing.Graphics]::FromImage($b); "
-                   f"$g.CopyFromScreen({box.left},{box.top},0,0,$b.Size); $b.Save('{str(file).replace(chr(39), chr(39) * 2)}')"]
-    else:
-        command = ["import", "-window", str(wid), str(file)]
     try:
-        subprocess.run(command, capture_output=True, timeout=15, **NO_CONSOLE)
+        if WINDOWS:
+            box = wintypes.RECT()
+            user32.GetWindowRect(wintypes.HWND(wid), ctypes.byref(box))
+            w, h = box.right - box.left, box.bottom - box.top
+            if w > 0 and h > 0:
+                file.write_bytes(_png(w, h, _screen(box.left, box.top, w, h)))
+        else:
+            subprocess.run(["import", "-window", str(wid), str(file)], capture_output=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _screen(left: int, top: int, w: int, h: int) -> bytes:
+    """What the screen shows there, as blue, green, red and a spare byte for each point, the first line on top."""
+    gdi32, points = ctypes.windll.gdi32, ctypes.create_string_buffer(w * h * 4)
+    for f in (user32.GetDC, gdi32.CreateCompatibleDC, gdi32.CreateCompatibleBitmap, gdi32.SelectObject):
+        f.restype = ctypes.c_void_p
+    screen = ctypes.c_void_p(user32.GetDC(None))
+    memory = ctypes.c_void_p(gdi32.CreateCompatibleDC(screen))
+    bitmap = ctypes.c_void_p(gdi32.CreateCompatibleBitmap(screen, w, h))
+    before = ctypes.c_void_p(gdi32.SelectObject(memory, bitmap))
+    gdi32.BitBlt(memory, 0, 0, w, h, screen, left, top, 0x00CC0020)
+    gdi32.SelectObject(memory, before)
+    head = ctypes.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0), 40)
+    gdi32.GetDIBits(memory, bitmap, 0, h, points, head, 0)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(memory)
+    user32.ReleaseDC(None, screen)
+    return points.raw
+
+
+def _png(w: int, h: int, points: bytes) -> bytes:
+    rgb = bytearray(w * h * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = points[2::4], points[1::4], points[0::4]
+    lines = b"".join(b"\0" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+
+    def part(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(lines, 6)) + part(b"IEND", b"")
 
 
 def page_picture(url: str, file: Path) -> bool:

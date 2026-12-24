@@ -22,7 +22,6 @@ If something else is in front, or a program the plan doesn't name opens, the che
 """
 import atexit
 import json
-import locale
 import os
 import re
 import subprocess
@@ -58,7 +57,7 @@ def _text(said: bytes) -> str:
     try:
         text = said.decode("utf-8")
     except UnicodeDecodeError:
-        text = said.decode(locale.getpreferredencoding(False), "replace")
+        text = said.decode("mbcs" if os.name == "nt" else "latin-1", "replace")
     return text.replace("\r\n", "\n")
 
 
