@@ -251,6 +251,29 @@ def a_fixed_total_holds_whatever_is_said():
     assert "That limit is fixed" in p.out and "ASK THE USER" not in p.out and 0.09 * len(p.calls()) <= 0.5, (len(p.calls()), p.out)
 
 
+GO_ON = ("/js:build Go on with the run that is open in this folder. `cupid status` shows where it is, then run `cupid go`. The plan stays as it is.\n"
+         "Yes, go on.")
+
+
+@covers("a_later_try_pays_for_the_plan_again")
+def a_later_try_goes_on_without_a_new_plan():
+    p = Project(2, "work_blocked_on_t2").planned()  # stopped by a question
+    p.go()
+    q = Project(2).planned()  # stopped by the fixed total
+    q.env.update(CUPID_MOST_USD="0.25", FAKE_COST="0.11")
+    q.go()
+    assert "That limit is fixed" in q.out, q.out
+    for run in (p, q):
+        run.env.update(FAKE_SLIP="none", FAKE_COST="0.01", CUPID_MOST_USD="9")
+        before = len(run.calls("work"))
+        assert before
+        run.cupid("set", "cap_usd", "1.5")
+        run.says(GO_ON)
+        run.cupid("go")
+        run.landed()
+        assert len(run.calls("brain")) == 1, "the plan was paid for again"
+
+
 @covers("a_killed_role_costs_nothing")
 def a_role_thats_cut_off_is_counted():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))

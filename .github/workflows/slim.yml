@@ -29,6 +29,9 @@ jobs:
       - name: Saved faults, with scripted roles
         if: matrix.part == 'replays'
         run: python tests/replays.py -j 4
+      - name: The script that holds a total for Lead and the team
+        if: matrix.part == 'replays' && !cancelled()
+        run: python tests/ask_lead.py
       - name: A screen to try windows on (Linux)
         if: matrix.part == 'real_use' && runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q xvfb xdotool openbox imagemagick
@@ -56,6 +59,6 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install --quiet ruff vermin
-      - run: ruff check --select E9,F src tests
+      - run: ruff check --select E9,F src tests tools
       - name: Nothing newer than Python 3.9
         run: vermin --no-tips --violations -t=3.9- src/lib
