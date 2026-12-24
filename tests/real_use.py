@@ -112,6 +112,27 @@ app.type("secret"); app.keys("enter")''')
     assert not ok and '"bank" is in front, not the app' in said and not heard, f"{said}\nbank heard: {heard!r}"
 
 
+def _why_no_notepad():
+    out = []
+    home = tempfile.mkdtemp()
+    for name, extra in (("plain", {}), ("userprofile", {"USERPROFILE": home}), ("home", {"HOME": home}),
+                        ("userprofile+dirs", {"USERPROFILE": home, "+": "AppData/Local/Temp AppData/Roaming Documents Desktop"})):
+        for d in extra.pop("+", "").split():
+            (Path(home) / d).mkdir(parents=True, exist_ok=True)
+        before = set(screen.windows())
+        p = subprocess.Popen(["notepad.exe"], env={**os.environ, **extra}, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+        for _ in range(60):
+            time.sleep(.2)
+            new = {w: v for w, v in screen.windows().items() if w not in before}
+            if new:
+                break
+        tasks = subprocess.run(["tasklist", "/v", "/fi", "imagename eq notepad.exe"], capture_output=True, text=True).stdout
+        out.append(f"{name}: code {p.poll()} windows {new}\n{tasks}")
+        subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True)
+        time.sleep(1)
+    return "\n".join(out)
+
+
 def a_program_nobody_named_stops_the_check():
     if WINDOWS:  # started by the app itself, and still not the app
         ok, said = check('import drive, time\napp = drive.start(); app.window("box"); [time.sleep(.2) for _ in range(100) if not '
@@ -120,7 +141,7 @@ def a_program_nobody_named_stops_the_check():
                          'app.keys("enter")',
                          app="import subprocess, threading\nthreading.Timer(1.5, lambda: subprocess.Popen(['notepad.exe'])).start()\n" + BOX)
         subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True)
-        assert not ok and "notepad" in said.lower() and "keys: enter" not in said, said
+        assert not ok and "notepad" in said.lower() and "keys: enter" not in said, said + _why_no_notepad()
         return
     ok, said = check('import drive, time\napp = drive.start(); app.window("box"); time.sleep(2.5); app.keys("enter")',
                      app="import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', \"import time; time.sleep(1); import tkinter as t; r=t.Tk(); r.title('admin tool'); r.after(4000, r.destroy); r.mainloop()\"], "
