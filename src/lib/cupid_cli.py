@@ -1531,7 +1531,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 + merge_question(rd, meta, flags, untried) + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     if flags:
         return ("before the merge, run cupid state merge once (it records the question and refuses), tell the user "
-                "these flags and ask: " + "; ".join(flags[:4]) + '. On their yes: cupid state merge --approved '
+                "these flags and merge only on their yes: " + "; ".join(flags[:4]) + '. On their yes: cupid state merge --approved '
                 '"<their words>"' + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     return ("cupid state merge (no question for the user: the checks passed and nothing is flagged)" + alerts,
             r(f"verdict/{lv[RUN_TASK].name}"))
