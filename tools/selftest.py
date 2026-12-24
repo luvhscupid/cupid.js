@@ -1308,7 +1308,7 @@ class CacheTests(unittest.TestCase):
         return self.j("next")["next"]
 
     def packet_view(self, rd):
-        m = re.search(r"cut view: (\S+)", self.nxt())
+        m = re.search(r"cut view: ([^\s;]+)", self.nxt())
         return (rd / m.group(1)).read_text(encoding="utf-8") if m else None
 
     def test_a_failed_try_comes_with_a_cut_view_unless_the_user_turned_it_off(self):
@@ -1351,7 +1351,7 @@ class CacheTests(unittest.TestCase):
 
     def test_code_left_alone_since_works_commit_is_named_once_it_is_true(self):
         rd = self.failed_try()
-        note = "exactly as you left them"
+        note = "code unchanged since your last commit"
         wt = rd / "wt"
         (rd / "work").mkdir(exist_ok=True)
         head = self.p.git("rev-parse", "HEAD", cwd=wt)

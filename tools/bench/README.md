@@ -14,6 +14,8 @@ python3 tools/bench/bench.py report --kinds --models lead=opus <folder>
 **Scripted:** what each role says and does (`policy.py`). It follows its instructions to the letter: reads the files it's told to read, runs the commands it's told to run. In a retry, Work stops the run with an error if a cut view lacks the lines the fix needs.
 **Estimated:** tokens are characters / 2.5 (real usage was 1.9 to 2.6). No thinking is simulated, cache entries never expire, and nobody makes a needless call, so a real run costs more. Trust the differences, not the totals.
 
+`--distrust` makes Work open the full output even after a cut view: the worst case for the view.
+
 It can't show how well a model works with a text, only what the text costs. A change that could confuse a weak model still needs a real run.
 
 Prices are in `bench.py` (Anthropic's list prices, read Dec 24, 2026). Lead's cache writes are priced as 1-hour ones, the roles' as 5-minute ones, as on a subscription.

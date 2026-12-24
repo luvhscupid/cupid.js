@@ -1113,7 +1113,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                         "could repeat a deploy, migration or message" + alerts, r("verdict/"))
         import cupid_cache
         view = cupid_cache.work_view(root, rd, evidence, task) if fails else None  # 9.5: evidence stays raw
-        cut = f"cut view: {view} (read this first; open the evidence only if it isn't enough); " if view else ""
+        cut = f"cut view: {view}; " if view else ""  # the view itself says how to use it: this text has a size cap
         since = head if head in judged else (last_judged_head(rd, wt, head) or meta.get("base", "HEAD"))
         if judge_mode(rd) == "once":  # 0.8.1: nothing is judged between tasks, so the diff starts where this try starts
             since = try_start(wt, head, task, n)  # past any commit this try already made (a Work that stopped)
@@ -1123,7 +1123,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
         kept = "" if n == 1 or not own_last_commit(rd, head) else \
-            "code files: exactly as you left them at your last commit, so don't read again what you still have; "
+            "code unchanged since your last commit; "
         return (f"send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; {cut}{kept}FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
                 f"{write_less(meta)}{resumed}commit with: {commit_command(wt, task, n)}; {report_format(meta)}report: work/{task}-{n}.md; "

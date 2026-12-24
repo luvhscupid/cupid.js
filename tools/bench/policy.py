@@ -239,7 +239,7 @@ def work(msg):
                 if c.get("exit") not in (0, None):
                     yield read_raw((r / ev.group(1)).with_suffix("") / c["output"])
         src, tst = wt / "src" / f"{mod}.py", wt / "tests" / f"test_{mod}.py"
-        if n == 1 or "exactly as you left them" not in msg:
+        if n == 1 or "code unchanged since your last commit" not in msg:
             yield [read(src), read(tst)]
         if n == 1:
             body = good.replace(right, wrong) if FAILS.get(t, 0) else good

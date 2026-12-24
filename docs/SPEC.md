@@ -523,7 +523,7 @@ Cut without a word: colour codes, progress bars, passing tests, blank lines. A c
 
 **No paid model makes a view.** A `claude -p` call starts a whole Claude Code session: about 25,000 tokens to save about 4,000 (measured Dec 24, 2026). `cupid state compress <file> --for work|test|lead` makes a view of any output by the same rules; only there may the free local model, if switched on, choose the 60 other lines, by line number. A number that wasn't offered throws the whole pick away. Test's view keeps the command, the exit code, the counts and the failing tests; Lead's is one line.
 
-**What Work needn't read again.** From try 2 on, when the worktree's commit is the one Work's last report names, the packet says the code files are exactly as Work left them. It is advice: Work may read any file, and a fresh or compacted Work has to.
+**What Work needn't read again.** From try 2 on, when the worktree's commit is the one Work's last report names, the packet says the code is unchanged since then. It is advice: Work may read any file, and a fresh or compacted Work has to.
 
 **Fewer Lead turns.** Lead's `cupid verdict check` (without a file) ends with the `cupid next:` line, counted by the same loop limit as `cupid state next`. Helper output that a role reads is JSON on one line; in a terminal it stays spread out.
 
