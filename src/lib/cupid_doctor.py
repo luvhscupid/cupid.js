@@ -21,7 +21,7 @@ AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medi
 # Haiku is the recommended /js:exec setup (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
-DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
+DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": True, "workspace": None,
             "allow_agents": [], "check_env": [], "sandbox": False,
             "handoff_format": "auto", "write_less": True}
 GLOBAL_ONLY = ("trusted", "home")
@@ -123,7 +123,7 @@ def set_value(root: Path, key: str, value: str, project: bool) -> dict:
         if value not in ("on", "off", "true", "false"):
             C.die("write_less is on or off")
         C.update_json(path, lambda d: d.__setitem__("write_less", value in ("on", "true")))
-    elif key == "compress":  # opt-in (spec 9.5): Work gets a cut view of failing output, full copy kept
+    elif key == "compress":  # on by default (spec 9.5): Work gets a cut view of failing output, full copy kept
         if value not in ("on", "off", "true", "false"):
             C.die("compress is on or off")
         C.update_json(path, lambda d: d.__setitem__("compress", value in ("on", "true")))
@@ -374,6 +374,10 @@ def write_recap(root: Path, rd: Path, meta: dict) -> Path:
                 lines.append(setup)
         elif status in ("failed", "stopped", "abandoned"):
             lines.append(f"The run ended {status}; the lessons list says what to change next time.")
+        import cupid_cache
+        less = cupid_cache.saved_line(rd)
+        if less:
+            lines.append(less)
         skips = C.degraded(meta, rd)
         if skips:
             lines.append("Degraded guarantees: " + "; ".join(skips))
@@ -751,7 +755,7 @@ def doctor(root: Path) -> dict:
 # what it does. None of them is an approval, so none needs the user's typed yes (trust, home and installs do).
 SETTINGS = [
     ("auto-adapt", "auto_adapt", ["off", "on"], "learns how you like to work"),
-    ("compress", "compress", ["off", "on"], "cuts long failing output for Work"),
+    ("compress", "compress", ["on", "off"], "cuts long failing output for Work"),
     ("sandbox", "sandbox", ["off", "on"], "expects Claude Code's Bash sandbox"),
     ("handoff format", "handoff_format", list(C.HANDOFF_FORMATS), "how roles write reports to each other"),
     ("write less", "write_less", ["on", "off"], "4 questions in Work's packet before it adds code"),

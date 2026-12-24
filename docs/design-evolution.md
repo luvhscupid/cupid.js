@@ -834,3 +834,16 @@ The checker's third round on 16ffdb0 found that a stop only the user can settle 
 - **A problem goes to the task that made it.** A stray file shows in every later range, so the task whose try added it (or whose name it carries) gets the Work step. And an evidence with only other tasks' problems is never a report fix for this one: that vacuous "yes" let tries run forever.
 - **Ask `next` after the end, too.** The random walk stopped at the merge, so a crash in `next` after it went unseen until `gap_walk.py` asked; the walk now asks once more after every merge.
 - **Caps reset on the user's word.** BLOCKED and commits-with-no-report count only since the user's last decision on that task.
+
+## Cycle: tokens, measured (Dec 24, 2026): cut views on by default, by rules only
+
+The user asked for Cupid.js's own compressor and cache "like Headroom", researched first, and then for it to be on by default: "we need to turn it on by default so cupid.js not only smart it's actually help user reduce the token usages". That replaces the opt-in and the one-time offer of cycles 8 and 10. His other decisions stand: rules first, per-receiver must-keep lists, a model only ever picks lines, the full output is kept, Cupid's own output first.
+
+- **Outside evidence.** In independent tests Headroom raised Claude Code's cost (+7.7%, +44%, +48%) and RTK moved it between -5% and +8%, while both cut most of the visible text. About 80% of a bill is cache writes and reads, and one extra turn eats the saving. No delayed-deletion setup of 42 was cheaper once caching was priced in.
+- **Our own measurement: `tools/bench`.** The real Claude Code runs whole Cupid.js runs against a scripted model on localhost, so the prompts, tools, hooks and cache marks are real and nothing is paid. In a small run about 60% of the cost is Claude Code's own tools and start-up text, about 14% Cupid's skills, about 1% check output; with large failing tasks check output reaches about 24%. With Opus as Lead, Lead is about 95% of a small run.
+- **Built:** the cut view arrives in Work's packet (no Lead turn, no command); `cupid verdict check` ends with the next step; the packet says when the code files are as Work left them; helper JSON is one line for a role; the recap names what was kept out. SPEC 9.5 has the rules.
+- **Found while measuring:** the old Haiku line-picker started a whole session, about 25,000 tokens to save about 4,000, and turning compression on cost Lead a turn per retry: on, it could cost more than off. The read cache told a fresh Test it already had a file only an earlier Test had read. Both fixed.
+- **The loop limit moved with the shortcut.** `cupid verdict check` now hands out the step, so it counts it too (`counted_step`); otherwise a loop of verdicts would never pass through `cupid state next`.
+- **Dropped after measuring:** a fresh Lead per step (cycle 23). Lead's context grows from about 27,000 to 48,000 tokens in a run, and about 30,000 of it is start-up text a fresh session pays for again.
+- **Not proven here:** that a weak model fixes code as well from a cut view as from the full output. The bench's Work is a script that checks the lines it needs are there. That needs a real run.
+- **Loosenings:** none. Test still judges from raw evidence, and locks, seals, approvals and verdicts are untouched.
