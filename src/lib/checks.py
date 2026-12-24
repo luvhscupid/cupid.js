@@ -34,7 +34,8 @@ WORK_TEST = re.compile(r"(^|[\"'/\\ ])(tests?[/\\][\w./\\-]+|test_\w+\.(?:py|m?j
 def own_home(home: Path) -> dict:
     """An empty home for the app while it's tried, so it can't write into the user's own notes or settings. What's installed there is
     still found. (An app that asks Windows for %APPDATA% still gets the real one: programs and the Start menu live there.)"""
-    home.mkdir()
+    for place in ("Desktop", "Documents", "Downloads", "AppData/Local/Temp", "AppData/Roaming") if os.name == "nt" else (".",):
+        (home / place).mkdir(parents=True, exist_ok=True)  # Notepad crashes in a home without them
     real, env = Path.home(), {"HOME": str(home), "USERPROFILE": str(home)}
     for name, place in (("XAUTHORITY", ".Xauthority"), ("PYTHONUSERBASE", ".local"), ("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")):
         if name not in os.environ and (real / place).exists() and (name != "PYTHONUSERBASE" or os.name != "nt"):

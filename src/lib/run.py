@@ -239,7 +239,7 @@ class Run:
         common = Path(self.root, git(self.root, "rev-parse", "--git-common-dir"))
         ours = [a for a in (common / "worktrees").glob("*") if (a / "gitdir").is_file()
                 and self.folder.resolve() in Path((a / "gitdir").read_text(encoding="utf-8").strip()).resolve().parents]
-        for lock in [*(x for a in ours for x in a.glob("*.lock")), common / "refs" / "heads" / f"{branch}.lock"]:
+        for lock in [*(x for a in ours for x in a.glob("*lock*")), common / "refs" / "heads" / f"{branch}.lock"]:
             lock.unlink() if lock.is_file() else None
 
     def _lock(self) -> None:

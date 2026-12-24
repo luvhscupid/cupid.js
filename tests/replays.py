@@ -855,6 +855,9 @@ def a_lock_git_left_behind_doesnt_stop_it():
     p.go()
     p.not_landed("Work can't go on")
     (next((p.root / ".git" / "worktrees").glob("*")) / "index.lock").write_text("")
+    wt = next(p.root.glob(".cupid/runs/*/wt"))
+    (next((p.root / ".git" / "worktrees").glob("*")) / "locked").write_text("initializing")  # killed while git was making the copy
+    (wt / ".git").unlink()
     (p.root / ".git" / "refs" / "heads" / (p.record()["branch"] + ".lock")).write_text("")
     p.env["FAKE_SLIP"] = "none"
     p.go(yes="ok go on")
