@@ -984,7 +984,8 @@ def failed_tries(rd: Path, wt: Path) -> list[dict]:
                     and t.get("head") and is_ancestor(t["head"], x.get("head", ""), wt) for x in later)
         # only the user's own recorded answer to THIS try clears it: `decision try-N: user: <their reply>`, checked
         # against their messages like every quote. Lead's other notes, and a quote nobody could check, don't
-        answered = any(str(e.get("at", "")) > str(t.get("at", "")) and
+        # >=: the log keeps whole seconds, and a line naming try-N can't be older than try N itself
+        answered = any(str(e.get("at", "")) >= str(t.get("at", "")) and
                        re.match(rf"decision {re.escape(str(t.get('id')))}:\s*user:", str(e.get("step", "")), re.I) and
                        "[Lead's word" not in str(e.get("step", "")) for e in log)
         if not (fixed or answered):
