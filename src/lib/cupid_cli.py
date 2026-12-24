@@ -1778,7 +1778,8 @@ def unreported_try_commits(rd: Path, wt: Path, task: str) -> list[str]:
     out = []
     for ln in _git(["log", "--format=%H%x09%cI%x09%s", f"{base}..HEAD"], cwd=wt, check=False).splitlines():
         h, at, subj = (ln.split("\t", 2) + ["", ""])[:3]
-        when = _dt.datetime.fromisoformat(at).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at else ""
+        # Python 3.10's fromisoformat doesn't read a trailing Z
+        when = _dt.datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if at else ""
         if re.match(rf"{re.escape(task)} try\b", subj.strip()) and not claimed_by(h, claimed) and when >= since:
             out.append(h)
     return out
