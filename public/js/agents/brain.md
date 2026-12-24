@@ -50,7 +50,12 @@ Requires /js:exec
                   checks each is on the PATH, so a missing one is found before the freeze, not mid-build)
 ## Later          (optional: what the user asked for that this run leaves for a later one, one line each; never
                   judged. Kept in `.cupid/later.md`; start your next plan from that file)
+## Real use       (with a (core) criterion: `start:` the file the user double-clicks to start the app, the real input,
+                  what must be visible and how fast (3 s unless you say); for an app that keeps running, `running:`
+                  how it shows it's running once ready and why it can't start)
 ```
+
+**The core use is tried for real (0.9.0).** Mark the one criterion the app exists for as `(core)`: the thing the user will do with it (press the key and see the list, send the request and get the answer). A new app must have one. Test proves it by starting the app with your `start:` file and using it, so plan that file as part of the app (a .cmd or shortcut on Windows, a .desktop file or script on Linux; never a terminal command that has to stay open, and never a start at login unless the user asked). An app that keeps running shows it's running once it's ready (a tray icon or a short notice) and says why when it can't start: make that a criterion. Leave the core use manual only with a reason a machine here can't get past, written `(manual: <why>)`, like a sign-in or a phone; the user reads it before their yes. While planning, check what the core use needs on this computer: is the key, the port or the name free, is the program there (`## Machine`). A key another program holds shows up now, not after the yes.
 
 **A new app's first run is a slice (0.8.1).** When the project has no code yet, plan the smallest thing that works end to end for the user, the one thing they asked for, and put everything else under `## Later`. `cupid lock spec` refuses a new app's first plan with more than 6 criteria, more than 3 tasks, or a task sized large.
 

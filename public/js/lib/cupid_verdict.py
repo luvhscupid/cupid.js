@@ -246,6 +246,76 @@ def works_own_file_run(cmd: str, globs: list[str], repo: Path, base: str) -> lis
     return out
 
 
+MANUAL_MARK = re.compile(r"\(manual(?::\s*([^)]*))?\)", re.I)  # `(manual)` or, 0.9.0, `(manual: why)`
+CORE_MARK = re.compile(r"\(core\)", re.I)
+# 0.9.0: reasons that don't hold on a computer with a screen: Test can start the app, press the key and see the window
+SCREEN_REASON = re.compile(r"\b(screen|window|display|desktop|gui|visual|look|see|key|keyboard|hotkey|press|click|"
+                           r"mouse|tray|ui|interface|monitor|person|human|manual|by hand|live pc)\b", re.I)
+REAL_USE_SECONDS = 3  # a visible reaction within this, unless `## Real use` says otherwise
+
+
+def core_info(text: str) -> dict | None:
+    """The one criterion the app exists for, marked `(core)` in `## Acceptance` (0.9.0): its id, whether it's
+    manual, and the reason a machine can't try it. None when no line is marked."""
+    for ln in (spec_section(text, "Acceptance") or "").splitlines():
+        if CORE_MARK.search(ln):
+            ids = re.findall(r"\bC\d+\b", ln)
+            m = MANUAL_MARK.search(ln)
+            return {"id": ids[0] if ids else "", "manual": bool(m), "reason": ((m.group(1) or "").strip() if m else "")}
+    return None
+
+
+def core_problems(text: str, repo: Path) -> list[str]:
+    """0.9.0, after a PASS that said nothing about whether the app worked (win-picker: the core use was manual and
+    the checks covered two helper functions with fake data). A new app names its core use, a machine tries it for
+    real, and only a reason the user sees can leave it to them."""
+    acc = spec_section(text, "Acceptance") or ""
+    cores = [ln for ln in acc.splitlines() if CORE_MARK.search(ln)]
+    probs = []
+    if len(cores) > 1:
+        probs.append("more than one criterion is marked (core): mark only the one thing the app exists for")
+    core = core_info(text)
+    if core is None:
+        if new_app(repo):
+            probs.append("this is a new app: mark the one criterion it exists for as (core), the thing the user will "
+                         "do with it (press the key and see the list, send the request and get the answer). Test tries "
+                         "it for real, by running the app the way the setup step tells the user to")
+        return probs
+    if core["manual"]:
+        why = core["reason"]
+        if not why:
+            probs.append(f"{core['id']} (core) is manual with no reason: write `(manual: <why a machine can't try "
+                         "it>)`, like a sign-in, a phone or paid hardware. The user sees that reason before they "
+                         "approve the plan")
+        elif SCREEN_REASON.search(why):
+            probs.append(f"{core['id']} (core) is manual because \"{why[:80]}\", but this computer can start the app, "
+                         "press keys and see windows: Test tries it for real. Leave it manual only for what a machine "
+                         "here can't do (a sign-in, a phone, paid hardware)")
+        return probs
+    real = spec_section(text, "Real use")
+    if real is None or not real.strip():
+        probs.append(f"{core['id']} is the core use, so the spec needs a `## Real use` section: `start:` the file the "
+                     "user double-clicks to start it (part of the app, on the touch list), the real input (a key, a "
+                     f"click, a request) and what must be visible, within {REAL_USE_SECONDS} seconds unless it says "
+                     "otherwise")
+        return probs
+    if not real_use_start(text):
+        probs.append("`## Real use` needs a `start:` line: the file the user double-clicks to start the app (a .cmd or "
+                     "shortcut on Windows, a .desktop file or script on Linux), built and tried for real like the rest. "
+                     "A terminal command that has to stay open isn't a start")
+    if re.search(r"\b(background|tray|hotkey|hot key|keeps running|resident|daemon|service|listens)\b", real, re.I) \
+            and not re.search(r"^\s*[-*]?\s*running:\s*\S", real, re.I | re.M):
+        probs.append("this app keeps running in the background, so `## Real use` needs a `running:` line: how it shows "
+                     "it's running once it's ready (a tray icon, a short notice) and how it says why when it can't start")
+    return probs
+
+
+def real_use_start(text: str) -> str:
+    """The file the user double-clicks to start the app, from `## Real use` (0.9.0), or ''."""
+    m = re.search(r"^\s*[-*]?\s*start:\s*`?([^`\s]+)`?", spec_section(text, "Real use") or "", re.I | re.M)
+    return m.group(1).strip() if m else ""
+
+
 def spec_shape_problems(rd: Path) -> list[str]:
     """Rigid shape for Brain's output, so a spec with mistakes is caught with exact errors before anyone builds
     on it (the checked-steps rule). Every rule is mechanical: nothing here needs judgment."""
@@ -308,7 +378,7 @@ def spec_shape_problems(rd: Path) -> list[str]:
     if not tasks:
         probs.append("tasks.md has no `## T1 ...` task")
     acc = spec_section(text, "Acceptance") or ""
-    manual = {c for ln in acc.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    manual = {c for ln in acc.splitlines() if MANUAL_MARK.search(ln) for c in re.findall(r"\bC\d+\b", ln)}
     body = tf.read_text(encoding="utf-8")
     for task in tasks:
         sec = re.search(rf"^#+\s*{task}\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S).group(0)
@@ -339,7 +409,7 @@ def spec_shape_problems(rd: Path) -> list[str]:
             probs.append("this is a new app, and its first run is its smallest usable slice: the one thing the user "
                          "asked for working end to end. This plan has " + ", ".join(too) + ". Keep that one thing and "
                          "put the rest, one line each, under `## Later`; a later run builds it on top")
-    return probs + setup_problems(text) + machine_problems(text)
+    return probs + core_problems(text, repo) + setup_problems(text) + machine_problems(text)
 
 
 FIRST_SLICE = {"criteria": 6, "tasks": 3}  # PLACEHOLDERS: a new app's first run (0.8.1), to be measured on real runs
@@ -457,7 +527,8 @@ def load_checks(rd: Path) -> dict:
             raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
         if TRIVIAL_CHECK.match(c["run"]):
             raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
-        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {})})
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {}),
+                       **({"core": True} if c.get("core") else {})})
     if not any("run" in c for c in checks):
         raise ValueError("every check is manual: at least one criterion has to be a command")
     return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
@@ -538,9 +609,22 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
             + (f"; missing: {', '.join(missing)}" if missing else "") + (f"; not in the spec: {', '.join(extra)}" if extra else ""))
     # Only the spec the user approved decides what a person checks by eye; Test can't make a hard criterion manual.
     sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") or "" if (rd / "spec.md").exists() else ""
-    spec_manual = {c for ln in sec.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    spec_manual = {c for ln in sec.splitlines() if MANUAL_MARK.search(ln) for c in re.findall(r"\bC\d+\b", ln)}
     check_manual = {c["id"] for c in spec["checks"] if "manual" in c}
     run_checks = [c for c in spec["checks"] if "run" in c]
+    core = core_info((rd / "spec.md").read_text(encoding="utf-8")) if (rd / "spec.md").exists() else None
+    if core and not core["manual"]:  # 0.9.0: the core use is proven by running the real app, by Test's own script
+        cc = next((c for c in spec["checks"] if c["id"] == core["id"]), None)
+        if not cc or "run" not in cc or not cc.get("core") or cc.get("kind") == "keep":
+            die(f"{core['id']} is the core use: its check is Test's real-use script in accept/, locked with \"core\": true "
+                "(and \"screen\": true for a desktop app). It starts the app as the setup step tells the user, sends "
+                f"real input and needs a visible result within {REAL_USE_SECONDS} seconds (see skills/real-use/)")
+        start = real_use_start((rd / "spec.md").read_text(encoding="utf-8"))
+        named = " ".join([cc["run"]] + [f.read_text(encoding="utf-8", errors="replace")
+                                        for f in (rd / "accept").glob("*") if f.is_file() and f.name in cc["run"]])
+        if start and Path(start).name.lower() not in named.lower():  # the hand-over start is tried, not another way
+            die(f"{core['id']}'s real-use check never starts the app with {start}, the start the user will "
+                "double-click (`## Real use`). Start it that way, normal window, real input")
     for c in run_checks:  # 0.9.0: a check for new behaviour that runs a file Work writes lets Work judge itself (I4)
         if c.get("kind") == "keep":
             continue
@@ -2204,7 +2288,11 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
         problems.append("setup failed, so the checks below may fail for the wrong reason")
     results = {}
     screen = [c for c in spec["checks"] if c.get("screen")]
-    if screen and task == RUN_TASK and not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
+    frozen_core = (read_json(rd / "spec.lock", {}) or {}).get("core") or {}
+    covered = bool(screen) and not frozen_core.get("manual", True) and \
+        all(c.get("core") and c["id"] == frozen_core.get("id") for c in screen)  # 0.9.0: the plan's yes said so
+    if screen and task == RUN_TASK and not covered and \
+            not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
         die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
             "key is pressed. " + ("The question is recorded now. " if getattr(C._ARGS, "screen", False) else
                                   "First run cupid verdict run RUN --screen, which records the question. ")
@@ -2491,12 +2579,22 @@ def cmd_lock(a) -> int:
         items = spec_shape_problems(rd) + spec_item_problems(spec.read_text(encoding="utf-8"))
         if items:
             die("the spec isn't ready to freeze:\n- " + "\n- ".join(items))
+        core = core_info(spec.read_text(encoding="utf-8"))
         if not (a.approved or "").strip():  # the spec is the contract: the user's yes is recorded, like lock touch
-            die('freezing the spec needs the user\'s yes: cupid lock spec --approved "<their words>"', code=2)
+            say = ""
+            if core and core["manual"]:  # 0.9.0: the user sees, before their yes, that nobody will have tried it
+                say = (f' Put this in the question, in plain words: "I can\'t try {core["id"]} myself because '
+                       f'{core["reason"][:120]}; you\'d be the first to try it."')
+            elif core:  # 0.9.0: one yes for the plan and for the few seconds of their screen the real try takes
+                say = (f' Put this in the question: "When it\'s built, Test tries {core["id"]} for real: it starts the '
+                       'app and uses your screen for a few seconds, with no second question."')
+            die('freezing the spec needs the user\'s yes: cupid lock spec --approved "<their words>".' + say, code=2)
         lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
                 "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
                 "deps_sha256": sha256_file(rd / "deps.txt")}
         lock["approved"] = a.approved.strip()[:300]
+        if core:  # 0.9.0: what the user's yes covered: the real try on their screen, or nobody trying it before them
+            lock["core"] = core
 
         def freeze(m, s):
             # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)

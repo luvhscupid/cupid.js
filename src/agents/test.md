@@ -22,6 +22,8 @@ Lead tells you which pass to run.
 Read `spec.md` and `tasks.md`. If a read of the spec, the tasks or the checks comes back shortened (a note says it was cut, indexed or summarised), read it again whole, in parts if needed: they are the contract, and a cut copy misses criteria. For each acceptance criterion: is it checkable by a command you write in accept/? Contradictions? Missing edge cases? A criterion whose check is a test file Work writes (on the touch list) is a SPEC_GAP: Work's own tests never count (I4). If the spec is wrong or silent, write `verdict/spec-check.json` with verdict `SPEC_GAP` and what's missing, and stop. Otherwise reply `spec ok` with one line per criterion.
 
 ## Pass 2: lock
+
+**The core check (0.9.0).** When the spec has a `(core)` criterion that isn't manual, its check is your own script in accept/, locked with `"core": true` (and `"screen": true` for a desktop app). It starts the app with the spec's `start:` file and uses it for real: read `skills/real-use/SKILL.md` and the recipe for this computer before you write it. `cupid lock checks` refuses a core check without that flag or one that never starts the app with the `start:` file. A live try outside a check goes through `cupid state try --why "..." -- <command>`, never straight in Bash: every try counts, a failed one too.
 Turn each criterion into an executable check that runs from the worktree root (`.cupid/runs/<run>/wt/`; the checks themselves sit in `../accept/`, also in `$CUPID_ACCEPT_DIR`):
 - Write check files under `accept/` and `accept/checks.json`:
 ```json

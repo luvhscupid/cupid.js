@@ -6591,6 +6591,88 @@ class WorkOwnTestCheckTests(unittest.TestCase):
         self.assertEqual(works_own_file_run("python3 -m pytest other/test_x.py", g, repo, base), [])  # not Work's
 
 
+class RealUseTests(unittest.TestCase):
+    """0.9.0, after win-picker got a PASS and a merge and didn't work for the user: the core use is proven by running
+    the real app, a failed live try counts, and what nobody here could try is tried by the user before it lands."""
+
+    REAL = "none\n## Real use\nstart: src/add.py\nthe sum prints within 3 seconds\n"
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def freeze(self, acceptance, setup="none\n"):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        rd = self.p.run
+        self.p.write_spec(rd, acceptance=acceptance, setup=setup)
+        return rd, self.p.cupid("lock", "spec")
+
+    def test_a_core_use_left_manual_for_a_screen_reason_is_refused(self):
+        rd, r = self.freeze("C1 (core) (manual: needs a person to press the hotkey on the screen): add works")
+        self.assertIn("this computer can start the app", r.stderr)
+
+    def test_a_core_use_manual_for_a_real_reason_puts_it_in_the_question(self):
+        rd, r = self.freeze("C1 (core) (manual: needs a sign-in on the user's phone): add works\nC2: add(2, 3) == 5")
+        self.p.write_spec(rd, acceptance="C1 (core) (manual: needs a sign-in on the user's phone): add works\n"
+                          "C2: add(2, 3) == 5", tasks="## T1 fix add (medium)\nCriteria: C1, C2\n")
+        r = self.p.cupid("lock", "spec")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("you'd be the first to try it", r.stderr)
+        self.assertIn("needs a sign-in on the user's phone", r.stderr)
+
+    def test_a_core_use_needs_a_real_use_section_and_a_core_check(self):
+        rd, r = self.freeze("C1 (core): add(2, 3) == 5")
+        self.assertIn("## Real use", r.stderr)
+        rd2 = self.p.run
+        self.p.write_spec(rd2, acceptance="C1 (core): add(2, 3) == 5", setup=self.REAL)
+        r = self.p.cupid("lock", "spec")
+        self.assertIn("uses your screen for a few seconds", r.stderr)  # one yes for the plan and the real try
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.p.cupid("state", "worktree")
+        (rd2 / "accept" / "check_add.py").write_text("import sys; sys.path.insert(0, 'src')\nfrom add import add\n"
+                                                     "assert add(2, 3) == 5  # starts src/add.py\n")
+        (rd2 / "accept" / "checks.json").write_text(json.dumps([{"id": "C1", "run": "python3 ../accept/check_add.py"}]))
+        r = self.p.cupid("lock", "checks")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('"core": true', r.stderr)
+        (rd2 / "accept" / "checks.json").write_text(json.dumps(
+            [{"id": "C1", "run": "python3 ../accept/check_add.py", "core": True}]))
+        self.assertEqual(self.p.cupid("lock", "checks").returncode, 0)
+
+    def test_a_failed_live_try_blocks_the_merge_and_a_changed_script_doesnt_clear_it(self):
+        import cupid_cli
+        rd, wt = self.p.exec_run()
+        (rd / "accept" / "try.py").write_text("import sys; sys.exit(1)\n")
+        r = self.p.cupid("state", "try", "--why", "start the app", "--", "python3", "../accept/try.py")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(len(cupid_cli.failed_tries(rd, wt)), 1)
+        (rd / "accept" / "try.py").write_text("import sys; sys.exit(0)\n")  # the try changed until it passed
+        self.assertEqual(self.p.cupid("state", "try", "--", "python3", "../accept/try.py").returncode, 0)
+        probs = cupid_cli.merge_problems(self.p.root, rd)
+        self.assertTrue(any("live try of the app failed" in x for x in probs), probs)
+
+    def test_the_users_doesnt_work_goes_to_work_to_reproduce(self):
+        rd, wt = self.p.exec_run()
+        self.p.cupid("state", "step", "decision RUN: user: doesn't work: I pressed the key and nothing happened")
+        import cupid_cli
+        self.assertTrue(any("nothing happened" in x for x in cupid_cli.merge_problems(self.p.root, rd)))
+        meta = json.loads((rd / "run.json").read_text())
+        self.assertIn("nothing happened", meta["user_fail"]["words"])
+
+    def test_an_untried_core_use_is_never_merged_as_proven(self):
+        import cupid_cli
+        rd, r = self.freeze("C1 (core) (manual: needs a sign-in on the user's phone): add works\nC2: add(2, 3) == 5")
+        self.p.write_spec(rd, acceptance="C1 (core) (manual: needs a sign-in on the user's phone): add works\n"
+                          "C2: add(2, 3) == 5", tasks="## T1 fix add (medium)\nCriteria: C1, C2\n")
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.assertEqual(cupid_cli.core_untried(rd), "C1")
+        self.assertIn("C1 untried", cupid_cli.used_for_real(rd, {}) + cupid_cli.merge_question(rd, {}, [], "C1")
+                      .replace("couldn't try C1", "C1 untried"))
+        self.assertIn("Not used for real", cupid_cli.used_for_real(rd, {}))
+
+
 class TrustApprovalTests(unittest.TestCase):
     """0.9.0: trusting a folder is a recorded question and the user's later yes, never an unchecked --approved."""
 

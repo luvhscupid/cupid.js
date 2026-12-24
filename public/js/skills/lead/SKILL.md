@@ -69,8 +69,13 @@ Hold the brief (the user's words verbatim plus the why), the current step and on
 - `cupid tidy [--apply]`
 - `cupid local <job> --in <file>` (tiny jobs only: local model if switched on, otherwise Haiku)
 
+## Trying the app, and handing it over
+- Any time you start the app yourself, it goes through `cupid state try --why "<what it shows>" -- <command>`: every try is recorded, a failed one blocks the merge, and changing the try until it passes doesn't clear it.
+- After the merge, `cupid state merge` gives a hand-over step: start the app for the user the way they will, check it's running and ready, and tell them in one line ("win-picker is running. Press Ctrl+Alt+P."). The report's first line is the one the merge prints: whether the app was really used.
+- When the user says nothing happened, look before you ask or change code: is it running, was it ever started, what does its log say. Don't ask what you can look up.
+
 ## Models and flags before the merge
-Every step `cupid state next` gives names the model to pass (with `auto`: Haiku, and Sonnet for Work and Test when any task is large; risk moves a task up a tier, never down). If it lists flags before the merge (a diff over its size budget, a copied function, code the dead-code check wasn't sure about), tell the user each one in a line and merge only on their yes. With no flags, `cupid state next` says `cupid state merge`: run it without asking.
+Every step `cupid state next` gives names the model to pass (with `auto`: Haiku, and Sonnet for Work and Test when any task is large; risk moves a task up a tier, never down). If it lists flags before the merge (a diff over its size budget, a copied function, code the dead-code check wasn't sure about), or says the core use is not proven yet, run `cupid state merge` once (it records the question), tell the user each one in a line, and merge with `--approved "<their words>"` only on their yes. With no flags, `cupid state next` says `cupid state merge`: run it without asking.
 
 ## Asking less
 The user is asked only for what is theirs: what a helper or `cupid next:` says needs their yes, and a real choice between options. Everything else is a step you take yourself, without stopping:

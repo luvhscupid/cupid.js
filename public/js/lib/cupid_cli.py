@@ -906,6 +906,83 @@ def spec_gap_open(rd: Path) -> str | None:
     return "; ".join(str(m) for m in missed)[:200] if isinstance(missed, list) else str(missed)[:200]
 
 
+def frozen_core(rd: Path) -> dict:
+    """The core criterion the user's freeze covered (0.9.0), {} when the plan has none."""
+    return (read_json(rd / "spec.lock", {}) or {}).get("core") or {}
+
+
+def core_untried(rd: Path) -> str:
+    """0.9.0: the core use nobody here could try (a manual core criterion), so the run can't land as proven: the user
+    tries it first. Returns the criterion id, or ''."""
+    c = frozen_core(rd)
+    return c.get("id", "") if c.get("manual") else ""
+
+
+def live_tries(rd: Path) -> list[dict]:
+    """The live tries recorded in run.json (0.9.0); their output is in evidence/tries/, which only the helper writes."""
+    return [t for t in run_meta(rd).get("live_tries") or [] if isinstance(t, dict)]
+
+
+TRY_TIMEOUT = 120
+
+
+def state_try(root: Path, rd: Path, a) -> int:
+    """`cupid state try --why "<what it shows>" -- <command>` (0.9.0): one live try of the app by Lead or Test,
+    run in the run's worktree and recorded whatever it shows: the command, its exit, its output and the hash of
+    every script it names. A failed try blocks the merge until Work's next commit passes the same try, or the user
+    decides. Never edit a try and run it again to replace a fail: that's a new try, and the fail still counts."""
+    cmd = " ".join(x for x in [a.slug, *(a.text or [])] if x).strip()
+    if not cmd:
+        die('give the command: cupid state try --why "<what it shows>" -- <command>', 2)
+    meta = run_meta(rd)
+    wt = rd / "wt" if (rd / "wt").is_dir() else (root if meta.get("merged") else None)  # after the merge: the hand-over
+    if wt is None:
+        die("no worktree yet: live tries run on the run's own copy of the code (cupid state worktree)")
+    n = len(meta.get("live_tries") or []) + 1
+    out_file = rd / "evidence" / "tries" / f"try-{n}.out"
+    res = run_cmd(cmd, wt, rd, TRY_TIMEOUT, out_file)
+    scripts = {}
+    for tok in re.findall(r"[\w.\-/\\:]+\.(?:py|ps1|psm1|sh|bash|js|mjs|cjs|ts|bat|cmd|lua)\b", cmd, flags=re.I):
+        for base in (wt, rd):
+            f = (base / tok) if not Path(tok).is_absolute() else Path(tok)
+            if f.is_file():
+                scripts[tok] = sha256_file(f)
+                break
+    rec = {"id": f"try-{n}", "at": now(), "cmd": cmd, "why": (a.reason or "")[:200], "role": a.role or "lead",
+           "exit": res["exit"], "seconds": res["seconds"], "output": f"evidence/tries/{out_file.name}",
+           "output_sha256": res["output_sha256"], "scripts": scripts,
+           "head": _git(["rev-parse", "HEAD"], cwd=wt, check=False)}
+
+    def add(m):
+        m.setdefault("live_tries", []).append(rec)
+        add_log(m, f"live try {n}: exit {res['exit']} ({cmd[:80]})")
+    update_json(rd / "run.json", add)
+    out({**rec, "tail": res["tail"][-12:],
+         "note": "recorded. A failed try blocks the merge until Work fixes the code and the same try passes on the "
+                 "new commit, or the user decides" if res["exit"] != 0 else "recorded"})
+    return 0 if res["exit"] == 0 else 1
+
+
+def failed_tries(rd: Path, wt: Path) -> list[dict]:
+    """0.9.0: live tries of the app (cupid state try) that failed and still count. A fail is cleared only by a later
+    passing try with the same scripts after a newer Work commit, or by the user's answer after it. A try that passes
+    only after its script changed is a new try, never a replacement: the fail stands."""
+    tries = live_tries(rd)
+    log = [e for e in run_meta(rd).get("log") or [] if isinstance(e, dict)]
+    out = []
+    for i, t in enumerate(tries):
+        if t.get("exit") == 0:
+            continue
+        later = tries[i + 1:]
+        fixed = any(x.get("exit") == 0 and x.get("scripts") == t.get("scripts") and x.get("head") != t.get("head")
+                    and t.get("head") and is_ancestor(t["head"], x.get("head", ""), wt) for x in later)
+        answered = any(str(e.get("step", "")).startswith("decision") and str(e.get("at", "")) > str(t.get("at", ""))
+                       for e in log)
+        if not (fixed or answered):
+            out.append(t)
+    return out
+
+
 def run_flags(rd: Path) -> list[str]:
     """Flags (not failures) shown to the user before the merge: each task's and the run verdict's latest evidence
     flags (a diff over its budget, code a check couldn't read, names kept on Work's word) and any `left_to_do` a
@@ -1427,6 +1504,16 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "verdict: cupid verdict run RUN)" + screen + alerts, [])
         return (f"every task passed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + screen + alerts, r("accept/checks.json"))
+    uf = meta.get("user_fail") or {}
+    if uf and uf.get("head") == head:  # 0.9.0: the user tried it and it didn't work; nothing changed since
+        cid = frozen_core(rd).get("id", "")
+        task = next((t for t, cs in task_criteria(rd).items() if cid in cs), (task_ids(rd) or ["T1"])[0])
+        try:
+            write_text_atomic(rd / "user-fail.md", f"# What the user saw\n\n{uf.get('words', '')}\n")
+        except OSError:
+            pass
+        return work_packet(task, counted_fails(rd, task), "user-fail.md (the user tried the app and this is what "
+                           "they saw: first reproduce it, then fix the code; don't change a check)", run_try(rd, task) + 1)
     rchk = check_verdict(lv[RUN_TASK], rd, root)
     if rchk["status"] == "invalid" and not work_since:  # 0.8.2: a refused run PASS goes to whoever can fix it
         return refused(RUN_TASK, lv[RUN_TASK], rchk["reasons"])
@@ -1438,7 +1525,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     problems = merge_problems(root, rd)
     if problems:
         return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
-    flags = run_flags(rd)
+    flags, untried = run_flags(rd), core_untried(rd)
+    if untried:  # 0.9.0: nobody here could try the core use, so the user does, before anything lands as proven
+        return ("before the merge, run cupid state merge once (it records the question and refuses), then: "
+                + merge_question(rd, meta, flags, untried) + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     if flags:
         return ("before the merge, run cupid state merge once (it records the question and refuses), tell the user "
                 "these flags and ask: " + "; ".join(flags[:4]) + '. On their yes: cupid state merge --approved '
@@ -2306,6 +2396,10 @@ def cmd_state(a) -> int:
         return 0
     if sub == "doubt":  # 0.9.0: Lead questions a PASS; next sends a fresh Test once, then the user decides
         return state_doubt(root, rd, a)
+    if sub == "try":  # 0.9.0: a live try of the app, recorded whatever it shows
+        if not rd:
+            die("no active run")
+        return state_try(root, rd, a)
     if sub == "later":  # 0.8.1: an idea for a later run, kept where the next plan starts (cupid state later add ...)
         f = cupid_dir(root) / "later.md"
         if a.slug == "add":
@@ -2352,9 +2446,15 @@ def cmd_state(a) -> int:
         die("no active run (start one with: cupid state init <slug> --mode think|exec)")
     meta = run_meta(rd)
     if sub == "step":
+        said = re.match(r"decision RUN: user: (?:it )?(?:doesn't|does not|didn't|did not) work:?\s*(.*)$",
+                        " ".join(a.text), flags=re.I | re.S)
+
         def stepped(m):
             m["step"] = " ".join(a.text)
             add_log(m, m["step"])
+            if said:  # 0.9.0: what the user saw goes to Work as the failure to reproduce, with no new plan
+                m["user_fail"] = {"at": now(), "words": said.group(1).strip()[:600],
+                                  "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
         update_json(rd / "run.json", stepped)
     elif sub == "end":
         def ended(m):
@@ -3094,6 +3194,14 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
         r = check_verdict(lv[RUN_TASK], rd, root, pair)
         if r["status"] != "valid" or r["verdict"] != "PASS":
             problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
+    for t in failed_tries(rd, rd / "wt"):  # 0.9.0: a failed live try of the app counts, whatever came after it
+        problems.append(f"a live try of the app failed ({t.get('id')}: `{str(t.get('cmd'))[:80]}`, exit {t.get('exit')}) "
+                        "and nothing has cleared it: Work fixes the code and the same try passes on the new commit, or "
+                        "the user decides (a try that passes only after its script changed doesn't clear it)")
+    uf = meta.get("user_fail") or {}
+    if uf and uf.get("head") == _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False):
+        problems.append(f"the user tried the app and it didn't work (\"{str(uf.get('words'))[:120]}\"); nothing changed "
+                        "since, so Work reproduces it first and fixes it")
     if not meta.get("branch"):
         problems.append("no worktree branch to merge")
         return problems
@@ -3133,10 +3241,9 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         if problems:
             out({"merged": False, "problems": problems})
             return 1
-        flags = run_flags(rd)
-        if flags and not (getattr(_ARGS, "approved", None) or "").strip():  # 0.9.0: asked, and now enforced
-            die("the run has flags for the user, so the merge waits for their yes: tell them, in a few lines, "
-                + "; ".join(flags[:4]) + ', then on their yes: cupid state merge --approved "<their words>"', 2)
+        flags, untried = run_flags(rd), core_untried(rd)
+        if (flags or untried) and not (getattr(_ARGS, "approved", None) or "").strip():  # 0.9.0: asked, enforced
+            die(merge_question(rd, meta, flags, untried), 2)
         before = _git(["rev-parse", "HEAD"], cwd=root)
         _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
               f"cupid: merge run {meta['id']}"], cwd=root)
@@ -3148,10 +3255,51 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     sizes = task_sizes(rd)
     if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
         done["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
+    used = used_for_real(rd, ev)
+    done["used_for_real"] = used
     update_json(rd / "run.json", lambda m: m.update(done))
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
-    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches})
+    res = {"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches,
+           "first_line_of_your_report": used}
+    start = real_use_start((rd / "spec.md").read_text(encoding="utf-8")) if (rd / "spec.md").exists() else ""
+    if start:  # 0.9.0: done means the user has it running (the plan's question said Lead would start it)
+        res["hand_over"] = (f"start it for the user now, the way they will: cupid state try --why \"hand-over\" -- "
+                            f"{start}. Check it's running and ready (the process, its notice or window, its log), then "
+                            "tell them in one line, like \"<app> is running. Press <key>.\" If it isn't running, say "
+                            "so and why, and don't call the run done")
+    out(res)
     return 0 if matches else 1
+
+
+def used_for_real(rd: Path, ev: dict) -> str:
+    """0.9.0: the report's first line says whether the app was really used, never only that checks passed."""
+    core = frozen_core(rd)
+    if not core:
+        return "No core use to try (a fix or a library): the checks passed."
+    if core.get("manual"):
+        return (f"Not used for real by Cupid: you tried {core['id']} yourself and said it works "
+                f"({core.get('reason', '')[:80]} kept a machine from trying it).")
+    r = (ev.get("checks") or {}).get(core["id"]) or {}
+    if r.get("exit") == 0:
+        return f"Used for real: yes. Test started the app and {core['id']}, the core use, worked on your screen."
+    return f"Not used for real: {core['id']}'s real try didn't pass, so this merge rests on the other checks only."
+
+
+def merge_question(rd: Path, meta: dict, flags: list[str], untried: str) -> str:
+    """The one question before a merge that needs the user (0.9.0), with what they need to answer it."""
+    parts = []
+    if untried:
+        core = frozen_core(rd)
+        wt = (rd / "wt").as_posix()
+        parts.append(f"not proven yet: Cupid couldn't try {untried} itself ({core.get('reason', '')[:100]}), so the "
+                     f"user is the first to try it. Ask them to try it from the run's copy ({wt}, branch "
+                     f"{meta.get('branch', '')}), started the way the setup step says. If it works, they say so. If it "
+                     f"doesn't: cupid state step \"decision RUN: user: doesn't work: <exactly what they saw>\", and Work "
+                     "starts by reproducing that")
+    if flags:
+        parts.append("tell the user these flags in a few lines: " + "; ".join(flags[:4]))
+    return ("the merge waits for the user's yes (the question is recorded now). " + " ".join(parts)
+            + '. On their yes: cupid state merge --approved "<their words>"')
 
 
 def state_rollback(root: Path, a) -> int:
@@ -3444,6 +3592,8 @@ from cupid_verdict import (  # noqa: E402,F401
     setup_problems,
     SECRET_LIKE,
     acceptance_ids,
+    core_info,
+    real_use_start,
     spec_shape_problems,
     accept_entries,
     load_checks,
@@ -3761,9 +3911,12 @@ def approval_action(a) -> str | None:
         try:
             rd = active_run(project_root())
             flags = run_flags(rd) if rd else []
+            untried = core_untried(rd) if rd else ""
         except Exception:
-            flags = []
-        return f"state merge (flags {_fp(flags)[:8]})" if flags else None
+            flags, untried = [], ""
+        parts = ([f"{untried} untried, the user tries it"] if untried else []) + \
+            ([f"flags {_fp(flags)[:8]}"] if flags else [])
+        return f"state merge ({', '.join(parts)})" if parts else None
     if cmd == "state" and sub == "trust" and getattr(a, "slug", None) == "add" and a.text:
         # 0.9.0: trusting a folder is a question and the user's later yes, like every other approval
         return "state trust add " + str(Path(a.text[0]).expanduser().resolve()).replace("\\", "/")
@@ -4008,7 +4161,7 @@ def main(argv=None) -> int:
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
-                                              "compare", "setup", "later", "doubt"])
+                                              "compare", "setup", "later", "doubt", "try"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -4016,6 +4169,7 @@ def main(argv=None) -> int:
     s.add_argument("--from", dest="from_run", help="start a new run from an earlier run's passed work (0.8.1)")
     s.add_argument("--status", default="stopped")
     s.add_argument("--reason")
+    s.add_argument("--why", dest="reason", help="try: what the live try shows")
     s.add_argument("--note", help="setup done: what Claude did for its step, no secret in it")
     s.add_argument("--review")
     s.add_argument("--backlog")
