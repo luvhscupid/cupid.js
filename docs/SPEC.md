@@ -275,7 +275,7 @@ The sections, in order:
  ]}
 ```
 - Checks run from the worktree root; the check files are in `../accept/` (also `$CUPID_ACCEPT_DIR`).
-- `setup` installs the project's own dependencies in the fresh worktree (a worktree has no `node_modules` or `.venv`). It re-runs only when a dependency manifest changes.
+- `setup` installs the project's own dependencies in the fresh worktree (a worktree has no `node_modules` or `.venv`). It re-runs only when a dependency manifest changes. Nothing it starts outlives it (0.9.1): each setup command, check and live try runs in its own process group (a job object on Windows), and the helper stops the group when the command's shell ends, so a server from one try can't answer the next try's check.
 - `change`: new behaviour. Must fail on the base tree and pass after. `keep`: behaviour that must not break. Must pass on both.
 - `manual`: what no command can check. Declared at lock time with the reason; a verdict can't invent one later. Lead lists every manual criterion in the summary as "needs your eyes".
 - At least one criterion must be a command.

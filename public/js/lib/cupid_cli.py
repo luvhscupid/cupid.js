@@ -608,6 +608,67 @@ _PYCACHE: Path | None = None
 SCREEN_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR")  # 0.9.0: a screen check sees the screen
 
 
+def _job_for(proc) -> object:
+    """Windows (0.9.1): a job object holding the command and everything it starts, so all of it can be stopped.
+    None elsewhere, or when Windows won't give one (then _stop_group falls back to taskkill /T)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        handle = k32.OpenProcess(0x0001 | 0x0100, False, proc.pid)  # PROCESS_TERMINATE | PROCESS_SET_QUOTA
+        ok = bool(handle) and k32.AssignProcessToJobObject(job, handle)
+        if handle:
+            k32.CloseHandle(handle)
+        if not ok:
+            k32.CloseHandle(job)
+            return None
+        return job
+    except Exception:
+        return None
+
+
+def _stop_group(proc, job) -> None:
+    """Stop the command and whatever it left running (0.9.1): its process group, or on Windows its job object.
+    Never the app the hand-over started for the user: that one isn't run through here."""
+    if os.name == "nt":
+        stopped = False
+        if job:
+            try:
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                stopped = bool(k32.TerminateJobObject(job, 1))
+                k32.CloseHandle(job)
+            except Exception:
+                stopped = False
+        if not stopped:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        import signal
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                break
+            deadline = time.time() + 1.0
+            while time.time() < deadline:
+                try:
+                    os.killpg(proc.pid, 0)
+                except OSError:
+                    break
+                time.sleep(0.05)
+            else:
+                continue
+            break
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path, screen: bool = False) -> dict:
     """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -621,14 +682,32 @@ def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path, scree
         env.update({k: os.environ[k] for k in SCREEN_ENV if os.environ.get(k)})
     start = _dt.datetime.now()
     bash = check_shell()
-    try:
-        if bash:  # Windows: run checks in Git Bash, the shell Test writes them for (cmd.exe reads them differently)
-            r = subprocess.run([bash, "-c", cmd], cwd=str(cwd), env=env, capture_output=True, timeout=timeout)
+    # 0.9.1 (the full review, 6): output goes to files, not pipes, so a server the command left behind can't hold
+    # the pipe open and turn a passed check into a timeout; and everything the command started is stopped when its
+    # shell ends, so a server from one try can't answer the next try's check for code it never ran
+    o_path, e_path = out_file.with_name(out_file.name + ".stdout"), out_file.with_name(out_file.name + ".stderr")
+    with open(o_path, "wb") as fo, open(e_path, "wb") as fe:
+        args = [bash, "-c", cmd] if bash else cmd  # Windows: Git Bash, the shell Test writes checks for
+        kw = dict(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, shell=not bash)
+        if os.name == "nt":
+            proc = subprocess.Popen(args, creationflags=0x00000200, **kw)  # CREATE_NEW_PROCESS_GROUP
         else:
-            r = subprocess.run(cmd, shell=True, cwd=str(cwd), env=env, capture_output=True, timeout=timeout)
-        raw, code = r.stdout + (b"\n--- stderr ---\n" + r.stderr if r.stderr else b""), r.returncode
-    except subprocess.TimeoutExpired as e:
-        raw, code = (e.stdout or b"") + b"\n--- timed out ---\n", "timeout"
+            proc = subprocess.Popen(args, start_new_session=True, **kw)  # its own process group
+        job = _job_for(proc)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        _stop_group(proc, job)
+    raw_o, raw_e = o_path.read_bytes(), e_path.read_bytes()
+    for f in (o_path, e_path):
+        try:
+            f.unlink()
+        except OSError:  # Windows: something that outlived the stop still holds it; tidy takes it later
+            pass
+    raw = raw_o + (b"\n--- stderr ---\n" + raw_e if raw_e else b"")
+    if code == "timeout":
+        raw += b"\n--- timed out ---\n"
     out_file.write_bytes(raw)
     tail = raw.decode("utf-8", errors="replace").splitlines()[-TAIL_LINES:]
     return {"run": cmd, "exit": code, "shell": bash or "sh", "seconds": round((_dt.datetime.now() - start).total_seconds(), 2),

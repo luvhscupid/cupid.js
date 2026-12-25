@@ -3365,6 +3365,26 @@ class Fixes061Tests(unittest.TestCase):
         self.assertFalse(d.exists())  # in the trash, never deleted
         self.assertTrue(json.loads(r.stdout)["folder_in_trash"])
 
+    def test_what_a_command_leaves_running_is_stopped_and_doesnt_hold_its_output(self):
+        """0.9.1 (the full review, 6): a background process a check started can't hold the output open (a passing
+        check isn't a timeout) and doesn't outlive the check."""
+        import cupid_cli
+        out = self.p.tmp / "ev" / "c1.out"
+        marker = self.p.tmp / "alive.txt"
+        script = self.p.tmp / "lingering.py"
+        script.write_text("import time, pathlib\nwhile True:\n    pathlib.Path(%r).write_text('x')\n    time.sleep(0.1)\n"
+                          % str(marker))
+        cmd = f'"{sys.executable}" "{script.as_posix()}" & echo started'
+        with mock.patch.dict(os.environ, self.p.env):
+            r = cupid_cli.run_cmd(cmd, self.p.root, self.p.tmp, 20, out)
+        self.assertEqual(r["exit"], 0, r)
+        self.assertLess(r["seconds"], 15)
+        self.assertIn("started", out.read_text())
+        time.sleep(1)
+        marker.unlink(missing_ok=True)
+        time.sleep(1)
+        self.assertFalse(marker.exists(), "the background process outlived the check")
+
     def test_yes_fix_it_is_no_merge_and_an_unproven_widening_is_taken_back(self):
         """0.9.1: "yes, fix it" to "Merge it although try-1 failed?" isn't a yes; after a lost record, the paths
         `lock touch` added come out of touch.txt (so they're asked about again), and a real hand edit stays one."""
