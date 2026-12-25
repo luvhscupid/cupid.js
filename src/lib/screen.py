@@ -25,6 +25,9 @@ if WINDOWS:
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.GetProcessId.argtypes = [wintypes.HANDLE]
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
@@ -287,7 +290,8 @@ def start(file: Path, app_id: str, log: Path, minimized: bool = False) -> int:
         info.size = ctypes.sizeof(info)
         if not shell32.ShellExecuteExW(ctypes.byref(info)):
             raise OSError(f"Windows couldn't open {file.name}: {ctypes.FormatError()}")
-        return kernel32.GetProcessId(wintypes.HANDLE(info.process)) if info.process else 0
+        # its handle stays open: as long as we live, nobody else gets the number
+        return ours(kernel32.GetProcessId(info.process)) if info.process else 0
     command = [str(file)] if os.access(file, os.X_OK) else ["bash", str(file)]
     if file.suffix == ".desktop":
         line = next((ln[5:] for ln in file.read_text(encoding="utf-8").splitlines() if ln.startswith("Exec=")), "")
@@ -305,6 +309,7 @@ def last_words(file: Path) -> str:
         return ""
     with tempfile.TemporaryFile() as out:
         p, pids = subprocess.Popen(["cmd", "/c", str(file)], cwd=file.parent, stdin=subprocess.DEVNULL, stdout=out, stderr=out, **NO_CONSOLE), set()
+        ours(p.pid)
         end = time.monotonic() + 6
         while p.poll() is None and time.monotonic() < end:
             pids |= processes_of("", {p.pid})
@@ -334,11 +339,43 @@ def processes_of(app_id: str, known: set[int]) -> set[int]:
         parents[entry.pid] = entry.parent
         more = kernel32.Process32NextW(wintypes.HANDLE(snapshot), ctypes.byref(entry))
     kernel32.CloseHandle(wintypes.HANDLE(snapshot))
-    before = 0
-    while len(known) != before:
-        before = len(known)
-        known |= {pid for pid, parent in parents.items() if parent in known and pid}
-    return known & set(parents)
+    for pid in known:
+        ours(pid) if pid not in BORN else None
+    family = _family({p: BORN[p] for p in known}, parents, born)
+    BORN.update(family)
+    known |= set(family)
+    return set(family)
+
+
+BORN: dict[int, int] = {}  # Windows: the processes that are ours by number, and when each began
+
+
+def ours(pid: int) -> int:
+    """Windows gives a number to another process once the first one is gone, so ours is a number and a beginning. When it can't be
+    told any more, only what begins from now on can come from it."""
+    BORN[pid] = born(pid) or int((time.time() + 11_644_473_600) * 10**7)
+    return pid
+
+
+def _family(known: dict[int, int], parents: dict[int, int], born) -> dict[int, int]:
+    """Of the living processes {number: its parent's number}, those that are known and what they started, each with its beginning.
+    A process keeps its parent's number for good. So an old one can seem to come from ours, when ours got the number of its parent."""
+    found, tree = {}, dict(known)
+    grown = True
+    while grown:
+        grown = False
+        for pid, parent in parents.items():
+            if pid in found or not pid:
+                continue
+            began = born(pid) if pid in known or parent in tree else 0
+            if pid in known and began == known[pid]:
+                found[pid] = began
+            elif parent in tree and began >= tree[parent] > 0:  # not older than its parent
+                now = born(parent) if parent in parents else 0  # another process may have the parent's number by now, and it's that one's
+                if not now or now == tree[parent] or began < now:
+                    found[pid] = tree[pid] = began
+                    grown = True
+    return found
 
 
 class Fence:
@@ -415,7 +452,7 @@ def serving(url: str) -> set[int]:
         return set()
     lines = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", **NO_CONSOLE).stdout.splitlines()
     # local address, foreign address with port 0 when it listens (the word for that is translated), ..., the process
-    return {int(c[-1]) for c in map(str.split, lines) if len(c) > 3 and c[1].endswith(":" + port.group(1)) and c[2].endswith(":0") and c[-1].isdigit()}
+    return {ours(int(c[-1])) for c in map(str.split, lines) if len(c) > 3 and c[1].endswith(":" + port.group(1)) and c[2].endswith(":0") and c[-1].isdigit()}
 
 
 def program(pid: int) -> str:
@@ -434,15 +471,26 @@ def program(pid: int) -> str:
 
 
 def kill(pids: set[int]) -> None:
+    """These and, on Windows, what they started. Not with `taskkill /T`: nothing says it looks further than the numbers."""
+    for _ in range(5 if WINDOWS else 0):  # one that ends may have started another
+        left = processes_of("", set(pids))
+        for pid in left:
+            handle = kernel32.OpenProcess(0x101001, False, pid)  # end it, wait for it, and ask when it began
+            if handle:
+                if born(pid) == BORN[pid]:
+                    kernel32.TerminateProcess(handle, 1)
+                    kernel32.WaitForSingleObject(handle, 3000)
+                kernel32.CloseHandle(handle)
+        if not left:
+            return
+    if WINDOWS:
+        return
     for pid in pids:
-        if WINDOWS:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, **NO_CONSOLE)
-        else:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
-    if pids and not WINDOWS:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    if pids:
         time.sleep(0.3)
         for pid in pids:
             try:

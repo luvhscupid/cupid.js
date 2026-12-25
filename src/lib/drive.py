@@ -134,7 +134,7 @@ class App:
         self.pids |= screen.processes_of(self.id, self.pids)
         App.started |= self.pids
         if screen.WINDOWS:  # a check that's cut off can't close its app: the program does it, from this list
-            (Path(os.environ["CUPID_OUT"]) / f"{self.id}.pids").write_text(" ".join(map(str, self.pids)))
+            (Path(os.environ["CUPID_OUT"]) / f"{self.id}.pids").write_text(" ".join(f"{p}:{screen.BORN.get(p, 0)}" for p in self.pids))
         return self.pids
 
     def picture(self):

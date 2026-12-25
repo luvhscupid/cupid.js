@@ -63,7 +63,7 @@ def environment(longest: int) -> dict:
 def kill_tree(p: subprocess.Popen) -> None:
     if p.poll() is None:
         if WINDOWS:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
+            screen.kill({screen.ours(p.pid)})
         else:
             try:
                 os.killpg(p.pid, signal.SIGTERM)

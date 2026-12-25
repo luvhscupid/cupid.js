@@ -106,6 +106,21 @@ def one_check_doesnt_see_what_another_typed():
     assert not (tree / "notes.txt").exists()
 
 
+def a_program_with_a_number_we_had_stays_open():
+    if not WINDOWS:
+        return "only Windows goes by numbers"
+    mine, other = other_window("ours"), other_window("bystander")
+    try:
+        screen.ours(mine.pid)
+        screen.BORN[os.getpid()] = screen.born(os.getpid()) - 10**7  # as if our app had this process's number once, before it began
+        assert screen.processes_of("", {os.getpid()}) == set(), "what another program started counts as ours"
+        screen.kill({os.getpid(), mine.pid})
+        assert mine.poll() is not None and other.poll() is None, (mine.poll(), other.poll())
+    finally:
+        mine.kill()
+        other.kill()
+
+
 def no_key_reaches_another_program():
     other = other_window("bank")
     wid = next(w for w, (_, t) in screen.windows().items() if t == "bank")

@@ -646,7 +646,7 @@ class Run:
         """The copy an earlier run started for the user would hold the shortcut or the port."""
         old = self.rec.get("app") or {}
         if old.get("id"):
-            still = {p for p, born in zip(old["pids"], old["born"]) if screen.born(p) == born}  # not another program with its number
+            still = {screen.ours(p) for p, born in zip(old["pids"], old["born"]) if screen.born(p) == born}  # not another program with its number
             running = screen.processes_of(old["id"], still)
             self.say("closing your running copy of the app: it would answer in place of the new one") if running else None
             screen.kill(running)
@@ -680,7 +680,7 @@ class Run:
             seen = screen.ready(self.plan["running"], self.root, before=before)
             time.sleep(0.1)
         if seen and title:
-            pids |= {p for w, (p, t) in screen.windows().items() if w not in before and title in t.lower()}
+            pids |= {screen.ours(p) for w, (p, t) in screen.windows().items() if w not in before and title in t.lower()}
         if seen and self.plan["running"].get("url"):
             pids |= screen.serving(self.plan["running"]["url"])
         pids = sorted(screen.processes_of(app_id, pids))

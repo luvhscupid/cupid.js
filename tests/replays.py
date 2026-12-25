@@ -290,6 +290,19 @@ def only_the_users_own_words_raise_the_limit():
     assert p.record()["limit"] == 5.25 and p.calls("work")[-1]["budget"] > 3, p.record()
 
 
+@covers()
+def a_stranger_with_a_number_we_had_isnt_closed():
+    """Windows: numbers are handed out again, and a process keeps the number of a parent that's long gone."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
+    from screen import _family
+    began = {500: 1000, 501: 1010, 502: 1020, 70: 5, 71: 900, 601: 5005}
+    desktop = {70: 500, 71: 70}  # began long before, under a parent that had our app's number
+    assert set(_family({500: 1000}, {500: 1, 501: 500, 502: 501, **desktop}, began.get)) == {500, 501, 502}
+    assert set(_family({500: 1000}, {501: 500, 502: 501, **desktop}, began.get)) == {501, 502}, "the launcher is gone, its children are ours"
+    later = {**began, 500: 5000}  # the launcher is gone and its number belongs to somebody else, who started 601
+    assert set(_family({500: 1000}, {500: 1, 501: 500, 502: 501, 601: 500, **desktop}, later.get)) == {501, 502}
+
+
 @covers("a_killed_role_costs_nothing")
 def a_role_thats_cut_off_is_counted():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))

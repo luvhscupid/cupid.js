@@ -176,7 +176,11 @@ class Checks:
                 in_time = wait_for(p, SECONDS, tick)
             finally:  # a check that's cut off can't close the app it started
                 left = out / f"{app}.pids"  # only on Windows
-                screen.kill(screen.processes_of(app, set(map(int, left.read_text().split())) if left.is_file() else set()))
+                for one in left.read_text().split() if left.is_file() else ():
+                    pid, born = map(int, one.split(":"))
+                    screen.BORN[pid] = born
+                    screen.kill({pid})
+                screen.kill(screen.processes_of(app, set())) if os.name != "nt" else None
                 fence.clear()
         text = log.read_text(encoding="utf-8", errors="replace") + ("" if in_time else f"\nstopped after {SECONDS} s")
         return {"ok": in_time and p.returncode == 0, "log": str(log),
