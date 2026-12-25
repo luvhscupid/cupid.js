@@ -114,7 +114,8 @@ app = drive.start(); app.window("box")
 {f"import screen, time; screen.to_front({wid}); time.sleep(.5)" if WINDOWS else f'subprocess.run(["xdot" + "ool", "windowactivate", "--sync", "{wid}"])'}
 app.type("secret"); app.keys("enter")''')
     other.kill()
-    heard = other.stdout.read()
+    # '??' is the key nobody uses, which to_front presses so that Windows lets it choose the window (screen.py). It types nothing.
+    heard = [k for k in other.stdout.read().split() if k not in ('??', b'??')]
     assert not ok and '"bank" is in front, not the app' in said and not heard, f"{said}\nbank heard: {heard!r}"
 
 
