@@ -1465,9 +1465,14 @@ class CodannaConnectorTests(unittest.TestCase):
         exe = str(SRC / "server" / ("codanna-mcp.cmd" if os.name == "nt" else "codanna-mcp"))
         ps = [subprocess.Popen([exe], cwd=self.tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(4)]
         try:
+            start = time.time() + 2
             for rnd in range(3):
                 for i in range(8):
-                    (self.tmp / f"m{i}.py").write_text(f"def round_{rnd}_{i}():\n    return {i}\n")
+                    f = self.tmp / f"m{i}.py"
+                    f.write_text(f"def round_{rnd}_{i}():\n    return {i}\n")
+                    # Codanna compares whole seconds and skips a file rewritten in the second it indexed; nobody
+                    # edits, asks and edits again that fast, so date each round apart.
+                    os.utime(f, (start + 2 * rnd, start + 2 * rnd))
                 for n, p in enumerate(ps):
                     for i in (n, n + 4):
                         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
