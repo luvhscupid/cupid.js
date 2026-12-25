@@ -1369,10 +1369,12 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
     definition's own body; a mention in a comment or a string doesn't count. Imports count only in their own file.
     Config and entry-point files (toml, cfg, ini, json, yaml, sh) and the acceptance checks (`extra_texts`) count by
     word; documentation (.md, .txt, .rst) never counts, since naming a function there doesn't call it. Decorated
-    functions are skipped only for framework decorators (they're often registered); dunders, pytest's test_*,
-    re-exports in __init__.py, generated files and names Work kept with `ficent: keep <name>` are never flagged."""
+    functions are skipped only for framework decorators (they're often registered); dunders, re-exports in
+    __init__.py, generated files and names Work kept with `ficent: keep <name>` are never flagged. In a test file only
+    imports are checked (0.9.1): the test runner calls the rest by name or by class (TestAdd, setUp, a pytest hook).
+    A method on a class with a base class may be called by that base (do_GET), so it's a note, never a refusal."""
     import ast
-    dead, notes = [], []
+    dead, notes, inherited = [], [], []
     keep = keep or set()
     tracked = [f for f in _git(["ls-files"], cwd=wt, check=False).splitlines() if f]
     py_trees, words = {}, dict(extra_texts or {})
@@ -1414,9 +1416,10 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
 
     def defs(tree, path: str) -> dict:
         out = {}
+        test = is_test_file(path) or Path(path).name in ("test.py", "tests.py")  # tests.py: Django's name for them
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                if node.name.startswith("__") or (node.name.startswith("test") and is_test_file(path)):
+                if test or node.name.startswith("__"):
                     continue
                 if any(_deco_name(d) not in PY_BUILTIN_DECOS for d in node.decorator_list):
                     continue  # @app.route, @pytest.fixture, @click.command...: registered, not called by name
@@ -1442,6 +1445,8 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
             old = defs(ast.parse(old_src), f) if old_src else {}
         except SyntaxError:
             old = {}
+        based = {id(m) for c in ast.walk(tree) if isinstance(c, ast.ClassDef)
+                 and any(getattr(b, "id", "") != "object" for b in c.bases) for m in c.body}
         for name, (kind, node) in defs(tree, f).items():
             if name in old or name in keep:
                 continue
@@ -1454,7 +1459,11 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
                     word = re.compile(rf"\b{re.escape(name)}\b")
                     uses = sum(len(word.findall(t)) for t in words.values())
             if uses <= 0:
-                dead.append(f"{f}:{node.lineno} {name}")
+                method = id(node) in based and not isinstance(node, ast.ClassDef)
+                (inherited if method else dead).append(f"{f}:{node.lineno} {name}")
+    if inherited:  # first: only the first few notes are shown
+        notes.insert(0, "methods nothing here calls, on a class with a base class (fine if the base or its framework "
+                        "calls them): " + ", ".join(inherited[:6]))
     return dead, notes
 
 
