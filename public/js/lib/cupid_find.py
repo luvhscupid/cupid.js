@@ -84,7 +84,7 @@ def wide_search(event: dict, project: Path) -> tuple[str, str] | None:
         found = [(where, name)] if where else []
     else:
         found = []
-        for m in WALKS.finditer(str(ti.get("command") or "")):
+        for m in WALKS.finditer(str(ti.get("command") or "")[:4000]):
             what, rest = m["what"].lower(), m["rest"]
             if what in DEEP and not re.search(DEEP[what], rest, 0 if what == "ls" else re.I) or re.search(r"-(max)?depth\s+[0-3]\b", rest, re.I):
                 continue
