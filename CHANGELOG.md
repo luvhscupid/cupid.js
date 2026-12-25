@@ -2,6 +2,13 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## Next, not released
+Big and long runs lean on Codanna, context-mode and, on Windows, Everything, and Cupid.js makes sure of it. Small runs stay as they were.
+- In a big run (more than three tasks, a large one, or 200 code files), the check before the start asks each tool something real instead of looking whether it's installed. A tool that's there but dead stops the run with the fix, or goes on without it on your yes.
+- A whole read of a long code file is answered with Codanna's map of it, so a role goes straight to the lines it needs. On Windows a search over folders outside the project is sent to Everything, which has a whole drive in 0.2 seconds; inside the project the normal search is faster and stays.
+- Codanna sees what Work changed: a big run's worktree gets an index of its own.
+- A run that goes on for long (12 role turns) becomes a big one. `state.md` shows what the tools were used for.
+
 ## 0.9.1 (Dec 25, 2026), cycle 45
 Skills you add with /js:install now reach the team, the hand-over says plainly when it can't tell whether your app runs, and the faults from a full review of the code and from the checker are fixed. One new option: `cupid lock skill <name> --remove`.
 - Fixed: a skill added with /js:install was never used. Brain's planning step now lists the installed skills, and each role is pointed at the real file of its own skills (a skill for Test goes to Test, not Work). `cupid lock skill <name> --remove` takes one out on your yes; its folder goes to the trash.

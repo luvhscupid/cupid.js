@@ -1326,40 +1326,49 @@ class BigRunTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_everything_answers_a_file_search_inside_the_project_only(self):
-        rd, src = self.start(), self.p.root / "src"
-        self.B.mark(self.p.root, rd)
-        (self.p.root / "node_modules").mkdir()
-        beside = self.p.tmp / "proj-other"
-        beside.mkdir()
-        for f in (self.p.root / "node_modules" / "a.py", beside / "add.py"):
-            f.write_text("x\n")
-        self.es(src / "add.py", src / "gone.py", self.p.root / "node_modules" / "a.py", beside / "add.py",
-                self.p.root / "README.md")
-        ask = lambda **ti: self.B.answer({**self.role, "tool_name": "Glob", "tool_input": ti}, self.p.root, rd)  # noqa: E731
-        got = ask(pattern="**/*.py")
-        self.assertIn("1 files", got)
-        self.assertIn("src/add.py", got)
-        self.assertNotIn("proj-other", got)
-        self.assertIsNone(ask(pattern="*.py", path=str(beside)))  # outside the project: the normal search and its rules
-        self.assertIsNone(ask(pattern="../*.py"))
-        self.assertIsNone(ask(pattern="*.rs"))  # nothing found can mean too new: the normal search looks
-        self.assertIn("1 file searches", self.B.used(rd))
+    def test_which_searches_are_wide(self):
+        here = "E:\\Saint\\my proj"
+        for cmd, wide in (
+                ("find /c/ -name 'python.exe' 2>/dev/null | head", ("C:\\", "python.exe")),
+                ("cd x && find /c/Users -iname \"*.ttf\"", ("C:\\Users", "*.ttf")),
+                ('find "/c/Program Files" -name es.exe', ("C:\\Program Files", "es.exe")),
+                ("cmd /c dir /s /b C:\\python.exe", ("C:\\", "python.exe")),
+                ("cmd //c \"dir /s /b C:\\Windows\\*.ttf\"", ("C:\\Windows", "*.ttf")),
+                ("where /r C:\\ node.exe", ("C:\\", "")),
+                ("powershell -c \"Get-ChildItem C:\\ -Recurse -Filter git.exe\"", ("C:\\", "git.exe")),
+                ("ls -R /d/games", ("D:\\games", "")),
+                ("find /e/Saint/ -name x.py", ("E:\\Saint", "x.py")),
+                ("find . -name '*.py'", None), ("find src -name x", None), ("ls /c/Users", None), ("dir C:\\", None),
+                ("find '/e/Saint/my proj/src' -name x", None), ("find /c/tools -maxdepth 2 -name x", None),
+                ("where python", None), ("where.exe python pythonw", None), ("echo find /c/", None), ("grep -rn find /c/x", None),
+                ("git log --format=%s | grep find", None), ("python find.py /c/x", None)):
+            got = self.F.wide_search({"tool_name": "Bash", "tool_input": {"command": cmd}}, here)
+            self.assertEqual(got, wide, cmd)
+        glob = lambda **ti: self.F.wide_search({"tool_name": "Glob", "tool_input": ti}, here)  # noqa: E731
+        self.assertEqual(glob(pattern="**/python.exe", path="C:\\"), ("C:\\", "python.exe"))
+        self.assertIsNone(glob(pattern="**/*.py"))
+        self.assertIsNone(glob(pattern="**/*.py", path=here + "\\src"))
 
-    def test_everything_not_running_lets_the_normal_search_run(self):
+    def test_a_wide_search_is_sent_to_everything_once(self):
+        rd = self.start()
+        self.B.mark(self.p.root, rd)
+        ev = {**self.role, "tool_name": "Bash", "tool_input": {"command": "find /c/ -name python.exe"}}
+        ask = lambda **more: self.B.answer({**ev, **more}, self.p.root, rd)  # noqa: E731
+        self.assertIsNone(ask())  # no Everything here
+        self.es("C:\\x\\python.exe")
+        self.assertIsNone(ask(agent_type="js:brain"))  # it has no Bash to run es with
+        self.assertIn('es -n 50 -path "C:\\" python.exe', ask())
+        self.assertIsNone(ask())  # it insists
+        self.assertIn("1 wide searches", self.B.used(rd))
         self.es(code=8)
-        self.assertIsNone(self.F.find_files(self.p.root, "*.py"))
+        self.assertIsNone(ask(agent_id="a9"))  # Everything stopped: the slow search is better than none
+
+    def test_everything_not_running_is_said_with_the_fix(self):
+        self.es(code=8)
         ok, why, fix = self.F.everything_state(self.p.root)
         self.assertFalse(ok)
         self.assertIn("isn't running", why)
         self.assertIn("start Everything", fix)
-
-    def test_globs(self):
-        for pattern, path, fits in (("*.py", "a/b.py", 1), ("src/**/*.py", "src/x/y.py", 1), ("src/**/*.py", "src/y.py", 1),
-                                    ("src/*.py", "src/x/y.py", 0), ("**/*.{ts,tsx}", "a/b.tsx", 1), ("a[!b]c", "aac", 1),
-                                    ("a[!b]c", "abc", 0), ("src/**", "src/a/b", 1), ("./te?t.py", "test.py", 1),
-                                    ("a+b.py", "aab.py", 0), ("src\\*.py", "src/a.py", 1)):
-            self.assertEqual(bool(self.F.glob_regex(pattern).match(path)), bool(fits), (pattern, path))
 
     def test_the_real_codanna_maps_a_file_and_indexes_the_worktree(self):
         if not shutil.which("codanna"):

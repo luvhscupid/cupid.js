@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: codanna
         with:
           path: ~/codanna
@@ -35,6 +35,11 @@ jobs:
       - name: Codanna
         if: steps.codanna.outputs.cache-hit != 'true'
         run: cargo install codanna --version 0.18.0 --locked --root ~/codanna
+      - uses: actions/cache/save@v4  # right away, so a failure further down doesn't cost the build again
+        if: steps.codanna.outputs.cache-hit != 'true'
+        with:
+          path: ~/codanna
+          key: codanna-0.18.0-${{ matrix.os }}
       - name: context-mode
         run: mkdir -p ~/cm && cd ~/cm && npm init -y > /dev/null && npm install --ignore-scripts context-mode@2.2.24
       - name: Everything and its command line (Windows)
@@ -55,6 +60,7 @@ jobs:
             Start-Sleep 2
           }
       - name: The real tools
+        timeout-minutes: 8
         env:
           PYTHONUTF8: "1"
         run: |

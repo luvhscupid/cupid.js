@@ -36,7 +36,7 @@ fi
 if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
   event="$(cat)"
   # Read and Glob matter only in a big run (it leaves a marker, cupid_big.py), only for Cupid's roles, and only when
-  # there's something to say: a whole read of a long file, a file search on Windows. They're the most common calls.
+  # there's something to say: a whole read of a long file, a Glob over another folder on Windows. They're the most common calls.
   if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"(Read|Glob)\" ]]; then
     kind="${BASH_REMATCH[1]}"
     [[ -e "$CLAUDE_PROJECT_DIR/.cupid/big" && "$event" =~ \"agent_type\"[[:space:]]*:[[:space:]]*\"js: ]] || exit 0

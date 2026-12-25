@@ -33,28 +33,15 @@ def timed(fn, n=3):
     return got, sorted(took)[n // 2]
 
 
-def walk(folder, pattern):
-    fits, out = F.glob_regex(pattern), []
-    for d, dirs, files in os.walk(folder):
-        dirs[:] = [x for x in dirs if x not in F.SKIP]
-        out += [r for r in (Path(d, f).relative_to(folder).as_posix() for f in files) if fits.match(r)]
-    return sorted(out)
-
-
-def files(p, count, extra=0):
-    """`count` code files in the project, `extra` more under node_modules."""
+def files(p, count):
     for n in range(count):
         d = p.root / "src" / f"part{n // 50}"
         d.mkdir(exist_ok=True)
         (d / f"mod_{n}.py").write_text("".join(f"def mod_{n}_{i}(a):\n    return a + {i}\n\n" for i in range(5)))
-    for n in range(extra):
-        d = p.root / "node_modules" / f"pkg{n // 100}"
-        d.mkdir(parents=True, exist_ok=True)
-        (d / f"f{n}.js").write_text("x\n")
 
 
 def hook(p, tool, **ti):
-    ev = {"hook_event_name": "PreToolUse", "tool_name": tool, "agent_type": "js:brain", "agent_id": f"a{time.time_ns()}",
+    ev = {"hook_event_name": "PreToolUse", "tool_name": tool, "agent_type": "js:work", "agent_id": f"a{time.time_ns()}",
           "cwd": str(p.root), "tool_input": ti}
     r = subprocess.run([*T.CUPID_CMD, "hook", "role-scope"], input=json.dumps(ev), env=p.env, cwd=p.root,
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -119,42 +106,30 @@ def main():
 
 
 def everything(p):
-    time.sleep(3)
-    for pattern in ("**/*.py", "src/part3/*.py", "*naïve*", "**/mod_1?.{py,js}", "src/**"):
-        a, b = F.find_files(p.root, pattern), walk(p.root, pattern)
-        assert a == b, (pattern, len(a or []), len(b), sorted(set(a or []) ^ set(b))[:5])
-    (p.root / "src" / "just_made.py").write_text("x = 1\n")
-    t = time.perf_counter()
-    while F.find_files(p.root, "just_made.py") is None and time.perf_counter() - t < 10:
-        time.sleep(0.05)
-    print(f"Everything knows a new file after {time.perf_counter() - t:.2f} s")
-    got, ms = timed(lambda: hook(p, "Glob", pattern="**/mod_39*.py"))
-    assert "src/part7/mod_399.py" in got, got
-    print(f"a file search through the hook and Everything: {ms:.0f} ms")
-    rg = shutil.which("rg")
-    for extra in (0, 60_000):
-        files(p, 0, extra)
-        time.sleep(5 if extra else 0)
-        line = [f"es {timed(lambda: F.find_files(p.root, '**/mod_39*.py'))[1]:.0f} ms",
-                f"walk {timed(lambda: walk(p.root, '**/mod_39*.py'))[1]:.0f} ms"]
-        if rg:
-            cmd = [rg, "--files", "--hidden", "--no-ignore", "-g", "**/mod_39*.py"]
-            line.append(f"rg, as Glob uses it, {timed(lambda: subprocess.run(cmd, cwd=p.root, capture_output=True))[1]:.0f} ms")
-        print(f"one lookup in a project of {403 + extra:,} files: " + ", ".join(line))
-    found, ms = timed(lambda: F._es(Path("C:\\"), "python.exe", 1000)[0])
-    print(f"python.exe on the whole C: drive with Everything: {len(found)} found in {ms:.0f} ms")
+    def walk():
+        return [f for d, dirs, names in os.walk(p.root) for f in names if f.startswith("mod_39")]
+    print(f"a file by name inside the project: {timed(walk)[1]:.0f} ms to walk it, "
+          f"{timed(lambda: F._es(p.root, 'mod_39*.py', 100))[1]:.0f} ms to ask Everything")
+    slow = {"tool": "Bash", "command": "find /c/ -name python.exe"}
+    said = hook(p, **slow)
+    assert 'es -n 50 -path "C:\\" python.exe' in said, said
+    cmd = said.split("Run this with Bash: ")[1].splitlines()[0]
+    r, ms = timed(lambda: subprocess.run([T.CUPID_CMD[0], "-c", cmd], capture_output=True, text=True))
+    assert r.returncode == 0 and "python.exe" in r.stdout.lower(), r
+    print(f"python.exe on the whole drive: {len(r.stdout.splitlines())} found in {ms:.0f} ms with the command it gives")
     t = time.perf_counter()
     try:
-        r = subprocess.run(["cmd", "/c", "dir", "/s", "/b", "C:\\python.exe"], capture_output=True, timeout=90)
-        print(f"the same with dir: {len(r.stdout.splitlines())} found in {time.perf_counter() - t:.0f} s")
+        subprocess.run(["cmd", "/c", "dir", "/s", "/b", "C:\\python.exe"], capture_output=True, timeout=90)
+        print(f"the same with dir: {time.perf_counter() - t:.0f} s")
     except subprocess.TimeoutExpired:
         print("the same with dir: not done after 90 s")
+    assert hook(p, "Bash", command="find . -name x.py") == ""
     exe = subprocess.run(["taskkill", "/F", "/IM", "Everything.exe"], capture_output=True)
     assert exe.returncode == 0, exe.stderr
     time.sleep(1)
     row = rows(p)["everything answers"]
     assert not row["ok"] and "isn't running" in row["detail"] and "cupid state skip everything" in row["fix"], row
-    assert hook(p, "Glob", pattern="**/mod_39*.py") == ""  # the normal search answers
+    assert hook(p, **slow) == ""  # the slow search is better than none
     print("Everything stopped: preflight says so, and searches run the normal way")
 
 

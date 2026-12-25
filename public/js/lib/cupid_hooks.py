@@ -277,11 +277,11 @@ def hook_role_scope(event: dict, root: Path) -> int:
     """I4 and scope: Work edits only touch-list paths in its worktree; other roles write only their own files in
     .cupid/. During a run, any other subagent is denied writes to the project unless the user allowlisted it.
     Bash: the guard above."""
-    if event.get("tool_name") == "Bash":
-        return bash_guard(event, root)
     role = role_of(event)
-    if event.get("tool_name") in ("Glob", "Read"):  # a big run: the program answers with Everything or Codanna
-        import cupid_big
+    if event.get("tool_name") in ("Bash", "Glob", "Read"):
+        if event["tool_name"] == "Bash" and bash_guard(event, root):
+            return 2
+        import cupid_big  # a big run: Codanna's map for a long file, Everything for a search over whole folders
         rd = active_run(root) if role else None
         instead = cupid_big.answer(event, root, rd) if rd else None
         if instead:

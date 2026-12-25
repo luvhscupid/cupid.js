@@ -2,8 +2,9 @@
 
 Told in words, a role can skip a tool, and an installed tool can be dead without anyone noticing (a real run: every check
 said Codanna was there, and no role could reach it). So for a run that counts as big, preflight asks each tool a real
-question, Codanna gets an index of the run's own worktree, and the role-scope hook answers two costly calls itself: a file
-search through Everything, a whole read of a long code file with Codanna's map of it. A small run gets none of this."""
+question, Codanna gets an index of the run's own worktree, and the role-scope hook steps in at two costly calls: a whole read
+of a long code file (Codanna's map of it instead) and a search over folders outside the project (the same through
+Everything). A small run gets none of this."""
 from __future__ import annotations
 
 import os
@@ -19,7 +20,7 @@ LONG_TURNS = 12  # and role turns so far (a small run without trouble takes abou
 
 
 def marker(root: Path) -> Path:
-    """There while the active run is big: the launcher looks only at this before it starts Python for a Read or Glob."""
+    """There while the active run is big: the launcher looks at this before it starts Python for a Read or Glob."""
     return C.cupid_dir(root) / "big"
 
 
@@ -161,14 +162,14 @@ def used(rd: Path) -> str:
 
 
 def answer(event: dict, root: Path, rd: Path) -> str | None:
-    """What a role gets in place of this Glob or Read, or None to let it run (cupid_find.instead)."""
+    """What a role gets in place of this Read, Glob or Bash call, or None to let it run (cupid_find.instead)."""
     meta = C.run_meta(rd)
     if not meta.get("big"):
         return None
     skipped, base = C.overrides(meta), index_root(root)
     f = Path(event.get("cwd") or root) / str((event.get("tool_input") or {}).get("file_path") or "")
     tool, text = F.instead(event, root, base if C.is_inside(f, base) else root, rd / ".mapped",
-                           files="everything" not in skipped, maps="codanna" not in skipped)
+                           wide="everything" not in skipped and C.role_of(event) in ("work", "test"), maps="codanna" not in skipped)
     if text:
-        count(rd, tool, "file searches answered" if tool == "everything" else "maps given for a long file")
+        count(rd, tool, "wide searches sent there" if tool == "everything" else "maps given for a long file")
     return text or None

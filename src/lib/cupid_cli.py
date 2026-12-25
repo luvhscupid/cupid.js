@@ -1816,7 +1816,7 @@ def task_ids(rd: Path) -> list[str]:
 
 SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (more tokens, no impact analysis)",
                    "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)",
-                   "everything": "files are looked up by walking the folders (slower in very large ones)"}
+                   "everything": "a search outside the project walks the folders (minutes on a whole drive)"}
 
 
 CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h",
