@@ -27,6 +27,12 @@ if WINDOWS:
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+
+    class JobLimits(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION; only the flags are used
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD), ("smallest", ctypes.c_size_t),
+                    ("largest", ctypes.c_size_t), ("processes", wintypes.DWORD), ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+                    ("scheduling", wintypes.DWORD), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.VkKeyScanW.restype = ctypes.c_short
@@ -342,9 +348,11 @@ class Fence:
     def __init__(self):
         if WINDOWS:
             self.job = kernel32.CreateJobObjectW(None, None)
+            limits = JobLimits(flags=0x2000)  # it all ends when we do, also when we're killed: what's left would hold on to the folder
+            kernel32.SetInformationJobObject(self.job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
         else:
-            import ctypes
-            ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+            from ctypes import CDLL
+            CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
             self.before = _below(os.getpid())
 
     def around(self, p: subprocess.Popen) -> None:
