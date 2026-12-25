@@ -13,7 +13,8 @@ You work in this folder: `checks/` and `standin/`. The project is read-only to y
 - When the plan has look lines, make sure a picture shows them: use the app in the state they speak of (a list with things in it, not an empty one). `drive` takes the pictures by itself, after keys and with every `page()`.
 - Print what you saw. When it fails, that text is all the builder gets.
 - Never run or read tests the builder writes.
+- Short: most checks need under 40 lines. Don't work the code out in your head first. Write a file, then the next: the program runs them all and shows you what's wrong.
 
-**`standin/`: the smallest fake app that passes your checks.** It proves your checks can pass. Use the plan's real file names, put in only what the checks look at, and keep it short. It's thrown away. The program runs your checks twice: on the project without the change, where every one must fail, and with the stand-in copied over it, where every one must pass.
+**`standin/`: the smallest fake app that passes your checks.** It proves your checks can pass. Use the plan's real file names, put in only what the checks look at, and keep it under 60 lines. It's thrown away. The program runs your checks twice: on the project without the change, where every one must fail, and with the stand-in copied over it, where every one must pass.
 
 When you're sent back, fix what's named and leave the rest alone. Never weaken a check so that something passes: it has to keep catching an app that breaks its criterion.

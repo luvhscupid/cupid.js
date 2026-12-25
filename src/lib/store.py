@@ -143,22 +143,36 @@ def cap(root: Path) -> float:
 # may have cost and for what one more answer may cost: every other figure is Claude Code's own.
 PRICES = [(r"haiku-5-5|^haiku$", (0.5, 2.5)), (r"haiku", (1, 5)), (r"sonnet-5|^sonnet$", (2, 10)), (r"sonnet", (3, 15)), (r"opus-5-[56]|^opus$", (4, 20)),
           (r"opus", (5, 25)), (r"fable-5-2", (8, 40)), (r"", (10, 50))]
-LONGEST_ANSWER, FULL = 16_000, 100_000  # tokens: what a role may write in one answer, and when Claude Code sums up its chat
+FULL = 100_000  # tokens: when Claude Code sums up a role's chat
+# What one answer may hold, in tokens, by effort: (the least that's worth starting, what it gets when there's money for it). Thinking
+# counts in it: at high effort 16,000 can go on thinking alone, and then nothing at all is kept.
+ANSWER = {"low": (8_000, 16_000), "medium": (16_000, 32_000), "high": (32_000, 64_000), "xhigh": (48_000, 128_000), "max": (64_000, 128_000)}
 
 
 def price(model: str) -> tuple[float, float]:
     return next(p for name, p in PRICES if re.search(name, model))
 
 
-def one_answer(model: str) -> float:
+def one_answer(model: str, longest: int) -> float:
     """The most one answer can cost: a full chat and 30,000 new tokens, all of it written to the cache again, and the longest answer."""
     read, written = price(model)
-    return ((FULL + 30_000) * read * 1.25 + LONGEST_ANSWER * written) / 1e6
+    return ((FULL + 30_000) * read * 1.25 + longest * written) / 1e6
 
 
-def held_back(model: str, limit: float) -> float:
+def longest_answer(role: str, model: str, effort: str, left: float, cut_at: int = 0) -> int:
+    """How long one answer may get, in tokens: what the user's effort needs, as long as holding it back takes no more than a third of
+    the money that's left. `cut_at`: a length that wasn't enough before. More than 64,000 only makes the same mistake dearer."""
+    least, most = ANSWER[effort or "medium"]
+    if role == "brain":  # a plan is short
+        least = min(least, 16_000)
+    most = max(most, min(2 * cut_at, 64_000))
+    fits = int((left / 3 - one_answer(model, 0)) * 1e6 / price(model)[1])
+    return max(least, min(most, fits))
+
+
+def held_back(model: str, longest: int, limit: float) -> float:
     """Claude Code looks at its budget after each answer, so the last one goes over. This much is kept back for it."""
-    return min(one_answer(model), limit / 3)
+    return min(one_answer(model, longest), limit / 3)
 
 
 # ------------------------------------------------------------------ the run's record
@@ -242,39 +256,42 @@ def said_since(root: Path, asked_at: float) -> list[str]:
     return [m["text"] for m in read_json(messages_file(root), []) or [] if m["at"] > asked_at]
 
 
-YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm confirm confirmed proceed agree agreed "
+YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm confirm confirmed proceed agree agreed exactly absolutely definitely "
           "iya iyaa iyap yoi boleh setuju lanjut lanjutkan gas gass sip siap betul benar bener mantap acc 👍 ✅ 👌".split())
 DO_IT = set("go ship merge build start continue execute run ya jalan jalankan fine".split())  # a yes only as an order: "merge it", not "the merge"
 NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
          "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
 PLAIN = set("please just js lets let us oh well and it this that them all with me i am for so now then on up to do looks sounds look good great perfect nice cool "
             "ahead bangun both two three four points love happy anyway keep one more time again whole thing everything the a an plan app my your u you is are thanks thank thx "
+            "its thats im ill right correct lol haha hehe sir can building want finish spend works work really awesome amazing excellent clean of course pls "
             "aja saja deh dong sih kok kak bang bro man mate gapapa makasih usd dollar dollars $ + % : 🎉 🙏 🚀 😊 😀 🙂 ❤ 🔥 \ufe0f".split())
 OTHER = set("back over undo redo restart retry revert change different use show see look think check first add remove rename replace drop leave explain "
-            "why what how which when who read again nothing wrong broken bug bad mahal expensive ulang ubah ganti hapus kembali lihat pikir kenapa".split())
+            "make fix forget quit pause delete edit skip try move swap turn put should instead also "
+            "why what how which when who read again nothing wrong broken bug bad mahal expensive ulang ubah ganti hapus bikin buat perbaiki lupakan kembali lihat pikir kenapa".split())
 LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
 
 
 def reads_as(text: str) -> str:
     """'yes', 'no' or 'unclear' for one whole message. Careful on purpose: a wrong yes builds or merges something, a
     wrong 'unclear' costs one short question. "stop at $1" is a limit, not a no; "the hotkey can change later" is a
-    remark, "ok later" and "go back" are not a yes."""
+    remark, "ok later", "go back" and "yes, make it blue" are not a yes."""
     body = re.sub(r"[\"'`“”‘’]", "", text.lower())
     if "?" in body:
         return "unclear"
-    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|\bno (changes?|rush|problem)\b|\bdont change anything\b|\bcan change later\b", " ", body)
-    clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n]|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
+    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|(?:\bbut )?\bno (?:changes?|rush|problem)\b|\bdont change anything\b|[^,;.!\n]*\bcan change later\b"
+                  "|\\b(?:tell|ping|text|let) me (?:know )?when\\b[^,;.!\n]*|[\U0001F3FB-\U0001F3FF]", " ", body)
+    clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n–—()]|\s-+\s|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
     words = [w for c in clauses for w in c]
 
     def agrees(c: list[str]) -> bool:
         """A yes stands at the start of what's said, and nothing in the same breath asks for something else: "ok build it", not
         "ok show me the plan", "go back" or "I'm sure it's too expensive". A word it doesn't know makes it no yes."""
         c = [w for w in c if w not in ("please", "just", "js", "lets", "oh", "well", "and")]
-        if not c or not all(w in YES or w in DO_IT or w in PLAIN or w.isdigit() for w in c) or "again" in c and any(w in DO_IT for w in c):
+        if not c or not all(w in YES or w in DO_IT or w in PLAIN or w.isdigit() for w in c) or "again" in c and (c[0] not in YES or any(w in DO_IT for w in c)):
             return False
-        if c[0] in ("the", "it", "this", "that", "what", "which") or c[-1] in ("i", "the", "a", "an", "to", "so"):  # "the merge", "ok so"
+        if c[0] in ("the", "it", "this", "that", "so") or c[-1] in ("i", "the", "a", "an", "to", "so"):  # "the merge", "ok so"
             return False
-        return c[0] in YES or c[0] in DO_IT or c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"]) or len(c) <= 3 and any(w in YES for w in c)
+        return c[0] in YES or c[0] in DO_IT or c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"], ["of", "course"]) or len(c) <= 3 and any(w in YES for w in c)
     if any(w in NO for w in words):
         return "no" if not any(map(agrees, clauses)) else "unclear"
     for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"
@@ -282,9 +299,13 @@ def reads_as(text: str) -> str:
             return "unclear"
     if re.search(r"\b(but|tapi)\b", body) and not any(w in LATER for w in clauses[-1]):
         return "unclear"  # "yes but rename it first" asks for something else
-    if any(w in OTHER for c in clauses if not agrees(c) for w in c):
+    said = next((n for n, c in enumerate(clauses) if agrees(c)), None)
+    if said is None or any(w in OTHER for c in clauses if not agrees(c) for w in c):
         return "unclear"  # "yes, start over", "ok. let me think": a yes and something else
-    return "yes" if any(map(agrees, clauses)) else "unclear"
+    known = YES | DO_IT | PLAIN
+    if any(w not in known and not w.isdigit() for c in clauses[said + 1:] for w in c):
+        return "unclear"  # "yes, a darker blue": what comes after the yes may change what it's for
+    return "yes"
 
 
 def user_said_yes(root: Path, asked_at: float) -> bool:

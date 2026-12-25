@@ -14,7 +14,7 @@ from pathlib import Path
 import screen
 import tools
 from plan import LIST, TEXT, form, has_code
-from store import (FULL, LONGEST_ANSWER, PLUGIN, WINDOWS, Stop, cap, claude_home, held_back, model_for, one_answer, price)
+from store import FULL, PLUGIN, WINDOWS, Stop, cap, claude_home, held_back, longest_answer, model_for, one_answer, price
 
 WORK_ANSWER = form({"status": {"enum": ["done", "blocked", "check_wrong"]}, "what": TEXT, "why": TEXT, "check": TEXT},
                    ("why", "check"))
@@ -34,6 +34,13 @@ REPAIR_ANSWER = form({
 
 INSTRUCTIONS = {f.stem: f.read_bytes() for f in (PLUGIN / "roles").glob("*.md")}  # read once: an update mid-run changes nothing
 LONGEST = 30 * 60  # seconds one role may take
+TOO_LONG = ("\n\nEarlier answers here got longer than {longest:,} tokens and were cut off. Thinking counts in that, and what's cut off is lost. What was "
+            "written to files before is still there: look, and go on from it. Think briefly, write one short part (up to 150 lines) "
+            "of a file right away, then add the next with Edit, one part per answer.")
+
+
+class CutShort(Exception):
+    """An answer hit the limit on its length."""
 
 
 def claude_binary() -> str:
@@ -44,10 +51,10 @@ def claude_binary() -> str:
     return path
 
 
-def environment() -> dict:
+def environment(longest: int) -> dict:
     """The user's own, minus an API key when they're signed in with their plan: `claude -p` would bill the key."""
     env = {**os.environ, "CUPID_NESTED": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",
-           "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(LONGEST_ANSWER), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(FULL)}  # so one answer can't cost any amount
+           "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(longest), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(FULL)}  # so one answer can't cost any amount
     if (claude_home() / ".credentials.json").is_file():
         env.pop("ANTHROPIC_API_KEY", None)
     return env
@@ -90,20 +97,21 @@ class Team:
         self.root, self.folder, self.rec, self.limit, self.tick, self.say, self.save = root, folder, rec, limit, tick, say, save
         self.hard = float(os.environ.get("CUPID_MOST_USD") or "inf")
 
-    def budget(self, model: str) -> float:
-        """What the next call may use: what's left, minus what its last answer can go over."""
+    def budget(self, role: str, model: str, effort: str) -> tuple[float, int]:
+        """What the next call may use: what's left, minus what its last answer can go over. And how long its answers may get."""
         self._settle()
         left = min(self.limit - self.rec.get("spent", 0), self.hard - self.rec.get("ever", 0))
-        budget = left - held_back(model, min(self.limit, self.hard))
+        longest = longest_answer(role, model, effort, left, self.rec.get("cut_at", {}).get(role, 0))
+        budget = left - held_back(model, longest, min(self.limit, self.hard))
         if budget < 0.01:
             raise self.out_of_money()
-        return budget
+        return budget, longest
 
     def ask(self, role: str, instructions: str, prompt: str, cwd: Path, answer: dict, tool_names: str, writes: bool = False,
             commands: bool = False, session: str = "") -> tuple[dict, str]:
         """One turn of a role. Returns its answer and the session, which a retry can go on with."""
         model, effort = model_for(self.root, role)
-        self.budget(model)
+        self.budget(role, model, effort)
         servers = self.folder / "servers.json"
         servers.write_text(json.dumps(tools.servers(self.root, has_code(self.root))), encoding="utf-8")
         told = self.folder / f"{instructions}.md"
@@ -120,23 +128,28 @@ class Team:
         args += ["--permission-mode", "auto" if commands else "dontAsk", "--allowedTools", ",".join(allow)]
         out = self.folder / "calls" / f"{len(list((self.folder / 'calls').glob('*.json'))) + 1:02d}-{instructions}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
+        told = self.rec.get("cut_at", {}).get(role, 0)  # in an earlier call: said at once, so the same call isn't made again
         for go in (1, 2):
-            budget = self.budget(model)
+            budget, longest = self.budget(role, model, effort)
             args[args.index("--max-budget-usd") + 1] = f"{budget:.3f}"
-            self.rec["open"] = {"session": session or fresh, "model": model, "since": time.time(), "most": budget + one_answer(model)}
+            self.rec["open"] = {"session": session or fresh, "model": model, "since": time.time(), "most": budget + one_answer(model, longest),
+                                "longest": longest}
             self.save()  # if everything is killed now, the next command still counts this call
+            since = self.rec["open"]["since"]
             fence = screen.Fence()
             with open(out, "wb") as f, open(out.with_suffix(".err"), "wb") as err:
-                p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=f, stderr=err, env=environment(),
+                p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=f, stderr=err, env=environment(longest),
                                      start_new_session=not WINDOWS)
                 fence.around(p)
                 try:
-                    p.stdin.write(prompt.encode("utf-8"))
+                    p.stdin.write((prompt + (TOO_LONG.format(longest=told) if told else "")).encode("utf-8"))
                     p.stdin.close()
                 except OSError:
                     pass  # it ended before reading: its own message says why
                 try:
-                    in_time = wait_for(p, LONGEST, self.tick)
+                    in_time = wait_for(p, LONGEST, self._watch(session or fresh))
+                except CutShort:  # Claude Code would go on asking for the same answer, four times or until the money's gone
+                    in_time = True
                 except BaseException:
                     self._settle()
                     raise
@@ -158,9 +171,40 @@ class Team:
                 or out.with_suffix(".err").read_text(errors="replace")[-400:] or "no answer")
             if "budget" in why:
                 raise self.out_of_money()
-            if go == 1 and not session:
+            cut = longest if "output token maximum" in why or self._cut_short(session or fresh, since) else 0
+            if cut:
+                self.rec.setdefault("cut_at", {})[role] = told = cut
+                why = f"its answers got longer than {cut:,} tokens and were cut off. Thinking counts in that"
+                self.say(f"{role}: an answer got too long and was cut off; once more, in smaller parts") if go == 1 else None
+            if go == 1 and not session and cut and self._chat(fresh):  # what it read and wrote before the cut is still in its chat
+                session = fresh
+                at = args.index("--session-id")
+                args[at:at + 2] = ["--resume", session]
+            elif go == 1 and not session:
                 args[args.index("--session-id") + 1] = fresh = str(uuid.uuid4())
-        raise Stop(f"{role.capitalize()} couldn't be started or gave no usable answer, twice: {why}", kind="role")
+        raise Stop(f"{role.capitalize()} couldn't be started or gave no usable answer, twice: {why}", "Shall I try once more?" if cut else "", kind="role")
+
+    def _chat(self, session: str) -> Path | None:
+        return next((claude_home() / "projects").glob(f"*/{session}.jsonl"), None)
+
+    def _cut_short(self, session: str, since: float) -> bool:
+        """Whether the last answer in this chat hit the limit on its length."""
+        chat = self._chat(session)
+        said = _answers(chat, since) if chat else []
+        return bool(said) and said[-1].get("stop_reason") == "max_tokens"
+
+    def _watch(self, session: str):
+        since, looked = self.rec["open"]["since"], time.monotonic()
+
+        def tick() -> None:
+            nonlocal looked
+            self.tick()
+            if time.monotonic() - looked > 3:
+                looked = time.monotonic()
+                if self._cut_short(session, since):
+                    self.rec["open"]["just_begun"] = True
+                    raise CutShort
+        return tick
 
     def out_of_money(self) -> Stop:
         if self.hard - self.rec.get("ever", 0) <= self.limit - self.rec.get("spent", 0):
@@ -188,29 +232,39 @@ class Team:
         cut = self.rec.get("open")
         if not cut:
             return
-        seen = next((claude_home() / "projects").glob(f"*/{cut['session']}.jsonl"), None)
+        seen, longest = self._chat(cut["session"]), cut.get("longest", 16_000)
         if seen:
-            cost = min(_used(seen, cut["since"], cut["model"]) + one_answer(cut["model"]), cut["most"])
+            used, asked = _used(seen, cut["since"], cut["model"])
+            read, written = price(cut["model"])
+            # one we ended a moment after it began: all of its chat read once more, and a few seconds of writing
+            last = (asked * read * 1.25 + 2_000 * written) / 1e6 if cut.get("just_begun") else one_answer(cut["model"], longest)
+            cost = min(used + last, cut["most"])
         else:  # it never got as far as a chat, or it ran and we can't see it
             cost = 0 if time.time() - cut["since"] < 5 else cut["most"]
-        self._add(cost)
-        sessions = self.rec.setdefault("sessions", {})
-        sessions[cut["session"]] = sessions.get(cut["session"], 0) + cost
+        self._add(cost)  # not in "sessions": when this chat goes on, Claude Code's total leaves the cut-off part out (measured, 2.1.358)
 
 
-def _used(chat: Path, since: float, model: str) -> float:
-    """What the answers in this chat cost since then, at list price."""
-    answers = {}
+def _answers(chat: Path, since: float) -> list[dict]:
+    """The model's messages in this chat since then."""
+    found = []
     for line in chat.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
-            message = row["message"]
-            if row["type"] == "assistant" and datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp() >= since - 1:
-                use, wrote = message["usage"], answers.get(message["id"], (0, 0))[1] + len(json.dumps(message["content"])) / 3
-                read, written = price(message.get("model") or model)
-                answers[message["id"]] = (((use.get("input_tokens") or 0) + 1.25 * (use.get("cache_creation_input_tokens") or 0)
-                                           + 0.1 * (use.get("cache_read_input_tokens") or 0)) * read / 1e6, wrote,
-                                          max(wrote, use.get("output_tokens") or 0) * written / 1e6)
+            if (row["type"] == "assistant" and not row.get("isApiErrorMessage") and row["message"]["id"]
+                    and datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp() >= since - 1):
+                found.append(row["message"])
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return sum(a[0] + a[2] for a in answers.values())
+    return found
+
+
+def _used(chat: Path, since: float, model: str) -> tuple[float, int]:
+    """What the answers in this chat cost since then, at list price, and how much the last one was asked to read."""
+    answers, asked = {}, 0
+    for message in _answers(chat, since):
+        use, wrote = message.get("usage") or {}, answers.get(message["id"], (0, 0))[1] + len(json.dumps(message.get("content"))) / 3
+        read, written = price(message.get("model") or model)
+        new, kept, again = (use.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        asked = new + kept + again
+        answers[message["id"]] = ((new + 1.25 * kept + 0.1 * again) * read / 1e6, wrote, max(wrote, use.get("output_tokens") or 0) * written / 1e6)
+    return sum(a[0] + a[2] for a in answers.values()), asked

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import screen
 import tools
-from store import WINDOWS, cap, claude_home, git, head, held_back, load_record, model_for, one_answer, sha
+from store import WINDOWS, cap, claude_home, git, head, held_back, load_record, longest_answer, model_for, one_answer, sha
 
 TEXT = {"type": "string"}
 LIST = {"type": "array", "items": TEXT}
@@ -68,6 +68,27 @@ def skills_here(root: Path) -> dict[str, tuple[Path, str]]:
             said = re.search(r"^description:\s*(.+)$", page.read_text(encoding="utf-8", errors="replace"), re.M)
             found[page.parent.name] = page, said.group(1).strip("\"' ")[:160] if said else ""
     return found
+
+
+PART = {**SCHEMA, "required": []}  # a correction: only the parts of the plan that change
+
+
+def tidy(plan: dict) -> dict:
+    """Slips in the bookkeeping that have one right answer, so no model is paid to write the plan again for them."""
+    fine = all(re.fullmatch(r"C\d+", c["id"]) for c in plan["criteria"])
+    ids = {c["id"]: c["id"] if fine else f"C{n}" for n, c in enumerate(plan["criteria"], 1)}
+    if len(ids) == len(plan["criteria"]):  # with a repeat nobody can say which one was meant
+        for c in plan["criteria"]:
+            c["id"] = ids[c["id"]]
+        for n, t in enumerate(plan["tasks"], 1):
+            t.update(id=f"T{n}", criteria=[ids[i] for i in t["criteria"] if i in ids])
+        if len(plan["tasks"]) == 1:  # one task makes all of it true
+            plan["tasks"][0]["criteria"] = list(ids.values())
+    if len(plan["criteria"]) == 1:
+        plan["criteria"][0]["core"] = True
+    # "python3 (3.8 or newer)": the command is the first word, the rest is a remark
+    plan["programs"] = list(dict.fromkeys(re.split(r"[\s(,;:]", p.strip())[0].lower() if re.match(r"\w[\w.+-]*[\s(,;:]", p.strip()) else p for p in plan["programs"]))
+    return plan
 
 
 def problems(plan: dict, root: Path) -> list[str]:
@@ -181,7 +202,11 @@ def plan_hash(plan: dict) -> str:
 
 
 def over(root: Path) -> str:
-    most = max(one_answer(m) - held_back(m, cap(root)) for m in (model_for(root, r)[0] for r in ("brain", "work", "test")))
+    most = 0
+    for role in ("brain", "work", "test"):
+        model, effort = model_for(root, role)
+        longest = longest_answer(role, model, effort, cap(root))
+        most = max(most, one_answer(model, longest) - held_back(model, longest, cap(root)))
     return f". One last long answer could still pass that by up to ${most:.2f}" if most > 0.005 else ""
 
 

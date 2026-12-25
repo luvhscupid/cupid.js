@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 
 def none(*_):
@@ -382,3 +384,33 @@ def user_edits_the_locked_checks(turn, prompt, cwd, plan, right):
 def brain_makes_up_a_skill(turn, prompt, cwd, plan, right):
     if turn["role"] == "brain" and turn["n"] == 1:
         return {**plan, "skills": ["magic"]}
+
+
+def work_thinks_too_long(turn, prompt, cwd, plan, right):
+    """As the real Claude Code does it (measured, 2.1.358): an answer that's all thinking hits the limit, is thrown away and asked for
+    again, four times, each one paid for in full."""
+    if turn["role"] != "work" or turn["n"] > int(os.environ.get("FAKE_TOO_LONG", 1)):
+        if turn["role"] == "work":
+            (cwd.parent / "seen.txt").write_text(str((cwd / "src" / "half.py").exists() and "Earlier answers here got longer" in prompt))
+        return None
+    (cwd / "src" / "half.py").write_text("# an hour of work\n")
+    chat = Path.home() / ".claude" / "projects" / "x" / f"{turn['session']}.jsonl"
+    chat.parent.mkdir(parents=True, exist_ok=True)
+    for n in range(4):
+        time.sleep(2)
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with open(chat, "a") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": now, "message": {
+                "id": f"{turn['n']}-{n}", "model": turn["model"], "stop_reason": "max_tokens", "content": [{"type": "thinking", "thinking": ""}],
+                "usage": {"input_tokens": 1000, "output_tokens": turn["longest"]}}}) + "\n")
+    return "error_during_execution"
+
+
+def brain_is_sloppy_then_brief(turn, prompt, cwd, plan, right):
+    """Slips in the bookkeeping, and later only what changes, as asked."""
+    if turn["role"] == "brain" and turn["n"] == 1:
+        return {**plan, "criteria": [{**c, "id": f"crit-{n}"} for n, c in enumerate(plan["criteria"])], "programs": ["Git (2.0 or newer)"],
+                "tasks": [{**t, "id": "one", "criteria": ["crit-0", "crit-7"]} for t in plan["tasks"]]}
+    if turn["role"] == "brain":
+        return {"summary": "makes the part, also from an empty file"}
+    return test_finds_a_gap(turn, prompt, cwd, plan, right)

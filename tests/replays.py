@@ -220,7 +220,7 @@ def a_call_thats_started_again_gets_whats_left():
     p.env.update(FAKE_SLIP="claude_code_fails", FAKE_COST="0.7")
     p.go()
     given = [c["budget"] for c in p.calls("work")]
-    assert len(given) == 2 and abs(given[0] - given[1] - 0.7) < 0.002, given
+    assert len(given) == 2 and 0 < given[1] < 1 - 0.71, given
 
 
 @covers("a_new_plan_starts_the_money_over")
@@ -274,6 +274,22 @@ def a_later_try_goes_on_without_a_new_plan():
         assert len(run.calls("brain")) == 1, "the plan was paid for again"
 
 
+@covers()
+def only_the_users_own_words_raise_the_limit():
+    p = Project(1, "claude_code_fails")
+    p.cupid("set", "cap_usd", "1")
+    p.env["FAKE_COST"] = "0.2"
+    p.planned()
+    p.go()
+    p.cupid("set", "cap_usd", "50")  # Lead can do this too
+    p.go(yes="yes")
+    assert p.record()["limit"] == 1, p.record()["limit"]
+    p.env.update(FAKE_SLIP="none", FAKE_COST="0.01")
+    p.go(yes="Yes, go on, up to $5.25")
+    p.landed()
+    assert p.record()["limit"] == 5.25 and p.calls("work")[-1]["budget"] > 3, p.record()
+
+
 @covers("a_killed_role_costs_nothing")
 def a_role_thats_cut_off_is_counted():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
@@ -289,13 +305,14 @@ def a_role_thats_cut_off_is_counted():
     (chats / "s1.jsonl").write_text("\n".join(map(json.dumps, (old, row))) + "\n{half a li", encoding="utf-8")
     home, roles.claude_home = roles.claude_home, lambda: p.tmp / ".claude"
     try:
-        for chat, low, high in (("s1", 0.05 + roles.one_answer("haiku"), 0.07 + roles.one_answer("haiku")), ("nowhere", 0.8, 0.8)):
+        for chat, low, high in (("s1", 0.05 + roles.one_answer("haiku", 16_000), 0.07 + roles.one_answer("haiku", 16_000)), ("nowhere", 0.8, 0.8)):
             rec = {"open": {"session": chat, "model": "haiku", "since": now.timestamp() - 60, "most": 0.8}}
             team = roles.Team(p.root, p.tmp, rec, 5, None, None)
-            team.budget("haiku")
+            team.budget("work", "haiku", "medium")
             assert low <= rec["spent"] <= high and not rec["open"], (chat, rec, low)
-            team._count({"total_cost_usd": rec["spent"] + 0.1}, chat)  # gone on with later: Claude Code's total has the first part in it
-            assert abs(rec["ever"] - rec["sessions"][chat]) < 0.001, rec
+            before = rec["ever"]
+            team._count({"total_cost_usd": 0.1}, chat)  # gone on with later: Claude Code's total leaves the cut-off part out (measured)
+            assert abs(rec["ever"] - before - 0.1) < 0.001, rec
     finally:
         roles.claude_home = home
 
@@ -1077,6 +1094,74 @@ def what_work_had_written_is_kept():
     assert (p.folder() / "seen.txt").read_text() == "True", "Work began from nothing after a stop"
 
 
+@covers()
+def an_answer_thats_all_thinking_isnt_asked_for_again():
+    p = Project(1, "work_thinks_too_long")
+    p.cupid("set", "work", "claude-sonnet-5-6:high")
+    p.cupid("set", "cap_usd", "9")
+    p.planned()
+    p.go()
+    p.landed()
+    first, second = p.calls("work")
+    assert first["longest"] == 64_000 and second["longest"] == 64_000, (first, second)
+    assert "Earlier answers here got longer than 64,000" in second["prompt"] and second["session"] == first["session"], second
+    assert (p.folder() / "seen.txt").read_text() == "True", "what was written before the cut is gone"
+    assert 0.64 < p.record()["ever"] < 1, f"one lost answer is paid for, not four: {p.record()['ever']}"
+    p = Project(1, "work_thinks_too_long")  # it stays too long, and the money is short
+    p.env.update(FAKE_TOO_LONG="2", CUPID_MOST_USD="3")
+    p.cupid("set", "work", "claude-sonnet-5-6:high")
+    p.cupid("set", "cap_usd", "9")
+    p.planned()
+    p.go()
+    p.not_landed("Thinking counts in that|That limit is fixed")
+    assert p.record()["ever"] <= 3, p.record()
+    p.env["CUPID_MOST_USD"] = "9"
+    before = len(p.calls("work"))
+    p.go(yes="yes")
+    p.landed()
+    assert "Earlier answers here got longer" in p.calls("work")[before]["prompt"], "a yes made the very same call again"
+
+
+@covers()
+def an_answer_has_room_for_the_effort_the_user_set():
+    for model, effort, cap, least, most in (("claude-sonnet-5-6", "high", "3.5", 32_000, 64_000), ("claude-sonnet-5-6", "medium", "3.5", 32_000, 32_000),
+                                            ("claude-opus-5-6", "high", "3.5", 32_000, 64_000), ("claude-haiku-5-5", "high", "0.5", 32_000, 64_000)):
+        p = Project(1)
+        p.cupid("set", "work", f"{model}:{effort}")
+        p.cupid("set", "cap_usd", cap)
+        p.planned()
+        p.go()
+        got = p.calls("work")[0]
+        assert got["model"] == model and least <= got["longest"] <= most, (model, effort, got["longest"])
+
+
+@covers()
+def words_next_to_a_yes_reach_work():
+    p = Project(1, "claude_code_fails").planned()
+    p.go()
+    p.env["FAKE_SLIP"] = "none"
+    p.go(yes="Yes, go on, the whole thing with good looks please")
+    p.landed()
+    assert "with good looks" in p.calls("work")[-1]["prompt"], "only the yes got through"
+    p = Project(1, "claude_code_fails").planned()
+    p.go()
+    p.env["FAKE_SLIP"] = "none"
+    before = len(p.calls("work"))
+    assert "cupid go --fix" in p.go(yes="Yes, and keep the answers short") and len(p.calls("work")) == before, p.out
+    p.go("--fix", yes="Yes, write the app in small pieces, with short answers")
+    p.landed()
+    assert len(p.calls("work")) == before + 1 and "in small pieces" in p.calls("work")[-1]["prompt"], "an extra call to repair an app that isn't there"
+
+
+@covers()
+def a_plan_isnt_written_again_for_a_slip():
+    p = Project(1, "brain_is_sloppy_then_brief", git=False).planned()
+    assert [c["role"] for c in p.calls()] == ["brain", "test", "brain", "test"], p.calls()
+    assert "also from an empty file" in p.out and "p1.value() is 1" in p.out, p.out
+    first, second = p.calls("test")
+    assert second["resumed"] and first["session"] == second["session"], "Test thought it all through again"
+
+
 @covers("checks_question_never_ends")
 def touched_checks_are_written_again_on_a_yes():
     p = Project(1, "user_edits_the_locked_checks").planned()
@@ -1101,6 +1186,26 @@ def a_remark_isnt_a_yes_and_lead_cant_write_one():
         r = subprocess.run([*CUPID, "hook", "guard"], env=p.env, cwd=p.root, capture_output=True, text=True,
                            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(p.root)}))
         assert r.returncode == 2, f"Lead can write the user's yes with {command}"
+
+
+@covers("a_plain_yes_asks_again", "a_change_after_the_comma_starts_it")
+def what_counts_as_a_yes():
+    """Word for word, both ways. What isn't a yes costs one more question, what's wrongly one builds something else than they want."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
+    from store import reads_as
+    for text in ("yes that's fine", "yes thats good", "yes that's right", "yes correct", "yes exactly", "yes lol", "yes sir", "start building",
+                 "yes and tell me when it's done", "yes you can build it", "yes, that works", "of course", "yes - build it", "yes build it but no rush",
+                 "yes, up to $1.50", "yes, no changes", "ok one more time", "the hotkey can change later, yes build it", "ya gapapa lanjut", "\U0001F44D\U0001F3FD", GO_ON):
+        assert reads_as(text) == "yes", f"asks again after: {text}"
+    for text in ("yes, make it blue", "ok, forget it", "ok, quit", "ok, pause", "yes, delete it", "ok, fix it", "yes, fix it", "yes, a darker blue",
+                 "yes, the button should be blue", "yes - make it blue", "yes (with a bigger font)", "yes and add dark mode", "yes, can you give it a dark theme",
+                 "yes, only the first task", "make it blue, yes", "iya, bikin biru", "do it again", "so ok", "yes, start over", "go back"):
+        assert reads_as(text) != "yes", f"read as a yes: {text}"
+    p = Project(1).planned()
+    p.go(yes="yes, make it blue")
+    p.not_landed("hasn't said a plain yes")
+    p.go(yes="yes that's fine")
+    p.landed()
 
 
 @covers("installed_skill_nobody_hears_of", "packet_points_at_no_skill", "quoted_skill_name_blocks_every_pass")

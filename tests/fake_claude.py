@@ -19,7 +19,8 @@ log = Path(os.environ["FAKE_LOG"])
 calls = [json.loads(ln) for ln in log.read_text().splitlines()] if log.is_file() else []
 task = (re.search(r"Your task now, (T\d+)", prompt) or [None, ""])[1]
 turn = {"role": "test" if role == "test" else role, "task": task, "n": 1 + sum(c["role"] == role for c in calls), "model": args[args.index("--model") + 1],
-        "budget": float(args[args.index("--max-budget-usd") + 1]), "resumed": "--resume" in args}
+        "budget": float(args[args.index("--max-budget-usd") + 1]), "resumed": "--resume" in args,
+        "session": args[args.index("--resume" if "--resume" in args else "--session-id") + 1], "longest": int(os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])}
 with open(log, "a") as f:
     f.write(json.dumps({**turn, "prompt": prompt[-3000:]}) + "\n")
 plan = json.loads(Path(os.environ["FAKE_PLAN"]).read_text())

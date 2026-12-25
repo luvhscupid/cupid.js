@@ -19,9 +19,9 @@ from pathlib import Path
 import screen
 import tools
 from checks import Checks, run_command
-from plan import SCHEMA, allowed, has_code, machine, plan_hash, problems, show, skills_here, tracked_files
+from plan import PART, SCHEMA, allowed, has_code, machine, plan_hash, problems, show, skills_here, tidy, tracked_files
 from roles import CHECKS_ANSWER, REPAIR_ANSWER, REVIEW_ANSWER, WORK_ANSWER, Team
-from store import (PLUGIN, WINDOWS, Stop, cap, cupid_dir, git, git_ok, head, identity, load_record, remove_tree, save_record,
+from store import (PLUGIN, YES, WINDOWS, Stop, cap, cupid_dir, git, git_ok, head, identity, load_record, remove_tree, save_record,
                    said_since, settings, user_said_yes, write_json, write_text)
 
 TRIES = 3   # per task, and rounds for the whole run
@@ -107,7 +107,8 @@ class Run:
         test = self.folder / "test"
         (test / "checks").mkdir(parents=True, exist_ok=True)
         (test / "standin").mkdir(exist_ok=True)
-        self.save(state="planning", plan_hash="", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False, ready=False)
+        self.save(state="planning", plan_hash="", locked="", questioned=[], changed_checks=[], reviews={}, accepted=None, told_outside=False, looked=False, ready=False,
+                  fixing="", reply="")
         facts = (f"Computer: {'Windows' if WINDOWS else 'Linux'}. Project folder: {self.root}\n{machine()}\n"
                  f"{'The project has code. Read what the change touches before you plan.' if has_code(self.root) else 'The folder has no code yet: this is a new app.'}\n")
         skills = [f"- {name}: {what}" for name, (_, what) in skills_here(self.root).items()][:40]
@@ -115,14 +116,14 @@ class Run:
         ask = f"{facts}\nWhat the user wants, from Lead:\n{words}\n"
         if change:
             ask = f"{facts}\nThe current plan:\n{json.dumps(self.plan, indent=1)}\n\nWhat has to change, from Lead:\n{words}\n" \
-                  "Give the whole plan again. Leave everything the change doesn't touch exactly as it is."
-        session, gaps = "", []
+                  "Give only the parts of the form that change, each one whole. What you leave out stays as it is."
+        session, tested, gaps = "", "", []
         for again in range(2):
-            session = self._brain(ask, session)
-            gaps = self._write_checks(change or again > 0)
+            session = self._brain(ask, session, change or again > 0)
+            gaps, tested = self._write_checks(change or again > 0, tested)
             if not gaps:
                 break
-            ask = "Test read the plan and can't check it as written. Fix the plan, whole again:\n- " + "\n- ".join(gaps)
+            ask = "Test read the plan and can't check it as written. Fix that: give only the parts of the form that change, each one whole.\n- " + "\n- ".join(gaps)
         write_json(self.folder / "plan.json", self.plan)
         page, picture = self.folder / "sketch.html", self.folder / "sketch.png"
         for old in (page, picture):
@@ -135,21 +136,24 @@ class Run:
         self.save(state="planned", plan_hash=plan_hash(self.plan), checks_hash=self.checks.hash(), asked_at=time.time())
         return text
 
-    def _brain(self, ask: str, session: str) -> str:
+    def _brain(self, ask: str, session: str, part: bool) -> str:
+        """`part`: there is a plan, and Brain gives only what changes in it. Writing it all again is what costs."""
         self.say("Brain is planning")
         for n in range(TRIES):
-            self.plan, session = self.team.ask("brain", "brain", ask, self.root, SCHEMA, "Read,Glob,Grep", session=session)
+            answer, session = self.team.ask("brain", "brain", ask, self.root, PART if part or n else SCHEMA, "Read,Glob,Grep", session=session)
+            self.plan = tidy({**self.plan, **answer} if part or n else answer)
             bad = problems(self.plan, self.root)
             if not bad:
                 return session
             self.say(f"the plan goes back to Brain: {bad[0][:140]}")
-            ask = "The plan can't be used yet. Fix these and give the whole plan again:\n- " + "\n- ".join(bad)
+            ask = "The plan can't be used yet. Fix these: give only the parts of the form that change, each one whole.\n- " + "\n- ".join(bad)
         raise Stop("I couldn't get a plan that holds up. What's still wrong: " + "; ".join(bad), kind="plan")
 
-    def _write_checks(self, changed: bool) -> list[str]:
-        """Test turns the plan into checks. Nothing it writes runs before the user's yes. Returns what can't be checked."""
+    def _write_checks(self, changed: bool, session: str = "") -> tuple[list[str], str]:
+        """Test turns the plan into checks. Nothing it writes runs before the user's yes. Returns what can't be checked, and Test's
+        chat: it goes on there when the plan is fixed, so it doesn't think it all through again."""
         self.say("Test is writing the checks")
-        test, session = self.folder / "test", ""
+        test = self.folder / "test"
         ask = (f"The plan:\n{self.brief}\n\nThe project (read only): {self.root}\n"
                f"{'The plan changed: bring the checks and the stand-in that are here in line with it.' if changed else ''}\n"
                f"drive.py, which you import:\n{(PLUGIN / 'lib' / 'drive.py').read_text(encoding='utf-8').split('import atexit')[0]}")
@@ -158,10 +162,10 @@ class Run:
                                             session=session)
             self.checks = Checks(test / "checks")
             if answer["status"] == "gap" and answer["gaps"]:
-                return answer["gaps"]
+                return answer["gaps"], session
             bad = self._check_problems()
             if not bad:
-                return []
+                return [], session
             self.say(f"the checks go back to Test: {bad[0][:140]}")
             ask = "These have to be fixed:\n- " + "\n- ".join(bad)
         raise Stop("I couldn't get checks that hold up for this plan. What's still wrong: " + "; ".join(bad), kind="plan")
@@ -177,7 +181,7 @@ class Run:
         for name in ("checks", "standin"):
             remove_tree(self.folder / "test" / name)
             (self.folder / "test" / name).mkdir()
-        gaps = self._write_checks(False)
+        gaps, _ = self._write_checks(False)
         if gaps:
             raise Stop("Test can't check this plan any more: " + listed(gaps), "Shall I plan it differently?", "checks")
         self.save(locked="", checks_hash=self.checks.hash())
@@ -191,6 +195,8 @@ class Run:
         started = time.time()
         self._get_ready()
         self._lock()
+        if fix and f"Cupid-Task: {self.plan['tasks'][-1]['id']}" not in git(self.wt, "log", "--format=%B", f"{head(self.root)}..HEAD"):
+            fix = ""  # nothing to repair yet: Work reads their words with its task
         if fix:
             self._work(f"The user says:\n{fix}\nChange the app so that's right, inside the plan.", "What the user asked for")
         for task in self.plan["tasks"]:
@@ -259,7 +265,7 @@ class Run:
                 self.say(f"{len(self.checks.ids)} checks locked: they fail without the app and pass on a stand-in")
                 return
             if n < TRIES:
-                self._fix_checks(bad)
+                self._fix_checks(bad, goes_on=True)
         raise Stop("Test couldn't write checks that work, so I can't promise anything about the app. The last problem: " + bad[0][:600],
                    "Shall I plan it differently?", "checks")
 
@@ -281,13 +287,15 @@ class Run:
         self.drop(base)
         return bad
 
-    def _fix_checks(self, bad: list[str], extra: str = "") -> dict:
+    def _fix_checks(self, bad: list[str], extra: str = "", goes_on: bool = False) -> dict:
+        """`goes_on`: the same Test as the round before, which still knows its checks. A disputed check gets a fresh one."""
         self.say(f"back to Test: {bad[0].splitlines()[0][:140]}")
         self.save(checks_hash="")  # Test is changing them now; if we're cut off here, they're simply proven again
-        answer, _ = self.team.ask("test", "test", f"The plan:\n{self.brief}\n\ndrive.py is at "
+        answer, session = self.team.ask("test", "test", f"The plan:\n{self.brief}\n\ndrive.py is at "
                                   f"{PLUGIN / 'lib' / 'drive.py'}: read its first lines.\nYour checks are in checks/, the stand-in in "
                                   f"standin/. Fix this, and change nothing else:\n- " + "\n- ".join(bad) + extra, self.folder / "test",
-                                  CHECKS_ANSWER, "Read,Glob,Grep,Write,Edit", writes=True)
+                                  CHECKS_ANSWER, "Read,Glob,Grep,Write,Edit", writes=True, session=self.rec.get("fixing", "") if goes_on else "")
+        self.save(fixing=session if goes_on else "")
         self.checks = Checks(self.folder / "test" / "checks")
         self.save(checks_hash=self.checks.hash())
         return answer
@@ -351,7 +359,9 @@ class Run:
                   f"Everything it has to do:\n{criteria}\nNames and shapes others count on, exactly as written:\n- "
                   + "\n- ".join(self.plan["contract"] or ["none"]) + f"\nYou may create or change only: {', '.join(self.plan['files'])}\n"
                   f"Not in this version: {'; '.join(self.plan['not_now']) or 'nothing'}\n"
-                  + (f"Read first: {', '.join(skills)}\n" if skills else "") + f"\n{what}")
+                  + (f"Read first: {', '.join(skills)}\n" if skills else "") + f"\n{what}"
+                  + (f"\n\nWhat the user wrote with their last answer. Do it where it's about how you work or what you build, inside the plan:\n{said}"
+                     if (said := self.rec.get("reply")) else ""))
         loose = self._loose() | self._touched()
         if self.rec.pop("unfinished", None):
             prompt += "\n\nYou were cut off in the middle of this. What you had written is in your folder: go on from there."
@@ -789,12 +799,24 @@ def cmd_go(root: Path, fix: bool) -> str:
         words = said_since(root, rec["asked_at"])
         if state != "asking" or not words:
             raise Stop("--fix sends the user's own answer to Work, and they haven't said anything since the question. Ask them first.")
+        run.save(reply="\n".join(words))
         # their yes to more work means new tries; the money cap stays
         return guarded(run, lambda: run.build(fix="\n".join(words)))
     if state in ("planned", "asking") and not user_said_yes(root, rec["asked_at"]):
+        said = said_since(root, rec["asked_at"])
+        if state == "asking" and said and re.findall(r"\w+", said[-1].lower())[:1] and re.findall(r"\w+", said[-1].lower())[0] in YES:
+            raise Stop("They began with a yes and asked for something more. Don't ask again: `cupid go --fix` hands all of it to Work. "
+                       "If it changes the plan itself: cupid plan --change.")
         raise Stop("The user hasn't said a plain yes since the question"
                    + (f" \"{rec['question']}\"" if rec.get("question") else " about the plan") + ". Ask them, then run this again. "
                    "If they want something changed: cupid plan --change" + (" or cupid go --fix." if state == "asking" else "."))
+    if state != "building":  # what stands next to a yes reaches Work too; a bare yes says nothing more
+        rec["reply"] = "\n".join(w for w in said_since(root, rec["asked_at"]) if len(w.split()) > 3)
+    if state == "asking":  # a higher limit in the user's own yes counts; a setting alone never raises what they said yes to
+        most = max((float(n) for w in said_since(root, rec["asked_at"]) for n in re.findall(r"\bup to \$ ?(\d+(?:\.\d+)?)", w, re.I)), default=0)
+        if most > rec["limit"]:
+            rec["more"], rec["limit"], rec["out_of_money"] = round(most - cap(root), 2), most, 0
+            run.team.limit = most
     if state == "asking" and rec["kind"] == "merge":
         rec["accepted"] = rec["points"]
     if state == "asking" and rec["kind"] == "strayed":
