@@ -95,7 +95,7 @@ Then `tasks.md` (usually one task: `## T1 <title> (tiny)` and `Criteria: C1`), `
 ## Tagging what gets built
 Every item under `## What` is `- [tag, class] what it must achieve` (what, never how; the how is the plan's job).
 - **tag:** `core` (the user asked for it, or a core item needs it) or `added` (your idea; never presented as the user's). Don't write `optional` items to ask about: since 0.8.1 an extra that isn't needed now goes under `## Later`, with no question for the user (asking about extras held clip-drop up for 16 minutes).
-- **class:** `guarded` (touches a gate, permission, verification step, deletion or deployment: the protection is never weakened), `build` (feature or fix: tight scope) or `creative` (look, experience, concept: explore boldly).
+- **class:** `guarded` (touches a gate, permission, verification step, deletion or deployment: the protection is never loosened), `build` (feature or fix: tight scope) or `creative` (look, experience, concept: explore boldly).
 - An idea is `added` only if it names the intent it serves and what's lost without it, doesn't roughly double the work, and adds no new system (accounts, auth, backend, analytics, a new service or dependency). At most 3.
 - An `added` item is never `guarded`: only the user raises a change to a protection. List any you think is needed under Risks.
 - If no core item is creative (a pure build or fix), there are no added items; your ideas go under `## Later`.

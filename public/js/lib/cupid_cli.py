@@ -1053,6 +1053,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     meta = run_meta(rd)
     r = lambda *names: [f"runs/{rd.name}/{n}" for n in names if (rd / n.rstrip("/")).exists()]  # noqa: E731
     alerts = " First read alerts.md: a hook flagged something." if (rd / "alerts.md").exists() else ""
+
+    def test_who() -> str:  # 0.9.1: a skill installed for Test reaches Test, named by where it is
+        paths = skill_read_paths(rd, "test", meta)
+        return role_pick(root, 'test', size=run_size(rd)) + (f"; skills to read: {', '.join(paths)}" if paths else "")
     half = stopped_halfway(rd)
     if half:
         return (f"a helper command stopped halfway, between its two writes. Run it again exactly as before; it "
@@ -1070,7 +1074,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"keep thinking with the user; pass each point to the same Brain (SendMessage; if none is running, "
                     f"start Brain ({role_pick(root, 'brain')})); Brain appends to "
                     "notes.md. If a plan is wanted, ask Brain for spec.md, tasks.md, touch.txt, skills.txt, deps.txt"
-                    + alerts, r("brief.md", "notes.md", "prefs.md") + plan_from)
+                    + installed_skills_text() + alerts, r("brief.md", "notes.md", "prefs.md") + plan_from)
         if not (rd / "spec.lock").exists():
             return ("show the user the criteria, touch list, new dependencies and the setup they'd still do by hand "
                     "(`## Setup`: how many steps, which are Claude's and which are theirs, and a simpler option if it "
@@ -1081,7 +1085,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if not (rd / "spec.lock").exists():
         return (f"freeze the spec: start Brain ({role_pick(root, 'brain', micro=True)}); it writes the spec (a 3-line micro-spec needs one yes from "
                 "the user; show them its criteria and its `## Setup` steps, if any, with the question), then "
-                f"{LOCK_SPEC} with that yes" + alerts, r("brief.md", "prefs.md", "spec.md", "touch.txt") + plan_from)
+                f"{LOCK_SPEC} with that yes" + installed_skills_text() + alerts,
+                r("brief.md", "prefs.md", "spec.md", "touch.txt") + plan_from)
     if meta.get("merged") and not meta.get("finalized"):
         sizes = task_sizes(rd)
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
@@ -1125,9 +1130,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     if gap is not None:
         return ("Test's spec check found a SPEC_GAP (verdict/spec-check.json): " + (gap or "see the file") + ". "
                 f"Brain ({role_pick(root, 'brain', micro=meta.get('mode') == 'exec')}) revises the spec, you show the user what changed and get a yes, "
-                f"then {LOCK_SPEC}, then a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) (a re-lock of the checks after that freeze needs no second yes)" + alerts, r("verdict/spec-check.json", "spec.md"))
+                f"then {LOCK_SPEC}, then a fresh Test ({test_who()}) (a re-lock of the checks after that freeze needs no second yes)" + alerts, r("verdict/spec-check.json", "spec.md"))
     if not (rd / "accept.lock").exists():
-        return (f"start a Test ({role_pick(root, 'test', size=run_size(rd))}): pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
+        return (f"start a Test ({test_who()}): pass 1 (spec check), then pass 2 (write accept/checks.json and run cupid lock checks; "
                 "it proves the checks red-first)" + alerts, r("spec.md", "tasks.md", "accept/"))
     vs = verify_spec(rd)
     if not vs["ok"]:  # 0.8.1: the plan was edited after the freeze; judging stops until it's frozen again or put back
@@ -1224,7 +1229,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         resumed = "" if since == head else \
             ("this try already has a commit from a Work that stopped: keep it, finish the task, and commit only if "
              "something is left; ")
-        skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
+        skills = ", ".join(skill_read_paths(rd, "work", meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
         unread = unreadable_reports(rd, task)
         if unread:  # 0.9.0: say what's wrong with the report, not only that an earlier Work stopped
@@ -1259,7 +1264,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
 
     def judge_again(task: str) -> tuple[str, list[str]]:
         return (f"{task}'s checks ran but no verdict came for them (a Test that stopped): start a fresh Test "
-                f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
+                f"({test_who()}): cupid verdict run {task}, then "
                 f"verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts, r("accept/checks.json"))
 
     def user_fail(task: str) -> tuple[str, list[str]] | None:
@@ -1286,7 +1291,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # 0.8.2: the refusal judged an older tree, and the newer one was judged since (a task tried again): the
             # verdict is judged again on the tree as it is now, not acted on
             return (f"{task}'s refused verdict judged an earlier tree: start a fresh Test "
-                    f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
+                    f"({test_who()}): cupid verdict run {task}, then "
                     f"verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts, r("accept/checks.json"))
         owners = {refusal_owner(x) or "user" for x in reasons}  # no owner known: the user decides, never a loop
         take_out = f'cupid state step "decision {task}: take out: <their words>"'
@@ -1299,7 +1304,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             if acted:  # 0.8.2: they answered (a new freeze, a re-lock, a list put back, a decision): judge what's there
                 # now; the old evidence no longer decides. If the cause is still there, the new evidence says so again.
                 return (f"the user answered {task}'s stop ({acted}): start a fresh Test "
-                        f"({role_pick(root, 'test', size=run_size(rd))}) to judge it as it is now: cupid verdict run "
+                        f"({test_who()}) to judge it as it is now: cupid verdict run "
                         f"{task}, then verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts,
                         r("accept/checks.json"))
         if "user" in owners and all(re.search(r"touch\.txt|deps\.txt", x) for x in reasons
@@ -1324,7 +1329,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             if owners == {"report"} and evf.is_file() and any(
                     f.stat().st_mtime > evf.stat().st_mtime for f in (rd / "work").glob("*.md")):
                 # 0.8.2: the report was fixed after this evidence: only Test is needed, Work has no code to change
-                return (f"{task}'s report was fixed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+                return (f"{task}'s report was fixed: start a fresh Test ({test_who()}) "
                         f"to judge it again: cupid verdict run {task}, then verdict/{task}-<try>.json"
                         + (screen if task == RUN_TASK else "") + alerts, r("accept/checks.json"))
             owners.add("work")
@@ -1341,7 +1346,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                         r(f"verdict/{vpath.name}"))
             return work_packet(t, tries, f"evidence/{evf.name}", len(work_reports(rd, t)) + 1)
         return (f"{task}'s verdict was refused for how it was written, not for the code ({why}): start a fresh Test "
-                f"({role_pick(root, 'test', size=run_size(rd))}) to judge it again and avoid that: cupid verdict run "
+                f"({test_who()}) to judge it again and avoid that: cupid verdict run "
                 f"{task}, then verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts,
                 r("accept/checks.json"))
 
@@ -1368,7 +1373,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "the user your concern in plain words and the options: go on with this PASS, or revise the spec "
                     f'with them (a new freeze). Log their answer with cupid state step "decision {t}: user: <their '
                     'words>" and ask for the next step again' + alerts, r(f"verdict/{lv[t].name}"))
-        return (f"you doubted {t}'s PASS ({why}): start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+        return (f"you doubted {t}'s PASS ({why}): start a fresh Test ({test_who()}) "
                 f"and give it your concern to look at closely: cupid verdict run {t}, then verdict/{t}-<try>.json"
                 + (screen if t == RUN_TASK else "") + alerts, r("accept/checks.json"))
     if judge_mode(rd) == "once":
@@ -1394,7 +1399,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return fix_step(root, rd, fix) + alerts, r(f"evidence/{t}-{run_try(rd, t)}.json")
             if work_since:
                 return (f"{t}'s latest verdict is {tv.get('verdict')} and its code changed since: start a fresh Test "
-                        f"({role_pick(root, 'test', size=run_size(rd))}) to judge it again: cupid verdict run {t}, "
+                        f"({test_who()}) to judge it again: cupid verdict run {t}, "
                         f"then verdict/{t}-<try>.json" + alerts, r("tasks.md", "accept/checks.json"))
             if chk["status"] == "invalid":
                 return refused(t, lv[t], chk["reasons"])
@@ -1408,7 +1413,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             newer_report = run_ev.is_file() and any(reps and reps[-1].stat().st_mtime > run_ev.stat().st_mtime
                                                     for reps in built.values())
             if work_since or not rv or newer_report:
-                return (f"every task is built: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the "
+                return (f"every task is built: start a fresh Test ({test_who()}) for the "
                         "one verdict this run gets (judge once: small run): cupid verdict run RUN, then verdict/RUN-<try>.json "
                         "covering every criterion" + screen + alerts, r("spec.md", "tasks.md", "accept/checks.json"))
             fix = evidence_fix(rd, wt, run_ev, None)  # a report or a stray commit: only Work can fix it, no try
@@ -1417,7 +1422,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             if rv.get("verdict") in ("SPEC_GAP", "BLOCKED"):
                 return (f"the run verdict is {rv['verdict']}: Brain revises the spec (SPEC_GAP) or you decide (BLOCKED); "
                         "changes to what gets built need the user's yes. If Test was only missing something it has now, a "
-                        f"fresh Test ({role_pick(root, 'test', size=run_size(rd))}) can judge it again: cupid verdict run RUN"
+                        f"fresh Test ({test_who()}) can judge it again: cupid verdict run RUN"
                         + screen + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
             if rv.get("verdict") == "FAIL":
                 uf = user_fail(RUN_TASK)
@@ -1446,7 +1451,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if v and v.get("verdict") == "PASS" and report_since(rd, task, lv[task]) and not unjudged(task):
             # 0.8.2: Work tried this task again (after a failed run verdict): its own tests and report are checked only
             # in a task's evidence, so the task is judged on its own before the run verdict, or a failing test lands
-            return (f"{task} has a new try since its PASS: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): "
+            return (f"{task} has a new try since its PASS: start a fresh Test ({test_who()}): "
                     f"cupid verdict run {task}, then verdict/{task}-<try>.json citing that evidence" + alerts,
                     r("tasks.md", "accept/checks.json"))
         if v and v.get("verdict") == "PASS":
@@ -1456,7 +1461,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # 0.8.0: a PASS that stopped counting (an older version's evidence, a broken seal) is never "done".
             # Its code didn't change, so only Test runs again; Work isn't asked for anything.
             if work_since:  # Work changed it since: Test judges the new commit
-                return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, "
+                return (f"start a fresh Test ({test_who()}): cupid verdict run {task}, "
                         f"then verdict/{task}-<try>.json citing that evidence" + alerts,
                         r("tasks.md", "accept/checks.json"))
             return refused(task, lv[task], chk["reasons"])
@@ -1473,13 +1478,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if (work_since and (built or mine)) or (v and report_since(rd, task, lv[task])) or (not v and built):
             # 0.8.2: a new commit that isn't this task's (an earlier task's, moved by a rebase) doesn't make an
             # unbuilt task judgeable: Test would spend a try on nothing
-            return (f"start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
+            return (f"start a fresh Test ({test_who()}): cupid verdict run {task}, then "
                     f"verdict/{task}-<try>.json citing that "
                     "evidence" + alerts, r("tasks.md", "accept/checks.json"))
         if v and v.get("verdict") in ("SPEC_GAP", "BLOCKED"):
             return (f"{task} is {v['verdict']}: Brain ({role_pick(root, 'brain', micro=meta.get('mode') == 'exec')}) revises the spec (SPEC_GAP) or you decide (BLOCKED); "
                     "changes to what gets built need the user's yes. If Test was only missing something it has now, a "
-                    f"fresh Test ({role_pick(root, 'test', size=run_size(rd))}) can judge it again: cupid verdict run {task}"
+                    f"fresh Test ({test_who()}) can judge it again: cupid verdict run {task}"
                     + alerts, r(f"verdict/{lv[task].name}"))
         fix = evidence_fix(rd, wt, rd / "evidence" / f"{task}-{run_try(rd, task)}.json", task) if v else None
         if fix:  # a FAIL caused only by the report or a stray commit is fixed by a report, not a new try
@@ -1501,7 +1506,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             if rhead != head or check_verdict(lv[RUN_TASK], rd, root)["status"] != "valid":
                 # 0.8.2: that FAIL judged an older tree (a task was tried again since) or no longer counts (a record
                 # re-made): a fresh run verdict, not Work on a task that's already fixed
-                return (f"the run verdict failed on an earlier tree: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+                return (f"the run verdict failed on an earlier tree: start a fresh Test ({test_who()}) "
                         "for the run verdict: cupid verdict run RUN, then verdict/RUN-<try>.json covering every criterion"
                         + screen + alerts, r("accept/checks.json"))
             uf = user_fail(RUN_TASK)
@@ -1516,9 +1521,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return work_packet(task, tries, f"evidence/{RUN_TASK}-{run_try(rd, RUN_TASK)}.json", tries + 1)
         if RUN_TASK not in lv and reuse_candidate(root, rd):  # nothing can have changed since Test passed it
             return ("every task passed and the final tree is the one Test already passed, under the same checks: "
-                    f"cupid verdict reuse && cupid verdict check (if reuse refuses, start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run "
+                    f"cupid verdict reuse && cupid verdict check (if reuse refuses, start a fresh Test ({test_who()}) for the run "
                     "verdict: cupid verdict run RUN)" + screen + alerts, [])
-        return (f"every task passed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run verdict: cupid verdict run RUN, then "
+        return (f"every task passed: start a fresh Test ({test_who()}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + screen + alerts, r("accept/checks.json"))
     uf = meta.get("user_fail") or {}
     if uf and uf.get("head") == head:  # 0.9.0: the user tried it and it didn't work; nothing changed since
@@ -1535,7 +1540,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         return refused(RUN_TASK, lv[RUN_TASK], rchk["reasons"])
     if work_since or rchk["status"] in ("stale", "superseded"):  # Work fixed what the run verdict was refused for,
         # or the tree moved since (a rebase): a fresh Test judges the tree as it is now, once
-        return (f"the code changed since the run verdict: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+        return (f"the code changed since the run verdict: start a fresh Test ({test_who()}) "
                 "for the run verdict: cupid verdict run RUN, then verdict/RUN-<try>.json covering every criterion"
                 + screen + alerts, r("accept/checks.json"))
     problems = merge_problems(root, rd)
@@ -1731,7 +1736,8 @@ def code_folders(root: Path) -> list[str]:
     """The folders Codanna should index (0.9.0): top-level folders git tracks code in, minus docs, built copies,
     vendored code and archives, so one index doesn't hold the same code twice. Code at the top level, or nothing
     found, means the whole project (".")."""
-    files = (_git(["ls-files"], cwd=root, check=False) or "").splitlines()
+    files = (_git(["ls-files", "--cached", "--others", "--exclude-standard"], cwd=root, check=False) or "").splitlines()
+    # 0.9.1: files not committed yet count too, so a new repo with its code in src/ isn't told to index "."
     tops, loose = set(), False
     for f in files:
         parts = f.split("/")
@@ -1771,10 +1777,42 @@ def registry() -> dict:
     return read_json(data_dir() / "skills" / "registry.json", {}) or {}
 
 
+SKILL_RUNTIME_LEFTOVERS = {"__pycache__", ".pytest_cache", "node_modules", ".DS_Store"}
+
+
 def skill_hash(d: Path) -> str:
-    """One hash over every file of a skill folder (path and content), so any change shows."""
-    parts = [f"{p.relative_to(d).as_posix()}:{sha256_file(p)}" for p in sorted(d.rglob("*")) if p.is_file()]
+    """One hash over every file of a skill folder (path and content), so any change shows. 0.9.1: what running the
+    skill's own scripts leaves behind (__pycache__ and the like) isn't a change to the skill."""
+    parts = [f"{p.relative_to(d).as_posix()}:{sha256_file(p)}" for p in sorted(d.rglob("*")) if p.is_file()
+             and not SKILL_RUNTIME_LEFTOVERS & set(p.relative_to(d).parts) and p.suffix != ".pyc"]
     return sha256_bytes("\n".join(parts).encode())
+
+
+def skill_roles(name: str, reg: dict | None = None) -> list[str]:
+    """The roles a skill was installed for (0.9.1). A skill nobody registered goes to Work, as before."""
+    return (reg if reg is not None else registry()).get(name, {}).get("roles") or ["work"]
+
+
+def role_skills(rd: Path, role: str, meta: dict | None = None) -> list[str]:
+    """The skills this run hands to `role` (0.9.1): in skills.txt, not skipped, installed for that role."""
+    skipped, reg = overrides(meta if meta is not None else run_meta(rd)), registry()
+    return [s for s in run_skills(rd) if s not in skipped and role in skill_roles(s, reg)]
+
+
+def skill_read_paths(rd: Path, role: str, meta: dict | None = None) -> list[str]:
+    """Where each of the role's skills is (0.9.1): the SKILL.md in Cupid's skill store, so the packet names a file
+    that exists. Not installed: its name only (preflight already stops the run for it)."""
+    reg = registry()
+    return [(Path(reg[s]["path"]) / "SKILL.md").as_posix() if reg.get(s, {}).get("path") else s
+            for s in role_skills(rd, role, meta)]
+
+
+def installed_skills_text() -> str:
+    """For the step where Brain plans (0.9.1): the installed skills, so skills.txt can name them at all."""
+    reg = registry()
+    names = [f"{n} ({', '.join(skill_roles(n, reg))})" for n in sorted(reg) if not n.startswith("_")]
+    return ("; installed skills (skills.txt lists the ones this plan needs; cupid state skills shows them): "
+            + ", ".join(names[:20])) if names else ""
 
 
 def overrides(meta: dict) -> dict:
@@ -2790,7 +2828,7 @@ def state_preflight(root: Path, rd: Path) -> int:
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
     import cupid_doctor
     sb = cupid_doctor.sandbox_row(root)
-    if sb["status"] != "ok":  # the user asked for the sandbox: a run without it would be weaker than they think
+    if sb["status"] != "ok":  # the user asked for the sandbox: a run without it would be less protected than they think
         add("sandbox", False, sb["detail"], sb["fix"])
     ok = all(c["ok"] for c in checks)
     out({"ok": ok, "checks": checks})
@@ -2825,7 +2863,7 @@ CONFIRM_MIN_QUOTE = 4  # characters; a 1-character quote is found almost anywher
 def state_confirm(root: Path, a) -> int:
     """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
     really in that file within 3 lines of the cited one. The root gets a checked list instead of re-reading
-    (the dig ability's "the root confirms every finding", made cheap)."""
+    (the dig ability's "the root confirms every finding", made small)."""
     src = Path(a.slug or "")
     if not src.is_file():
         die("give the findings file: cupid state confirm <file>", 2)
@@ -3391,7 +3429,7 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         done_mc = _git(["rev-parse", "HEAD"], cwd=root)
         landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     matches = landed == ev.get("tree_hash")
-    used = used_for_real(rd, ev)
+    used = used_for_real(rd, ev, sorted(k for k, v in (run_meta(rd).get("try_answers") or {}).items() if v == "yes"))
     done = {"merged": now(), "merge_commit": done_mc,  # what `cupid state rollback` reverts
             "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches,
             "used_for_real": used}  # 0.9.0: the summary step quotes it
@@ -3408,9 +3446,13 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
     return 0 if matches else 1
 
 
-def used_for_real(rd: Path, ev: dict) -> str:
-    """0.9.0: the report's first line says whether the app was really used, never only that checks passed."""
+def used_for_real(rd: Path, ev: dict, failed_tries: list[str] | None = None) -> str:
+    """0.9.0: the report's first line says whether the app was really used, never only that checks passed. 0.9.1: a
+    try that failed and was merged anyway on the user's yes comes first, so the line never says it worked."""
     core = frozen_core(rd)
+    if failed_tries:
+        return (f"Used for real: it failed. {' and '.join(failed_tries)} failed when the app was tried, and it was merged "
+                "anyway on your yes; what the try showed is in evidence/tries/.")
     if not core:
         return "No core use to try (a fix or a library): the checks passed."
     if core.get("manual"):
@@ -3430,6 +3472,14 @@ HANDOVER_WAIT = 10  # seconds to wait for the app's running sign
 HANDOVER_SIGN = re.compile(r"\b(running|ready|started|listening)\b", re.I)
 HANDOVER_ERROR = re.compile(r"\b(error|exception|traceback|fatal|failed|could ?n[o']t|can ?n?[o']t|cannot|unable|"
                             r"not found|missing|denied)\b", re.I)
+HANDOVER_NOT = re.compile(r"\b(not|n't|never|no longer|isn't|wasn't)\s+(yet\s+|been\s+)?(running|ready|started|listening)\b",
+                          re.I)
+
+
+def handover_sign(line: str) -> bool:
+    """A line that says the app runs (0.9.0): the sign, on a line that isn't an error ("could not get ready") and
+    doesn't deny it ("box is not running", 0.9.1)."""
+    return bool(HANDOVER_SIGN.search(line)) and not HANDOVER_ERROR.search(line) and not HANDOVER_NOT.search(line)
 
 
 def handover_needed(rd: Path, meta: dict) -> str:
@@ -3522,31 +3572,35 @@ def state_handover(root: Path, rd: Path, a) -> int:
             code = proc.poll()
             # 0.9.0: the running sign counts on a line that isn't itself an error ("could not get ready" isn't one);
             # a warning before it ("settings missing, using defaults") doesn't make a running app dead
-            if any(HANDOVER_SIGN.search(ln) and not HANDOVER_ERROR.search(ln) for ln in lines):
+            if any(handover_sign(ln) for ln in lines):
                 status = "ok"
                 break
             if code not in (None, 0):
                 why = f"it stopped right after starting (exit {code})"
                 break
             bad = next((ln for ln in lines if HANDOVER_ERROR.search(ln)), "")
-            if bad and code == 0:  # the start file is done, printed an error and no running sign: nothing runs
-                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
+            if bad and code == 0:  # 0.9.1: the start file is done with an error and no sign; the app it started in
+                status = "unconfirmed"  # the background may or may not run, so say which error, never "running"
+                why = f"its start file ended without a running sign, and its output shows an error: {bad.strip()[:200]}"
                 break
-        if status == "ok":  # said it runs; still there a moment later? (errors matter only without the sign)
+        if status == "ok":  # said it runs; still there a moment later?
             time.sleep(1.5)
             code = proc.poll()
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            first = next(i for i, ln in enumerate(lines) if handover_sign(ln))
+            later = next((ln for ln in lines[first + 1:] if HANDOVER_ERROR.search(ln)), "")
             if code not in (None, 0):
                 status, why = "failed", f"it said it was running, then stopped (exit {code})"
-        elif not why:
+            elif later:  # 0.9.1: a start file that put the app in the background said "started", then it crashed
+                status, why = "unconfirmed", f"it said it started, then its output shows an error: {later.strip()[:200]}"
+        elif not why:  # 0.9.1: still alive when the wait ends is unconfirmed, never failed, whatever it printed
             code = proc.poll()
             bad = next((ln for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()
                         if HANDOVER_ERROR.search(ln)), "")
-            if bad:
-                status, why = "failed", f"no running sign, and its output shows an error: {bad.strip()[:200]}"
-            else:
-                status = "unconfirmed" if code in (None, 0) else "failed"
-                why = ("it started, but it didn't say it's running within "
-                       f"{HANDOVER_WAIT} s" if status == "unconfirmed" else f"it stopped (exit {code})")
+            status = "unconfirmed" if code in (None, 0) else "failed"
+            why = (f"it stopped (exit {code})" if status == "failed" else
+                   f"it started, but it didn't say it's running within {HANDOVER_WAIT} s"
+                   + (f"; its output shows: {bad.strip()[:200]}" if bad else ""))
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
     rec = {"at": now(), "cmd": cmd if isinstance(cmd, str) else " ".join(cmd), "status": status, "why": why,
            "pid": proc.pid if proc else None, "output": "evidence/tries/handover.out"}
@@ -3554,8 +3608,11 @@ def state_handover(root: Path, rd: Path, a) -> int:
     m = re.search(r"^# (.+)$", (rd / "spec.md").read_text(encoding="utf-8"), re.M) if (rd / "spec.md").exists() else None
     name = m.group(1).strip() if m else root.name  # the app's name as the plan has it, not the folder's
     tell = {"ok": f"{name} is running. {core.get('use', '')}".strip() if core.get("use") else f"{name} is running.",
-            "unconfirmed": f"{name} is started, but it hasn't said it's running yet; if nothing happens, tell me "
-                           "(read its output first: " + rec["output"] + ").",
+            "unconfirmed": (f"{name} was started, but {why}; it may not be running. If it "
+                            "isn't, tell me (read its output first: " + rec["output"] + ")." if "error" in why
+                            or "shows:" in why else
+                            f"{name} is started, but it hasn't said it's running yet; if nothing happens, tell me "
+                            "(read its output first: " + rec["output"] + ")."),
             "failed": f"{name} didn't stay running: {why}. I'll look into it before calling this done."}[status]
     out({"handover": status, "why": why, "tail": tail, "tell_user": tell})
     return 0 if status in ("ok", "unconfirmed") else 1
@@ -4028,6 +4085,8 @@ SAVE_FOR_LATER = re.compile(r"\b(save|simpan)( it| aja| saja| dulu)? (for|untuk|
 SPEC_YES_WORDS = {"save", "simpan"}  # only an answer to the spec question
 SOFT_JOINS = {"but", "tapi"}  # 0.7.2: not a no by itself; what follows must be a side remark
 CONDITION_WORDS = {"except", "unless", "instead", "without", "kecuali"}  # a yes with these approves something else
+FIX_WORDS = {"fix", "fixed", "fixing", "repair", "redo", "rework", "perbaiki", "perbaikin", "benerin", "betulin",
+             "betulkan", "ulang", "ulangi"}  # 0.9.1: "yes, fix it" to "Merge it although try-1 failed?" isn't a merge
 FILLER_WORDS = {"it", "aja", "saja", "dulu", "ya", "yah", "deh", "dong", "just", "maybe", "the", "a", "an", "can",
                 "be", "is", "will", "bisa"}
 
@@ -4074,6 +4133,9 @@ def answer_problem(text: str, action: str | None = None) -> str | None:
     cond = [x for x in w if x in CONDITION_WORDS]
     if cond:
         return f"it adds a condition (\"{cond[0]}\")"
+    fix = [x for x in w if x in FIX_WORDS]
+    if fix and action and action.startswith("state merge") and "although" in action:
+        return f"it asks for a fix (\"{fix[0]}\"), not for the merge"
     if not any(yes(x) for x in w):
         return "it has no yes in it"
     for after_but, clause in _clauses(body):
@@ -4231,6 +4293,11 @@ def approval_action(a) -> str | None:
         return "lock checks --force"
     if cmd == "lock" and sub == "skill" and getattr(a, "adopt", None) and a.path:
         return "lock skill --adopt " + a.path.strip()
+    if cmd == "lock" and sub == "skill" and getattr(a, "remove", False) and a.path:
+        return "lock skill --remove " + a.path.strip()  # 0.9.1
+    if cmd == "lock" and sub == "skill" and a.path and (getattr(a, "approved", None) or "").strip() \
+            and not getattr(a, "fetch", False):
+        return "lock skill " + a.path.strip().replace("\\", "/")  # 0.9.1: a changed skill registered again
     if cmd == "lock" and sub == "touch" and a.path:
         return "lock touch " + a.path.strip().replace("\\", "/")
     if cmd == "verdict" and sub == "run" and getattr(a, "extra_try", False):
@@ -4497,6 +4564,7 @@ def main(argv=None) -> int:
     lk.add_argument("--fetch", action="store_true", help="skill: copy a source into quarantine and list it")
     lk.add_argument("--adopt", help="skill: on the user's yes, move it from quarantine with this adapter file")
     lk.add_argument("--name", help="skill: the name to quarantine it under")
+    lk.add_argument("--remove", action="store_true", help="skill: on the user's yes, take an installed skill out")
     lk.set_defaults(fn=cmd_lock)
 
     vd = sp.add_parser("verdict", help="check a verdict file is valid and current")
