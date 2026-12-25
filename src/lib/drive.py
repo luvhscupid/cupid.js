@@ -201,7 +201,7 @@ class App:
             if screen.front() in black and first in new:
                 screen.to_front(first)
                 since = time.monotonic()
-            elif not black and screen.processes_of(self.id, {cmd}):
+            elif not black and cmd in screen.processes_of(self.id, {cmd}):
                 since = time.monotonic()
             elif time.monotonic() - since > 0.7:
                 return
