@@ -112,7 +112,7 @@ def everything(p):
           f"{timed(lambda: F._es(p.root, 'mod_39*.py', 100))[1]:.0f} ms to ask Everything")
     slow = {"tool": "Bash", "command": "find /c/ -name python.exe"}
     said = hook(p, **slow)
-    assert 'es -n 50 -path "C:\\" python.exe' in said, said
+    assert "es -n 50 -path 'C:\\' 'python.exe'" in said, said
     cmd = said.split("Run this with Bash: ")[1].splitlines()[0]
     r, ms = timed(lambda: subprocess.run([T.CUPID_CMD[0], "-c", cmd], capture_output=True, text=True))
     assert r.returncode == 0 and "python.exe" in r.stdout.lower(), r

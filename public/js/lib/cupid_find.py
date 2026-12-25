@@ -213,7 +213,7 @@ def instead(event: dict, project: Path, index_root: Path, seen: Path, wide: bool
                     _again(seen, f"{who} {found} {ti.get('command') or ti.get('pattern')}".replace("\n", " ")):
                 return "", ""
             return "everything", (f"This would walk {found[0]}, outside the project, folder by folder, which can take minutes. Everything has "
-                                  f"it in an index. Run this with Bash: es -n 50 -path \"{found[0]}\" {found[1] or '<the file name>'}\n"
+                                  f"it in an index. Run this with Bash: es -n 50 -path '{found[0]}' '{found[1] or 'the file name'}'\n"
                                   "If you really need the slow search, run it again the same way.")
         if event.get("tool_name") != "Read" or not maps or any(ti.get(k) for k in ("offset", "limit", "pages")):
             return "", ""

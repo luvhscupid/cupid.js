@@ -1357,7 +1357,7 @@ class BigRunTests(unittest.TestCase):
         self.assertIsNone(ask())  # no Everything here
         self.es("C:\\x\\python.exe")
         self.assertIsNone(ask(agent_type="js:brain"))  # it has no Bash to run es with
-        self.assertIn('es -n 50 -path "C:\\" python.exe', ask())
+        self.assertIn("es -n 50 -path 'C:\\' 'python.exe'", ask())
         self.assertIsNone(ask())  # it insists
         self.assertIn("1 wide searches", self.B.used(rd))
         self.es(code=8)
