@@ -1582,6 +1582,17 @@ class CutViewTests(unittest.TestCase):
         for good in passed:
             self.assertEqual(self.cut(good), [], good)
 
+    def test_a_sentence_that_starts_with_a_percentage_is_kept_or_counted_never_dropped_unseen(self):
+        said = "87% of rows kept, the plan asks for 100%"
+        noise = [f"row {i} of part {chr(97 + i % 26)}{i * 7919 % 1000} copied" for i in range(400)]
+        self.assertIn(said, self.cut("\n".join(["AssertionError: no", said])))
+        far = "\n".join([said, *noise, "AssertionError: no"])
+        cut = self.cut(far)
+        self.assertNotIn(said, cut)
+        self.assertRegex(cut[0], r"^\[cupid: \d+ other lines cut between lines 1 and ")
+        for bar in (" 45%", "45.5% |", "100% [==========>]", " 45% 12/200"):
+            self.assertEqual(self.cut(bar), [], bar)
+
     def test_two_failing_tests_with_alike_names_and_two_reasons_all_stay(self):
         lines = ["a.py::test_a[x - y] FAILED", "a.py::test_a[x - z] FAILED", "a.py::test_a FAILED",
                  "FAILED a.py::test_a[x - y] - KeyError: 'a'", "FAILED a.py::test_a[x - y] - Killed", "FAILED a.py::test_a[x - z]"]
@@ -1591,7 +1602,8 @@ class CutViewTests(unittest.TestCase):
         noise = [f"step {i} of the import copied {i * 3} rows" for i in range(4000)]
         for why in ("gave up after 30s", "Killed", "worker timed out", "out of memory", "Aborted (core dumped)",
                     "process ended by SIGTERM", "child exited with code 137", "exit status 2", "result mismatch",
-                    "Connection reset by peer", "Segmentation fault"):
+                    "Connection reset by peer", "Segmentation fault", "bash: ./run.sh: No such file or directory",
+                    "'flask' is not recognized as an internal or external command,"):
             view = self.cut("\n".join(noise[:2000] + [why] + noise[2000:] + ["AssertionError: no"]))
             self.assertIn(why, view)
             self.assertLess(len(view), 60)

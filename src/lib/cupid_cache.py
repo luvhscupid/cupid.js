@@ -34,7 +34,8 @@ HEAD, TAIL = 40, 120  # lines shown then
 CHARS_PER_TOKEN = 4  # for the savings line only; real output runs nearer 2 to 3, so the line reads low
 
 ANSI = re.compile(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
-PROGRESS = re.compile(r"(^\s*\d{1,3}%|\[[=#>\-. ]{6,}\]|[█▓▒░]{4,}|^\s*[|/\\-]\s*$)")
+# "45%" alone is a progress bar; "87% of rows kept" says something, so it's kept or counted in a note
+PROGRESS = re.compile(r"(^\s*\d{1,3}(\.\d+)?%[^A-Za-z\u00c0-\uffff]*$|\[[=#>\-. ]{6,}\]|[█▓▒░]{4,}|^\s*[|/\\-]\s*$)")
 # A test that passed, by its runner's own mark in the runner's own place, never by a word in its name ("server is ok").
 # A line that only might be one stays: pytest, unittest, cargo, go, TAP (Node), jest and mocha, pytest's dots.
 PASSED_LINE = re.compile(r"^(?:(?P<pytest>[^\s:]+\.py::[\w:.]+(?:\[.*\])? PASSED(?:\s+\[\s*\d+%\])?|"
@@ -44,7 +45,7 @@ PASSED_LINE = re.compile(r"^(?:(?P<pytest>[^\s:]+\.py::[\w:.]+(?:\[.*\])? PASSED
 # "0 errors" and "no failures" say nothing went wrong, so they don't count as error lines
 CLEAN = re.compile(r"\b(0|no)\s+(errors?|fail(ed|ures?|ing)?)\b", re.I)
 ERROR = re.compile(r"(error|fail|exception|traceback|assert|panic|fatal|denied|refused|not found|undefined|unexpected|"
-                   r"cannot|can't|\bE\s{2,})", re.I)
+                   r"cannot|can't|no such file or directory|is not recognized|\bE\s{2,})", re.I)
 # Why a program stopped, when it doesn't say "error"
 CAUSE = re.compile(r"(\btim(ed?|ing)[ -]?out|\btimeout|\b(gave|giving) up\b|\bkilled\b|\bterminated\b|\babort|\bcrash|out of memory|"
                    r"\boom\b|\bsignal\b|\bSIG(KILL|TERM|SEGV|ABRT|INT|BUS|ILL|FPE|PIPE|HUP)\b|core dumped|segmentation|segfault|stack overflow|deadlock|"
