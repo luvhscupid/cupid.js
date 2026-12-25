@@ -38,6 +38,20 @@ fi
 # goes through here, so this matters.
 if [[ "${1:-} ${2:-}" == "hook role-scope" && -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
   event="$(cat)"
+  # Read and Glob matter only in a big run (it leaves a marker, cupid_big.py), only for Cupid's roles, and only when
+  # there's something to say: a whole read of a long file, a file search on Windows. They're the most common calls.
+  if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"(Read|Glob)\" ]]; then
+    kind="${BASH_REMATCH[1]}"
+    [[ -e "$CLAUDE_PROJECT_DIR/.cupid/big" && "$event" =~ \"agent_type\"[[:space:]]*:[[:space:]]*\"js: ]] || exit 0
+    if [[ "$kind" == Glob && "$OSTYPE" == linux* ]]; then exit 0; fi
+    if [[ "$kind" == Read ]]; then
+      if [[ "$event" =~ \"(offset|limit)\"[[:space:]]*:[[:space:]]*[0-9] ]]; then exit 0; fi
+      if [[ "$event" =~ \"file_path\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]]; then
+        f="${BASH_REMATCH[1]//\\\\//}"
+        if [[ -f "$f" ]] && (( $(wc -c < "$f") < 16000 )); then exit 0; fi
+      fi
+    fi
+  fi
   shopt -s nocasematch
   if [[ "$event" =~ \"tool_name\"[[:space:]]*:[[:space:]]*\"Bash\" && "$event" != *seals* && "$event" != *prompts* \
         && "$event" != *settings.json* && "$event" != *config.json* && "$event" != *registry.json* && "$event" != *data-id* \

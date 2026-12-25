@@ -64,7 +64,7 @@ ROLE_FILES = {  # what each role may write inside the active run folder; helper-
     "test": set(), "digger": set(), "work": set(),
 }
 HELPER_FILES = {"run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
-                "lead-timeline.json"}
+                "lead-timeline.json", "tools.json"}
 
 
 def run_write_allowed(role: str, target: Path, rd: Path) -> str | None:
@@ -151,7 +151,7 @@ BASH_WRITES = re.compile(r"(\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+(-\w*\s+)*-i|\b
                          r"\b(python3?|py|node|perl|ruby)\b.*\b(write|dump|unlink|rename|replace|remove|truncate|"
                          r"writeFile|appendFile|rmSync|copyfile|move)\w*)", re.I)
 GUARDED_RUN_PARTS = ("run.json", "spec.lock", "accept.lock", "state.json", "tokens.json", "untracked.json",
-                     "lead-timeline.json",
+                     "lead-timeline.json", "tools.json",
                      "/evidence", "/verdict/", "/accept/", "\\evidence", "\\verdict\\", "\\accept\\")
 # Setting one of these points the helper at another data folder: a fake seal and a fake record of messages (round 4).
 HELPER_ENV = re.compile(r"(?<![\w$])(CUPID_[A-Z0-9_]+|CLAUDE_PLUGIN_DATA|CLAUDE_PLUGIN_ROOT)\s*=", re.I)
@@ -279,9 +279,14 @@ def hook_role_scope(event: dict, root: Path) -> int:
     Bash: the guard above."""
     if event.get("tool_name") == "Bash":
         return bash_guard(event, root)
+    role = role_of(event)
+    if event.get("tool_name") in ("Glob", "Read"):  # a big run: the program answers with Everything or Codanna
+        import cupid_big
+        rd = active_run(root) if role else None
+        instead = cupid_big.answer(event, root, rd) if rd else None
+        return block(instead) if instead else 0
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
-    role = role_of(event)
     target = hook_target(event)
     if not target:
         return 0
@@ -472,6 +477,8 @@ def hook_subagent_stop(event: dict, root: Path) -> int:
                      "lead_total": usage.get("total", 0)}
             try:
                 update_json(rd / "lead-timeline.json", lambda d: d.setdefault("points", []).append(point))
+                import cupid_big
+                cupid_big.mark(root, rd)  # a run that goes on for long becomes a big one
             except LockTimeout as e:
                 log_line("hooks.log", f"lead timeline not recorded: {e}")
     if role_of(event) != "test":

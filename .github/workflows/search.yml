@@ -1,0 +1,68 @@
+# The tools a big run needs, for real: Codanna, context-mode and (Windows) Everything. No model is called, no secret is
+# needed. Only when something about them changes: building Codanna takes a few minutes.
+name: search
+on:
+  push:
+    branches: ["cupid/project-thread-5ih803"]
+  pull_request:
+    paths: ["src/lib/cupid_big.py", "src/lib/cupid_find.py", "src/bin/cupid", "tools/search_check.py", ".github/workflows/search.yml"]
+permissions:
+  contents: read
+jobs:
+  tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: actions/cache@v4
+        id: codanna
+        with:
+          path: ~/codanna
+          key: codanna-0.18.0-${{ matrix.os }}
+      - name: Codanna
+        if: steps.codanna.outputs.cache-hit != 'true'
+        run: cargo install codanna --version 0.18.0 --locked --root ~/codanna
+      - name: context-mode
+        run: mkdir -p ~/cm && cd ~/cm && npm init -y > /dev/null && npm install --ignore-scripts context-mode@2.2.24
+      - name: Everything and its command line (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\everything | Out-Null
+          foreach ($z in 'Everything-1.4.1.1032.x64.zip', 'ES-1.1.1.40.x64.zip') {
+            Invoke-WebRequest "https://www.voidtools.com/$z" -OutFile "$env:RUNNER_TEMP\$z"
+            Expand-Archive "$env:RUNNER_TEMP\$z" C:\everything -Force
+          }
+          Get-ChildItem C:\everything | Format-Table Name, Length
+          Start-Process C:\everything\Everything.exe -ArgumentList '-startup', '-admin'
+          'C:\everything' >> $env:GITHUB_PATH
+          foreach ($i in 1..60) {
+            & C:\everything\es.exe -timeout 2000 -n 1 python.exe
+            if ($LASTEXITCODE -eq 0 -and (& C:\everything\es.exe -n 1 python.exe)) { "ready after $i tries"; break }
+            Start-Sleep 2
+          }
+      - name: The real tools
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          export PATH="$HOME/codanna/bin:$PATH"
+          python tools/search_check.py ~/cm/node_modules/context-mode
+      - name: The same tests as in selftest.py, with the real Codanna
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          export PATH="$HOME/codanna/bin:$PATH"
+          python tools/selftest.py BigRunTests CodannaConnectorTests
