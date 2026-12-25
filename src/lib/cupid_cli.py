@@ -4162,8 +4162,18 @@ SAVE_FOR_LATER = re.compile(r"\b(save|simpan)( it| aja| saja| dulu)? (for|untuk|
 SPEC_YES_WORDS = {"save", "simpan"}  # only an answer to the spec question
 SOFT_JOINS = {"but", "tapi"}  # 0.7.2: not a no by itself; what follows must be a side remark
 CONDITION_WORDS = {"except", "unless", "instead", "without", "kecuali"}  # a yes with these approves something else
-FIX_WORDS = {"fix", "fixed", "fixing", "repair", "redo", "rework", "perbaiki", "perbaikin", "benerin", "betulin",
-             "betulkan", "ulang", "ulangi"}  # 0.9.1: "yes, fix it" to "Merge it although try-1 failed?" isn't a merge
+FIX_WORDS = {"fix", "fixed", "fixing", "repair", "redo", "rework", "retry", "perbaiki", "perbaikin", "benerin",
+             "betulin", "betulkan", "ulang", "ulangi"}  # 0.9.1: "yes, fix it" to "Merge it although try-1 failed?"
+# 0.9.1 (the full review, 7): a verb is a yes only alone or in a set phrase ("go", "go ahead", "do it", "merge it");
+# "go back", "start over please", "build it again" and "ok let me think" ask for something else
+VERB_YES = {"go", "do", "ship", "merge", "freeze", "build", "start", "continue", "resume", "install", "trust",
+            "rollback", "retry", "execute", "exec", "lanjut", "lanjutkan", "gas", "gass", "jalan", "jalankan",
+            "eksekusi"}
+VERB_FORMS = VERB_YES | {v + "ing" for v in VERB_YES} | {v[:-1] + "ing" for v in VERB_YES if v.endswith("e")} | \
+    {v + v[-1] + "ing" for v in VERB_YES} | {v + "s" for v in VERB_YES}  # "start building", "go merging"
+SET_PHRASE = {"it", "ahead", "now", "please", "pls", "then", "on", "for", "this", "that", "right", "away", "and",
+              "sekarang", "aja", "saja", "dulu", "ya", "yah", "deh", "dong", "yuk", "ayo"}
+NOT_YES = {"back", "over", "nothing", "think", "again", "balik", "mikir", "pikir", "kembali"}
 FILLER_WORDS = {"it", "aja", "saja", "dulu", "ya", "yah", "deh", "dong", "just", "maybe", "the", "a", "an", "can",
                 "be", "is", "will", "bisa"}
 
@@ -4215,6 +4225,16 @@ def answer_problem(text: str, action: str | None = None) -> str | None:
         return f"it asks for a fix (\"{fix[0]}\"), not for the merge"
     if not any(yes(x) for x in w):
         return "it has no yes in it"
+    off = [x for x in w if x in NOT_YES]
+    if off:
+        return f"it asks for something else (\"{off[0]}\")"
+    if not any(yes(x) and x not in VERB_YES for x in w):  # only verbs: each alone or in a set phrase in its clause
+        for _, clause in _clauses(body):
+            cw = _words(clause)
+            extra = [x for x in cw if x not in VERB_FORMS and x not in SET_PHRASE and x not in FILLER_WORDS]
+            if extra and any(x in VERB_YES for x in cw):
+                return f"a bare \"{next(x for x in cw if x in VERB_YES)}\" is a yes only alone or as in \"go " \
+                       f"ahead\", \"do it\" (it also says \"{extra[0]}\")"
     for after_but, clause in _clauses(body):
         cw = _words(clause)
         later = [x for x in cw if x in LATER_WORDS]

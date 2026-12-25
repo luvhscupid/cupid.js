@@ -4533,6 +4533,17 @@ class ApprovalLifecycleTests(unittest.TestCase):
                 r = self.ask_then(reply, quote)
                 self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_bare_verb_is_a_yes_only_alone_or_in_a_set_phrase(self):
+        """0.9.1 (the full review, 7): "go back", "start over please", "do nothing yet", "ok let me think" and "build
+        it again" ask for something else; on the merge-anyway question "retry" asks for a fix."""
+        import cupid_cli
+        for words in ("go back", "start over please", "do nothing yet", "ok let me think", "build it again",
+                      "build the other one"):
+            self.assertIsNotNone(cupid_cli.answer_problem(words, "lock spec"), words)
+        for words in ("go", "go ahead", "do it", "merge it", "retry", "yes, undo it", "lanjutkan aja"):
+            self.assertIsNone(cupid_cli.answer_problem(words, "lock spec"), words)
+        self.assertIsNotNone(cupid_cli.answer_problem("retry", "state merge (although try-1 failed)"))
+
     def test_an_edited_record_is_refused_until_the_user_speaks_again(self):
         self.p.cupid("lock", "spec")
         self.say("hello")
