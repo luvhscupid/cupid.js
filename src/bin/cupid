@@ -15,9 +15,6 @@ new_enough() {  # "Python 3.12.3" -> yes when 3.9 or newer
 # Most sessions have nothing to record there, so answer without Python when this session is no run's Lead (its
 # key isn't in any tokens.json), the project has no .cupid/, or Cupid started the session itself.
 always_python=""
-# evo:begin (private build only; tools/release.py cuts this block): SessionEnd files evo records, so always Python
-always_python=1
-# evo:end
 if [[ "${1:-} ${2:-}" == "hook session-end" && -z "$always_python" ]]; then
   [[ -n "${CUPID_NESTED:-}" ]] && exit 0
   event="$(cat)"

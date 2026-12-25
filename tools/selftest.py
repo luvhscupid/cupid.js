@@ -4,7 +4,7 @@
 Usage: python3 tools/selftest.py [-v]
 
 Covers the plugin layout, every `cupid` helper, the six hooks, the local-model fallback,
-the release build, and the failure cases from spec Stage 2: a planted fake test,
+and the failure cases from spec Stage 2: a planted fake test,
 a reverted fix, empty evidence and a made-up exit code must never come out as a valid PASS.
 """
 from __future__ import annotations
@@ -256,37 +256,17 @@ class Project:
 
 
 class LayoutTests(unittest.TestCase):
-    def test_marketplace_serves_the_public_build(self):
-        import filecmp
-        import release
+    def test_marketplace_serves_src(self):
         m = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
         self.assertEqual([p["name"] for p in m["plugins"]], ["js"])
-        self.assertEqual(m["plugins"][0]["source"], "./public/js")  # never the private src/ tree
-        pub = ROOT / "public" / "js"
-        self.assertFalse((pub / "skills" / "evo").exists())
-        named = [str(p.relative_to(pub)) for p in pub.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-                 and re.search(r"\bevo\b", p.read_text(encoding="utf-8", errors="ignore"), re.I)]
-        self.assertEqual(named, [])  # the private part's name appears in no public file, the launcher included
-        fresh = release.build(Path(tempfile.mkdtemp(prefix="cupid-pub-")) / "js")
-        try:
-            stale = []
-
-            def walk(c, rel=""):
-                stale.extend(f"{rel}{n}" for n in c.left_only + c.right_only + c.diff_files + c.funny_files)
-                for name, sub in c.subdirs.items():
-                    walk(sub, f"{rel}{name}/")
-            walk(filecmp.dircmp(fresh, pub, ignore=["__pycache__"]))
-            self.assertEqual(stale, [], "public/js is stale: run python3 tools/release.py public/js")
-        finally:
-            shutil.rmtree(fresh.parent, ignore_errors=True)
-        modes = sorted(d.name for d in (pub / "skills").iterdir()
+        self.assertEqual(m["plugins"][0]["source"], "./src")
+        modes = sorted(d.name for d in (SRC / "skills").iterdir()
                        if frontmatter(d / "SKILL.md").get("user-invocable") != "false")
         self.assertEqual(modes, ["doctor", "exec", "install", "read", "think"])  # only the user's modes are commands
-        # MIT, in the source and the build the marketplace serves
+        # MIT, in the repo and in what the marketplace serves
         self.assertTrue((ROOT / "LICENSE").read_text().startswith("MIT License"))
-        self.assertEqual((pub / "LICENSE").read_text(), (ROOT / "LICENSE").read_text())
-        for p in (SRC, pub):
-            self.assertEqual(json.loads((p / ".claude-plugin" / "plugin.json").read_text())["license"], "MIT")
+        self.assertEqual((SRC / "LICENSE").read_text(), (ROOT / "LICENSE").read_text())
+        self.assertEqual(json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())["license"], "MIT")
         self.assertEqual(m["plugins"][0]["version"],
                          json.loads((SRC / ".claude-plugin" / "plugin.json").read_text())["version"])
 
@@ -300,8 +280,8 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([p.name for p in (SRC / "bin").iterdir()], ["cupid"])  # bin/ is on PATH
 
     def test_skills(self):
-        modes = {"think", "exec", "read", "install", "doctor", "evo"}
-        startable = {"think", "exec", "read", "doctor"}  # after the user's yes (0.6.1, 0.7.1); install and evo: typed only
+        modes = {"think", "exec", "read", "install", "doctor"}
+        startable = {"think", "exec", "read", "doctor"}  # after the user's yes (0.6.1, 0.7.1); install: typed only
         for d in (SRC / "skills").iterdir():
             fm = frontmatter(d / "SKILL.md")
             self.assertEqual(fm["name"], d.name)
@@ -1715,8 +1695,7 @@ class LiveRunFixTests(unittest.TestCase):
     def test_no_role_is_asked_for_its_reasoning(self):
         pat = re.compile(r"\b(show|log|write|quote|record|hand over|paste|explain)\b[^.\n]{0,30}\b(your|its|the model's)"
                          r"\s+(thinking|reasoning|thoughts|chain of thought|thought process)", re.I)
-        files = [f for f in list((SRC / "agents").glob("*.md")) + list((SRC / "skills").glob("*/SKILL.md"))
-                 if "evo" not in f.parts]
+        files = [f for f in list((SRC / "agents").glob("*.md")) + list((SRC / "skills").glob("*/SKILL.md"))]
         hits = [f"{f.name}: {m.group(0)}" for f in files for m in pat.finditer(f.read_text())]
         self.assertEqual(hits, [])
         self.assertFalse([f.name for f in files if "think.md" in f.read_text()])
@@ -2076,20 +2055,6 @@ class ReviewFixTests(unittest.TestCase):
         r = self.p.cupid("lock", "spec", "--approved", "yes freeze it")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_release_guard_refuses_the_repo_and_a_stranger_folder(self):
-        # Calls the guard only; nothing is built or deleted.
-        sys.path.insert(0, str(ROOT / "tools"))
-        import release
-        for bad in (ROOT, ROOT / "src", ROOT.parent, ROOT / "docs"):
-            with self.assertRaises(SystemExit):
-                release.safe_destination(bad)
-        other = self.p.tmp / "notes"
-        other.mkdir()
-        (other / "mine.txt").write_text("keep me")
-        with self.assertRaises(SystemExit):
-            release.safe_destination(other)
-        release.safe_destination(self.p.tmp / "fresh-build")  # a new folder is fine
-        self.assertTrue((other / "mine.txt").exists())
 
 
 class FicentCodeTests(unittest.TestCase):
@@ -2676,25 +2641,12 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("claude plugin install context-mode@context-mode", res["command"])
 
 
-class EvoTidyReleaseTests(unittest.TestCase):
+class TidyTests(unittest.TestCase):
     def setUp(self):
         self.p = Project()
 
     def tearDown(self):
         self.p.close()
-
-    def test_evo_records_runs_and_marks_due(self):
-        rd, wt = self.p.exec_run(fix=False)
-        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[])
-        self.p.cupid("state", "end", "--status", "failed")
-        r = self.p.hook("session-end", {"hook_event_name": "SessionEnd"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        recs = list((self.p.data / "evo" / "runs").glob("*.json"))
-        self.assertEqual(len(recs), 1)
-        self.assertEqual(json.loads(recs[0].read_text())["fails"], 1)
-        self.assertEqual(len(json.loads((self.p.data / "evo" / "due.json").read_text())["runs"]), 1)
-        self.p.hook("session-end", {})
-        self.assertEqual(len(list((self.p.data / "evo" / "runs").glob("*.json"))), 1)  # recorded once
 
     def test_tidy_moves_strays_to_trash(self):
         (self.p.root / "src" / "spec.lock").write_text("{}")
@@ -2719,13 +2671,6 @@ class EvoTidyReleaseTests(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertIn("cupid/", self.p.git("branch", "--list", "cupid/*"))  # the commits stay on the run branch
 
-    def test_release_build_has_no_evo(self):
-        import release
-        out = release.build(self.p.tmp / "dist")
-        self.assertFalse((out / "skills" / "evo").exists())
-        self.assertFalse((out / "lib" / "cupid_evo.py").exists())
-        self.assertIn("SessionEnd", json.loads((out / "hooks" / "hooks.json").read_text())["hooks"])  # Lead's tokens
-        self.assertNotIn("evo", (out / "lib" / "cupid_cli.py").read_text())
 
 
 class Round3Tests(unittest.TestCase):
@@ -3052,7 +2997,7 @@ class PcRun012Tests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "uses a PATH with no Python, POSIX layout")
     def test_session_end_answers_without_python_when_nothing_is_recorded(self):
-        pub = ROOT / "public" / "js" / "bin" / "cupid"  # the public build: the private one files evo records here
+        pub = CUPID
         self.p.cupid("state", "init", "x", "--mode", "exec")
         tr = self.p.tmp / "lead.jsonl"
         tr.write_text(json.dumps({"message": {"id": "m1", "usage": {"input_tokens": 4}}}) + "\n")
@@ -4424,8 +4369,8 @@ class Release081Tests(unittest.TestCase):
 
 
 class LearningReachesTheRunTests(unittest.TestCase):
-    """0.7.3: Auto-Adapt saved preferences that nothing read, and evo marked analyses due that nobody heard about.
-    These tests check that the preferences really reach Lead and Brain, and that a due analysis reaches the user."""
+    """0.7.3: Auto-Adapt saved preferences that nothing read.
+    These tests check that the preferences really reach Lead and Brain."""
 
     def setUp(self):
         self.p = Project()
@@ -4475,30 +4420,6 @@ class LearningReachesTheRunTests(unittest.TestCase):
         self.assertEqual(len(prefs), 10)
         self.assertEqual(prefs[0], "preference number 13")  # the newest come first
 
-    def test_a_due_analysis_is_told_once_per_step_and_cleared_after_it(self):
-        rd, wt = self.p.exec_run(fix=False)
-        self.p.write_verdict(rd, wt, verdict="FAIL", criteria=[])
-        self.p.cupid("state", "end", "--status", "failed")
-        self.p.hook("session-end", {"hook_event_name": "SessionEnd"})
-        note = self.j("next").get("note", "")
-        self.assertIn("/js:evo", note)
-        self.assertIn("1 recorded Cupid.js run is due", note)
-        self.assertEqual(len(self.j("evo", "due")["due"]), 1)
-        self.assertNotEqual(self.p.cupid("state", "evo", "done", "nope-001").returncode, 0)  # only due runs
-        self.assertEqual(self.j("evo", "done")["cleared"], 1)
-        self.assertNotIn("/js:evo", self.j("next").get("note", ""))
-        self.assertEqual(json.loads((self.p.data / "evo" / "analysed.json").read_text())["analyses"][0]["runs"][0]
-                         ["why"], "fail, blocked or correction")
-
-    def test_the_public_build_has_no_evo_command_or_line(self):
-        pub = ROOT / "public" / "js"
-        text = (pub / "lib" / "cupid_cli.py").read_text()
-        self.assertNotIn("evo", text)
-        r = subprocess.run([*([shutil.which("bash") or "bash"] if os.name == "nt" else []), str(pub / "bin" / "cupid"),
-                            "state", "evo", "due"], cwd=self.p.root, env=self.p.env, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("invalid choice", r.stderr)
 
 
 class AdversarialTests(unittest.TestCase):

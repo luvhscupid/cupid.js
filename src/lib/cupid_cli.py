@@ -2581,12 +2581,6 @@ def cmd_state(a) -> int:
         if prefs:
             res["preferences"] = prefs
         note = version_note(rd)
-        # evo:begin (private build only; tools/release.py cuts this block)
-        import cupid_evo
-        due = cupid_evo.due_line(data_dir())
-        if due:
-            note = f"{note} {due}" if note else due
-        # evo:end
         if note:
             res["note"] = note
         if rd:
@@ -2657,11 +2651,6 @@ def cmd_state(a) -> int:
         return state_migrate(root)
     if sub == "confirm":  # works with or without a run: diggers can serve /js:read and /js:think too
         return state_confirm(root, a)
-    # evo:begin (private build only; tools/release.py cuts this block)
-    if sub == "evo":
-        import cupid_evo
-        return cupid_evo.cmd(a)
-    # evo:end
     if sub == "show":
         if cupid_dir(root).is_dir():
             render_state_md(root)
@@ -4682,11 +4671,6 @@ def cmd_hook(a) -> int:
     note_hook_seen(a.name)
     fn = HOOKS.get(a.name)
     code = fn(event, root) if fn else 0
-    # evo:begin (private build only; tools/release.py cuts this block)
-    if a.name == "session-end":
-        import cupid_evo
-        cupid_evo.record(root, data_dir())
-    # evo:end
     return code
 
 
@@ -4727,9 +4711,6 @@ def main(argv=None) -> int:
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
                                               "compare", "setup", "later", "doubt", "try",
                                               "handover"])
-    # evo:begin (private build only; tools/release.py cuts this block)
-    next(x for x in s._actions if x.dest == "sub").choices.append("evo")
-    # evo:end
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])

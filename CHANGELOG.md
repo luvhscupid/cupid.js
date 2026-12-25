@@ -119,7 +119,7 @@ Rebuilt from the win-picker and clip-drop runs, replayed start to finish.
 - The whole-run verdict proves the merge. Adding a criterion mid-run no longer makes every task be judged again, and an update of Cupid.js mid-run no longer makes every PASS impossible.
 - A task can be judged again without Work writing a new report; a commit nobody reported still shows up.
 - Fixed: the size flag counted other tasks' lines; Python's cache folder broke the check lock (and bytecode planted there is never loaded); a file locked for a moment by an antivirus could erase the run's seal; a brand-new repo with no commit crashed instead of saying what to do.
-- Fixed (found by an independent check of 0.7.3): editing run.json could switch the seal off and let wrong code merge on altered evidence; preferences changed mid-run didn't reach Brain; ten preferences pushed the step's files out of `cupid state next`; one very long preference hid all the others; a run Test blocked counted as clean for evo.
+- Fixed (found by an independent check of 0.7.3): editing run.json could switch the seal off and let wrong code merge on altered evidence; preferences changed mid-run didn't reach Brain; ten preferences pushed the step's files out of `cupid state next`; one very long preference hid all the others.
 - Corrected: a run started before 0.4.8 can still be finished (this line first said it couldn't). In 0.8.0 its first judging made a new seal; from 0.8.1 that takes a re-lock of the checks, which runs them on the base again, with your yes.
 
 ## 0.7.3 (Dec 23, 2026), cycle 40, merge commit 223878b
