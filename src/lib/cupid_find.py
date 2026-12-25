@@ -14,6 +14,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -167,6 +168,9 @@ def mcp_tools(cmd: list[str], cwd: Path, wait: float = 15) -> tuple[list[str] | 
 LONG_FILE = 16_000  # bytes; context-mode sends whole reads over 16 KB away too, so the map is there when that happens
 MAP_KINDS = {"Function", "Method", "Class", "Struct", "Enum", "Trait", "Interface", "TypeAlias", "Macro"}
 MAP_CHARS = 9_000
+LISTED = 200        # files named in one answer
+CODE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h", ".cpp",
+        ".hpp", ".rb", ".php", ".swift", ".scala", ".lua", ".sh", ".ps1"}
 
 
 def code_map(index_root: Path, file: Path) -> str | None:
@@ -196,3 +200,69 @@ def code_map(index_root: Path, file: Path) -> str | None:
     cut = text[:MAP_CHARS].rsplit("\n", 1)[0] if len(text) > MAP_CHARS else text
     left = len(rows) - cut.count("\n") - 1
     return cut + (f"\n... and {left} more, not listed: Grep this file for them" if left else "")
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def instead(event: dict, project: Path, index_root: Path, seen: Path, files: bool = True, maps: bool = True) -> tuple[str, str]:
+    """(the tool, its answer) for a role's Glob or whole Read of a long code file, or ("", "") to let the call run.
+    Never a dead end: a search nothing answered runs as usual, a read of part of a file always runs, and so does a
+    second whole read of the same file by the same agent (`seen` keeps those)."""
+    ti, cwd = event.get("tool_input") or {}, Path(event.get("cwd") or project)
+    project = Path(project).resolve()
+    if event.get("tool_name") == "Glob" and files:
+        folder, pattern = (cwd / str(ti.get("path") or ".")).resolve(), str(ti.get("pattern") or "")
+        if not pattern or os.path.isabs(pattern) or ".." in pattern or not _inside(folder, project):
+            return "", ""
+        found = find_files(folder, pattern)
+        if not found:
+            return "", ""
+        more = f"\n... and {len(found) - LISTED} more: ask for a narrower pattern" if len(found) > LISTED else ""
+        return "everything", (f"Everything answered this search. {len(found)} files in {folder.as_posix()} fit "
+                              f"{pattern}:\n" + "\n".join(found[:LISTED]) + more)
+    if event.get("tool_name") != "Read" or not maps or any(ti.get(k) for k in ("offset", "limit", "pages")):
+        return "", ""
+    f = (cwd / str(ti.get("file_path") or "")).resolve()
+    try:
+        if f.suffix.lower() not in CODE or not _inside(f, project) or f.stat().st_size < LONG_FILE:
+            return "", ""
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            lines = sum(1 for _ in fh)
+        known = seen.read_text(encoding="utf-8").splitlines() if seen.is_file() else []
+        line = f"{event.get('agent_id') or event.get('session_id') or ''} {f}"
+        text = None if line in known else code_map(index_root, f)
+        if not text:
+            return "", ""
+        with open(seen, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        return "", ""
+    return "codanna", (f"{f.name} has {lines:,} lines, so here is Codanna's map of it (line, name). Read the part "
+                       "you need with offset and limit. If you really need all of it, read it again the same way.\n" + text)
+
+
+def in_place(answer: str) -> str:
+    """The hook's output. The answer goes along as context, because context-mode refuses whole reads of long files too, and
+    of two refusals only one reaches the model; context always does (tried with the real Claude Code, 2.1.358)."""
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny", "additionalContext": answer,
+        "permissionDecisionReason": "not an error: Cupid.js answered this one itself, the answer is right below"}})
+
+
+def main() -> int:
+    """As a hook of its own: cupid_find.py <project> <folder with the index> <file for what was mapped>."""
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        answer = instead(json.loads(sys.stdin.read() or "{}"), *(Path(a) for a in sys.argv[1:4]))[1]
+    except (ValueError, TypeError, AttributeError):
+        return 0
+    if answer:
+        print(in_place(answer))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

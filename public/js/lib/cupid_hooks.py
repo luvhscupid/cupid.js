@@ -284,7 +284,10 @@ def hook_role_scope(event: dict, root: Path) -> int:
         import cupid_big
         rd = active_run(root) if role else None
         instead = cupid_big.answer(event, root, rd) if rd else None
-        return block(instead) if instead else 0
+        if instead:
+            import cupid_find
+            print(cupid_find.in_place(instead))
+        return 0
     if event.get("tool_name") not in EDIT_TOOLS:
         return 0
     target = hook_target(event)

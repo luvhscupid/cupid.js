@@ -1308,9 +1308,14 @@ class BigRunTests(unittest.TestCase):
         import cupid_hooks
         ev = {**self.role, "tool_name": "Read", "tool_input": {"file_path": str(f)}}
         with mock.patch.object(self.F, "code_map", return_value="1 rule_0"):
-            self.assertEqual(cupid_hooks.hook_role_scope({**ev, "agent_type": "", "agent_id": ""}, self.p.root), 0)
-            self.assertEqual(cupid_hooks.hook_role_scope({**ev, "agent_type": "Explore"}, self.p.root), 0)
-            self.assertEqual(cupid_hooks.hook_role_scope(ev, self.p.root), 2)
+            for who, answered in (({"agent_type": "", "agent_id": ""}, False), ({"agent_type": "Explore"}, False), ({}, True)):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    self.assertEqual(cupid_hooks.hook_role_scope({**ev, **who}, self.p.root), 0)
+                self.assertEqual("1 rule_0" in said.getvalue(), answered)
+        out = json.loads(said.getvalue())["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("1 rule_0", out["additionalContext"])  # context-mode may refuse the same read: context still arrives
 
     def es(self, *files, code=0):
         """Everything's command line, played: it writes these paths to the export file."""
@@ -1339,7 +1344,7 @@ class BigRunTests(unittest.TestCase):
         self.assertIsNone(ask(pattern="*.py", path=str(beside)))  # outside the project: the normal search and its rules
         self.assertIsNone(ask(pattern="../*.py"))
         self.assertIsNone(ask(pattern="*.rs"))  # nothing found can mean too new: the normal search looks
-        self.assertIn("1 file searches", self.B.used(rd).replace("1 file searches", "1 file searches"))
+        self.assertIn("1 file searches", self.B.used(rd))
 
     def test_everything_not_running_lets_the_normal_search_run(self):
         self.es(code=8)

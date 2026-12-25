@@ -16,7 +16,6 @@ import cupid_find as F
 
 BIG_FILES = 200  # PLACEHOLDERS, to be measured on real runs: code files in the project,
 LONG_TURNS = 12  # and role turns so far (a small run without trouble takes about 8)
-LISTED = 200     # files named in one answer
 
 
 def marker(root: Path) -> Path:
@@ -162,44 +161,14 @@ def used(rd: Path) -> str:
 
 
 def answer(event: dict, root: Path, rd: Path) -> str | None:
-    """What a role gets in place of this Glob or Read, or None to let it run. Never a dead end: a search nothing answered
-    runs as usual, a read of part of a file always runs, and so does a second whole read of the same file."""
-    meta, ti = C.run_meta(rd), event.get("tool_input") or {}
+    """What a role gets in place of this Glob or Read, or None to let it run (cupid_find.instead)."""
+    meta = C.run_meta(rd)
     if not meta.get("big"):
         return None
-    skipped, cwd = C.overrides(meta), Path(event.get("cwd") or root)
-    if event.get("tool_name") == "Glob":
-        folder = (cwd / str(ti.get("path") or ".")).resolve()
-        pattern = str(ti.get("pattern") or "")
-        if "everything" in skipped or not pattern or os.path.isabs(pattern) or ".." in pattern or \
-                not C.is_inside(folder, root):
-            return None
-        found = F.find_files(folder, pattern)
-        if found is None:
-            return None
-        count(rd, "everything", "file searches answered")
-        more = f"\n... and {len(found) - LISTED} more: ask for a narrower pattern" if len(found) > LISTED else ""
-        return (f"not an error: Everything answered this search. {len(found)} files in {folder.as_posix()} fit "
-                f"{pattern}:\n" + "\n".join(found[:LISTED]) + more)
-    if event.get("tool_name") != "Read" or "codanna" in skipped or any(ti.get(k) for k in ("offset", "limit", "pages")):
-        return None
-    f = (cwd / str(ti.get("file_path") or "")).resolve()
-    try:
-        if f.suffix.lower() not in C.CODE_EXTS or not C.is_inside(f, root) or f.stat().st_size < F.LONG_FILE:
-            return None
-        with open(f, encoding="utf-8", errors="replace") as fh:
-            lines = sum(1 for _ in fh)
-    except OSError:
-        return None
-    seen = C.read_json(rd / ".mapped.json", {}) or {}
-    who = str(event.get("agent_id") or "")
-    if str(f) in seen.get(who, []):
-        return None
-    base = index_root(root)
-    text = F.code_map(base if C.is_inside(f, base) else root, f)
-    if not text:
-        return None
-    C.update_json(rd / ".mapped.json", lambda d: d.setdefault(who, []).append(str(f)))
-    count(rd, "codanna", "maps given for a long file")
-    return (f"not an error: {f.name} has {lines:,} lines, so here is Codanna's map of it (line, name). Read the part you "
-            f"need with offset and limit. If you really need all of it, read it again the same way.\n{text}")
+    skipped, base = C.overrides(meta), index_root(root)
+    f = Path(event.get("cwd") or root) / str((event.get("tool_input") or {}).get("file_path") or "")
+    tool, text = F.instead(event, root, base if C.is_inside(f, base) else root, rd / ".mapped",
+                           files="everything" not in skipped, maps="codanna" not in skipped)
+    if text:
+        count(rd, tool, "file searches answered" if tool == "everything" else "maps given for a long file")
+    return text or None
