@@ -713,6 +713,23 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
             _git(["worktree", "remove", "--force", str(tmp)], cwd=root, check=False)
 
 
+def unproven_widening(rd: Path, meta: dict, frozen_sha: str | None) -> str | None:
+    """touch.txt without the paths `lock touch` added (its log names them), when what's left is exactly the frozen
+    list. None when it isn't: then a difference is a hand edit and stays one."""
+    tf = rd / "touch.txt"
+    added = [mm.group(1) for e in meta.get("log") or [] if isinstance(e, dict)
+             for mm in [re.match(r"decision: touch list \+ (\S+)", str(e.get("step", "")))] if mm]
+    if not frozen_sha or not added or not tf.is_file():
+        return None
+    lines = tf.read_text(encoding="utf-8").rstrip("\n").split("\n")
+    for path in reversed(added):  # each widening appended one line
+        if not lines or lines[-1].strip() != path:
+            return None
+        lines.pop()
+    body = "\n".join(lines)
+    return next((t for t in (body + "\n", body, body + "\n\n") if sha256_bytes(t.encode()) == frozen_sha), None)
+
+
 def _prove_and_lock(root: Path, rd: Path, spec: dict, wt: Path, before: tuple) -> int:
     """`before`: run.json and the seal as they were when this lock was asked for (read_pair)."""
     meta, frozen = before[0], sha256_file(rd / "spec.lock")
@@ -770,6 +787,10 @@ def _prove_and_lock(root: Path, rd: Path, spec: dict, wt: Path, before: tuple) -
             add_log(m, line)
         if lost:
             dropped.extend(k for k in ("extra_tries", "touch_sha256") if m.pop(k, None))  # each needs a new yes
+            base_touch = unproven_widening(rd, m, sl.get("touch_sha256")) if "touch_sha256" in dropped else None
+            if base_touch is not None:  # 0.9.1 (gap walk 9502): back to the frozen list, so a path still needed is
+                files.append((rd / "touch.txt", base_touch))  # asked about again, not reported as a hand edit
+                add_log(m, "touch list back to the frozen one: its widening was approved before the record was lost")
             add_log(m, f"the helper's record was {lost.split(':')[0]}; re-made after the checks were proven again")
         elif s.get("accept.lock") and not unfinished_lock(m, s):  # one that never finished was never the lock
             s.setdefault("accept_history", []).append(s["accept.lock"])
@@ -841,7 +862,7 @@ def harmless_edit_problems(root: Path, rd: Path, meta: dict, spec: dict) -> list
     """0.4.19 (an outside review's F02): a change check that only notices "something changed" (a new commit, a
     diff, a newer file) fails on the base tree and passes after any edit, so red-first alone lets it through. Run
     the change checks once more on a throwaway checkout of the base with only a comment added to a file the touch
-    list covers, committed: they must still fail. Setup isn't run there (cheap), so a check that needs installed
+    list covers, committed: they must still fail. Setup isn't run there (to keep it quick), so a check that needs installed
     packages simply fails there, which never refuses anything."""
     change = [c for c in spec["checks"] if "run" in c and c["kind"] == "change"]
     if not change or not meta.get("base"):
@@ -1348,10 +1369,12 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
     definition's own body; a mention in a comment or a string doesn't count. Imports count only in their own file.
     Config and entry-point files (toml, cfg, ini, json, yaml, sh) and the acceptance checks (`extra_texts`) count by
     word; documentation (.md, .txt, .rst) never counts, since naming a function there doesn't call it. Decorated
-    functions are skipped only for framework decorators (they're often registered); dunders, pytest's test_*,
-    re-exports in __init__.py, generated files and names Work kept with `ficent: keep <name>` are never flagged."""
+    functions are skipped only for framework decorators (they're often registered); dunders, re-exports in
+    __init__.py, generated files and names Work kept with `ficent: keep <name>` are never flagged. In a test file only
+    imports are checked (0.9.1): the test runner calls the rest by name or by class (TestAdd, setUp, a pytest hook).
+    A method on a class with a base class may be called by that base (do_GET), so it's a note, never a refusal."""
     import ast
-    dead, notes = [], []
+    dead, notes, inherited = [], [], []
     keep = keep or set()
     tracked = [f for f in _git(["ls-files"], cwd=wt, check=False).splitlines() if f]
     py_trees, words = {}, dict(extra_texts or {})
@@ -1393,9 +1416,10 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
 
     def defs(tree, path: str) -> dict:
         out = {}
+        test = is_test_file(path) or Path(path).name in ("test.py", "tests.py")  # tests.py: Django's name for them
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                if node.name.startswith("__") or (node.name.startswith("test") and is_test_file(path)):
+                if test or node.name.startswith("__"):
                     continue
                 if any(_deco_name(d) not in PY_BUILTIN_DECOS for d in node.decorator_list):
                     continue  # @app.route, @pytest.fixture, @click.command...: registered, not called by name
@@ -1421,6 +1445,8 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
             old = defs(ast.parse(old_src), f) if old_src else {}
         except SyntaxError:
             old = {}
+        based = {id(m) for c in ast.walk(tree) if isinstance(c, ast.ClassDef)
+                 and any(getattr(b, "id", "") != "object" for b in c.bases) for m in c.body}
         for name, (kind, node) in defs(tree, f).items():
             if name in old or name in keep:
                 continue
@@ -1433,7 +1459,11 @@ def dead_python_code(wt: Path, since: str, files: list[str], extra_texts: dict[s
                     word = re.compile(rf"\b{re.escape(name)}\b")
                     uses = sum(len(word.findall(t)) for t in words.values())
             if uses <= 0:
-                dead.append(f"{f}:{node.lineno} {name}")
+                method = id(node) in based and not isinstance(node, ast.ClassDef)
+                (inherited if method else dead).append(f"{f}:{node.lineno} {name}")
+    if inherited:  # first: only the first few notes are shown
+        notes.insert(0, "methods nothing here calls, on a class with a base class (fine if the base or its framework "
+                        "calls them): " + ", ".join(inherited[:6]))
     return dead, notes
 
 
@@ -2418,9 +2448,61 @@ def lock_touch(root: Path, rd: Path, a) -> int:
     return 0
 
 
-SKILL_RISKS = re.compile(r"\b(curl|wget|Invoke-WebRequest|iwr|fetch\(|requests\.|urllib|http\.client|socket|"
+SKILL_RISKS = re.compile(r"\b(curl|wget|Invoke-WebRequest|iwr|fetch\(|requests\.|httpx|urllib|http\.client|socket|"
                          r"subprocess|os\.system|child_process|exec\(|eval\(|rm\s+-rf|sudo|chmod)\b|https?://", re.I)
 SCRIPT_EXT = {".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".lua"}
+PLAIN_NAMES = {"license", "licence", "copying", "notice", "authors", "readme", "changelog", ".gitignore",
+               ".gitattributes"}
+HIDDEN_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
+LOOK_MAX = 60
+
+
+def skill_name(folder: Path) -> str:
+    """The name SKILL.md gives (0.9.1): YAML quotes aren't part of it; no name, the folder's."""
+    text = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace") if (folder / "SKILL.md").is_file() else ""
+    m = re.search(r"^name:\s*(.+?)\s*$", text, re.M)
+    name = m.group(1).strip().strip("'\"").strip() if m else ""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", name or folder.name).strip("-.") or "skill"
+
+
+def skill_look(dest: Path) -> list[str]:
+    """What a person should look at before saying yes to a skill (0.6.1, widened in 0.9.1): links, scripts (with
+    or without an extension) and empty files first, then hidden text (HTML comments, invisible characters), links
+    to files that aren't there, and lines that reach the network or run commands. Nothing is cut without saying so."""
+    first, rest = [], []
+    if not (dest / "SKILL.md").read_text(encoding="utf-8", errors="replace").strip():
+        first.append("SKILL.md: empty, so nothing says what this skill does")
+    for f in sorted(dest.rglob("*")):
+        rel = f.relative_to(dest).as_posix()
+        if f.is_symlink():
+            first.append(f"{rel}: a link (to {os.readlink(f)}); adopting refuses links")
+            continue
+        if not f.is_file():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace") if f.stat().st_size < 1_000_000 else ""
+        if f.suffix.lower() in SCRIPT_EXT or text.startswith("#!"):
+            first.append(f"{rel}: a script")
+        elif not f.suffix and f.name.lower() not in PLAIN_NAMES:
+            first.append(f"{rel}: no extension, so it could be a program; read it")
+        if "<!--" in text:
+            for n, ln in enumerate(text.splitlines(), 1):
+                if "<!--" in ln:
+                    rest.append(f"{rel}:{n}: hidden comment (not shown when the file is read as a page): "
+                                f"{ln.strip()[:120]}")
+        hid = HIDDEN_CHARS.findall(text)
+        if hid:
+            rest.append(f"{rel}: {len(hid)} invisible character(s) that can carry hidden text")
+        if f.suffix.lower() == ".md":
+            for target in re.findall(r"\]\(([^)\s#]+)(?:#[^)]*)?\)", text):
+                if not re.match(r"^[a-z]+:", target, re.I) and not (f.parent / target).exists():
+                    rest.append(f"{rel}: links to {target}, which isn't in the skill")
+        for n, ln in enumerate(text.splitlines(), 1):
+            if SKILL_RISKS.search(ln):
+                rest.append(f"{rel}:{n}: {ln.strip()[:120]}")
+    flags = first + rest
+    if len(flags) > LOOK_MAX:
+        flags = flags[:LOOK_MAX] + [f"... and {len(flags) - LOOK_MAX} more lines like these: read the files themselves"]
+    return flags
 
 
 def skill_fetch(a) -> int:
@@ -2449,30 +2531,19 @@ def skill_fetch(a) -> int:
         origin = Path(src).expanduser().resolve()
     if not origin.is_dir() or not (origin / "SKILL.md").is_file():
         die(f"no skill there (a folder with SKILL.md): {origin}")
-    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", a.name or origin.name).strip("-.") or "skill"
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", a.name).strip("-.") if a.name else skill_name(origin)
     dest = store / "_incoming" / name
     if dest.exists():
         die(f"{dest} is already in quarantine: inspect it, adopt it or tidy it away first, or pick --name")
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(origin, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-    files, flags = [], []
-    for f in sorted(dest.rglob("*")):
-        rel = f.relative_to(dest).as_posix()
-        if f.is_symlink():
-            flags.append(f"{rel}: a link (to {os.readlink(f)}); adopting refuses links")
-            continue
-        if not f.is_file():
-            continue
-        files.append(f"{rel} ({f.stat().st_size} bytes)")
-        text = f.read_text(encoding="utf-8", errors="replace") if f.stat().st_size < 1_000_000 else ""
-        if f.suffix.lower() in SCRIPT_EXT or text.startswith("#!"):
-            flags.append(f"{rel}: a script")
-        for n, ln in enumerate(text.splitlines(), 1):
-            if SKILL_RISKS.search(ln):
-                flags.append(f"{rel}:{n}: {ln.strip()[:120]}")
-                if len(flags) >= 40:
-                    break
-    out({"quarantine": str(dest), "name": name, "files": files[:200], "look_at": flags[:40],
+    files = [f"{f.relative_to(dest).as_posix()} ({f.stat().st_size} bytes)" for f in sorted(dest.rglob("*"))
+             if f.is_file() and not f.is_symlink()]
+    installed = C.registry().get(name)
+    out({"quarantine": str(dest), "name": name, "files": files[:200]
+         + ([f"... and {len(files) - 200} more files"] if len(files) > 200 else []), "look_at": skill_look(dest),
+         **({"replaces": f"a skill called {name} is already installed (from {installed.get('path')}); adopting this "
+                         "one replaces it, so tell the user"} if installed else {}),
          "next": "show the user these files and lines and ask for their yes; then write the adapter in .cupid/ and "
                  f"run cupid lock skill {name} --adopt <adapter.md> --domain <d> --roles work,test --approved "
                  '"<their reply>"'})
@@ -2502,15 +2573,43 @@ def skill_adopt(a) -> int:
     roles = [r.strip() for r in (a.roles or "").split(",") if r.strip()]
     if not roles or not a.domain:
         die("give --domain and --roles too (classify it before it's adopted)", 2)
+    bad = [r for r in roles if r not in ROLES | {"lead"}]
+    if bad:  # 0.9.1: checked before anything moves, so a typo leaves the quarantine as it was
+        die(f"--roles must name roles from {sorted(ROLES | {'lead'})}, not {', '.join(bad)}; nothing was moved", 2)
     dest = store / name
+    if dest.exists():
+        print(f"cupid: {name} was already installed; the reviewed old copy goes to the trash", file=sys.stderr)
     if dest.exists():  # an update: the reviewed old copy goes to the trash, never deleted
         old = data_dir() / "trash" / now().replace(":", "") / f"skill-{name}"
         old.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dest), str(old))
     shutil.move(str(src), str(dest))
     shutil.copyfile(adapter, dest / "adapter.md")
-    a.path, a.adopt = str(dest), None  # now an ordinary registration of a store folder
+    a.path, a.adopt, a.adopted = str(dest), None, True  # now an ordinary registration of a store folder
     return lock_skill(a)
+
+
+def skill_remove(a) -> int:
+    """Take an installed skill out (0.9.1), on the user's yes: its folder goes to the trash, never deleted, and its
+    registry entry goes, so no plan can name it any more."""
+    store = (data_dir() / "skills").resolve()
+    name = (a.path or "").strip()
+    reg = C.registry()
+    if name not in reg:
+        die(f"no installed skill called {name!r}; cupid state skills lists them" if name else
+            "give the skill's name: cupid lock skill <name> --remove --approved \"<their reply>\"", 2)
+    if not (a.approved or "").strip():
+        die(f"removing {name} needs the user's yes: ask them, then run this again with --approved \"<their reply>\"", 2)
+    d = Path(reg[name].get("path") or "")
+    moved = ""
+    if d.is_dir() and is_inside(d.resolve(), store) and d.resolve() != store:
+        old = data_dir() / "trash" / now().replace(":", "") / f"skill-{name}"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(d), str(old))
+        moved = str(old)
+    update_json(store / "registry.json", lambda r: r.pop(name, None))
+    out({"removed": name, "folder_in_trash": moved or None})
+    return 0
 
 
 def untested(rd: Path, root: Path) -> dict:
@@ -2569,6 +2668,8 @@ def lock_skill(a) -> int:
         return skill_fetch(a)
     if getattr(a, "adopt", None):
         return skill_adopt(a)
+    if getattr(a, "remove", False):
+        return skill_remove(a)
     if not a.path:
         die("give the skill folder: cupid lock skill <folder> --domain <d> --roles work,test", 2)
     d = Path(a.path).expanduser().resolve()
@@ -2581,8 +2682,16 @@ def lock_skill(a) -> int:
     bad = [r for r in roles if r not in ROLES | {"lead"}]
     if not roles or bad:
         die(f"--roles must name roles from {sorted(ROLES | {'lead'})}")
-    m = re.search(r"^name:\s*(\S+)", (d / "SKILL.md").read_text(encoding="utf-8", errors="replace"), re.M)
-    name = m.group(1) if m else d.name
+    name = skill_name(d)
+    before = C.registry().get(name)
+    if before and Path(before.get("path", "")).resolve() != d:
+        die(f"another skill is already installed as {name} ({before.get('path')}); remove it first "
+            f"(cupid lock skill {name} --remove) or install this one through /js:install")
+    if before and not getattr(a, "adopted", False) and skill_hash(d) != before.get("sha256") \
+            and not (a.approved or "").strip():  # 0.9.1: a changed skill goes back past the user
+        die(f"{name} changed since the user said yes to it, so it isn't registered again unasked: run /js:install "
+            "for it (cupid lock skill <source> --fetch), or show the user the change and run this again with "
+            '--approved "<their reply>"')
     ev = re.search(r"^evidence:\s*(.+)$", (d / "adapter.md").read_text(encoding="utf-8", errors="replace"), re.M)
     keys = [k.strip() for k in ev.group(1).split(",") if k.strip()] if ev else []
     entry = {"path": str(d), "sha256": skill_hash(d), "domain": a.domain or "general", "roles": roles,
