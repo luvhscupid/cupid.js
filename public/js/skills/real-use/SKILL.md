@@ -15,4 +15,4 @@ The core check proves the one thing the app exists for by running it for real. W
 5. **Pick things by real keys** (arrows), read back what's selected before Enter, and open only something harmless (Calculator, Notepad, a text editor).
 6. **Stop it by its process id**, always, also when the check fails. Print what you saw at each step: the run verdict quotes it.
 
-Windows: `windows.md`. Linux: `linux.md`. A web app or a command-line tool needs neither: start it the same way and send a real request or real input on stdin.
+Windows: `windows.md`. Linux: `linux.md`. A web app or a command-line tool needs neither: start it the same way and send a real request or real input on stdin. A web check starts its own server and stops it at the end, also when it fails, and waits until the port answers rather than a fixed sleep.

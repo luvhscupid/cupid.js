@@ -145,7 +145,7 @@ def lead_line(text: str, label: str) -> str:
 
 
 def model_pick(receiver: str, candidates: list[tuple[int, str]], room: int) -> list[int] | None:
-    """Ask the cheapest tier for line numbers only. Any bad answer means None: the rules-only cut is used."""
+    """Ask the smallest tier for line numbers only. Any bad answer means None: the rules-only cut is used."""
     numbered = "\n".join(f"{n}: {line[:300]}" for n, line in candidates)
     text = f"Reader: {receiver}\nKeep at most: {room}\n\n{numbered}\n"
     try:
