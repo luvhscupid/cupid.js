@@ -148,7 +148,7 @@ const before = ran.length
 await key('return')
 await waitFor(() => ran.length > before + 1)
 await settle()
-assert.ok(ran.some((a) => a.join(' ') === 'state settings set compress on'), JSON.stringify(ran))
+assert.ok(ran.some((a) => a.join(' ') === 'state settings set compress off'), JSON.stringify(ran))
 await key('down') // sandbox
 const before2 = ran.length
 await key('return')

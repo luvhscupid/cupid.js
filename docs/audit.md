@@ -128,7 +128,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | Auto-Adapt preferences | fixed in 0.7.3 (never read) and 0.8.0 (Brain missed changes mid-run, ten preferences pushed out the step's files, one long one hid the rest) | LearningReachesTheRunTests, features.py; whether a model follows them isn't provable here |
 | Tokens per role and per stage; compare runs | tested directly | TokenAndSandboxTests, WriteLessTests |
 | Handoff formats | tested directly; which format is cheaper isn't measured | HandoffFormatTests |
-| Read cache and compressor (opt-in), the one-time nudge | tested directly | CacheTests |
+| Read cache and cut views of failing output (on by default) | tested directly | CacheTests, CutViewTests; that a weak model repairs code as well from a cut view isn't shown yet |
 | dig swarm and `cupid state confirm` | tested directly | CheckedStepsTests |
 | Trusted folders, home move, workspace | tested directly | HomeMoveTests, DoctorTests |
 | Auto-update setting | tested directly; a real update arriving never seen | AutoUpdateTests |

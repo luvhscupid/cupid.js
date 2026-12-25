@@ -519,7 +519,8 @@ def update_json(p: Path, change, default=None):
 
 
 def out(obj) -> None:
-    print(json.dumps(obj, indent=2))
+    # on one line for a role, which pays for every space on every later turn; spread out for a person in a terminal
+    print(json.dumps(obj, indent=2 if sys.stdout.isatty() else None))
 
 
 def log_step(rd: Path, step: str) -> None:
@@ -834,7 +835,8 @@ def token_report(rd: Path) -> dict:
     if stages and lead_total > prev:
         stages.append({"until": "end", "step": run_meta(rd).get("step", ""), "lead_tokens": lead_total - prev})
     meta = run_meta(rd)
-    return {"run": rd.name, "handoff_format": meta.get("handoff_format", "auto"),
+    import cupid_cache
+    return {"run": rd.name, "cut_views": cupid_cache.saved(rd), "handoff_format": meta.get("handoff_format", "auto"),
             "write_less": meta.get("write_less", True) is not False, "roles": roles,
             "lead_stages": stages, "total": sum(v["total"] for v in roles.values())}
 
@@ -1304,14 +1306,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return (f"{task}'s side effects in try {fails} are unknown: stop and give the user options; a retry "
                         "could repeat a deploy, migration or message" + alerts, r("verdict/"))
         import cupid_cache
-        cut = ""
-        if fails and cupid_cache.compress_on(root):  # opt-in (9.5): Work reads the cut view; evidence stays raw
-            cut = (f"first run cupid state compress {evidence} --for work, then put the view it prints in the "
-                   "packet as \"cut view\" (the full output path is on its last line); ")
-        nudge = cupid_cache.nudge_due(root, rd)
-        offer = (f" Then, once this run: {nudge}. Offer the compressor in one line (Work gets a cut view of "
-                 "failing output, the full copy stays in cache/). On yes: cupid state settings set compress on. "
-                 "Either way: cupid state nudge done") if nudge else ""
+        view = cupid_cache.work_view(root, rd, evidence, task) if fails else None  # 9.5: evidence stays raw
+        cut = f"cut view: {view}; " if view else ""  # the view itself says how to use it: this text has a size cap
         since = head if head in judged else (last_judged_head(rd, wt, head) or meta.get("base", "HEAD"))
         if judge_mode(rd) == "once":  # 0.8.1: nothing is judged between tasks, so the diff starts where this try starts
             since = try_start(wt, head, task, n)  # past any commit this try already made (a Work that stopped)
@@ -1320,14 +1316,16 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
              "something is left; ")
         skills = ", ".join(skill_read_paths(rd, "work", meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
+        kept = "" if n == 1 or not own_last_commit(rd, head, task) else \
+            "code unchanged since your last commit; "
         unread = unreadable_reports(rd, task)
         if unread:  # 0.9.0: say what's wrong with the report, not only that an earlier Work stopped
             resumed += (f"a report is there but Cupid can't read it ({'; '.join(unread)}): write work/{task}-{n}.md "
                         "with one `commit: <sha>` line and one `files changed: <files>` line, plain, no list marks; ")
-        return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
-                f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
+        return (f"send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
+                f"and ledger.md; {cut}{kept}FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
                 f"{write_less(meta)}{resumed}commit with: {commit_command(wt, task, n)}; {report_format(meta)}report: work/{task}-{n}.md; "
-                f'files changed for the report: cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + offer + alerts,
+                f'files changed for the report: cd "{wt.as_posix()}" && git diff --name-only {since[:12]} HEAD' + alerts,
                 r("spec.md", "ledger.md", "tasks.md"))
 
     def unjudged(task: str) -> bool:
@@ -1999,6 +1997,15 @@ def work_reports(rd: Path, task: str) -> list[Path]:
     return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
 
 
+def own_last_commit(rd: Path, head: str, task: str) -> bool:
+    """Is the worktree's commit the one Work's newest report on this task names? Then no one changed the
+    code since, another task's Work included."""
+    reports = work_reports(rd, task)
+    m = re.search(r"\bcommit\W{1,6}([0-9a-f]{7,40})\b", reports[-1].read_text(encoding="utf-8", errors="replace")) \
+        if reports else None
+    return bool(m and head.startswith(m.group(1)))
+
+
 STEP_LIMIT = 3  # the same step for the same reason, with the code, plan and locks unchanged, this many times: stop
 
 
@@ -2046,6 +2053,23 @@ def repeated_step(rd: Path, step: str) -> str:
     except OSError:
         pass
     return "limit" if n > STEP_LIMIT else "repeat" if same else ""  # three tries at a step, then the user
+
+
+def counted_step(rd: Path, nxt: str) -> dict:
+    """What a step that comes back too often turns into. Every way Lead gets the step after a verdict goes through
+    here, so a loop is counted whichever way Lead asks."""
+    given, nxt = nxt, d5_guard(rd, nxt)
+    rep = repeated_step(rd, nxt)
+    if rep == "limit":  # 0.8.2: never a paid step for ever, whatever changed in between
+        return {"next": f"stop: this step has come back {STEP_LIMIT} times for the same reason while the code, the plan "
+                        "and the locks stayed the same, so doing it again won't help. Tell the user what keeps "
+                        "happening, in a few lines, and ask how to go on; once they answer, log it with cupid state "
+                        f'step "decision: <their words>" and ask for the next step again. The step was: {nxt[:300]}',
+                "paths": []}
+    if rep == "repeat":  # 0.8.1: a loop nobody foresaw shows itself the second time round
+        return {"next": nxt, "repeat": "this is the step you were given last time, and nothing in the run changed since. If you "
+                          "did it and it didn't take, don't do it again: tell the user what happened and stop"}
+    return {"next": nxt} if nxt != given else {}
 
 
 def d5_guard(rd: Path, step: str) -> str:
@@ -2580,17 +2604,7 @@ def cmd_state(a) -> int:
         if note:
             res["note"] = note
         if rd:
-            nxt = res["next"] = d5_guard(rd, nxt)
-        rep = repeated_step(rd, nxt) if rd else ""
-        if rep == "limit":  # 0.8.2: never a paid step for ever, whatever changed in between
-            res["next"] = (f"stop: this step has come back {STEP_LIMIT} times for the same reason while the code, the plan "
-                           "and the locks stayed the same, so doing it again won't help. Tell the user what keeps "
-                           "happening, in a few lines, and ask how to go on; once they answer, log it with cupid state "
-                           f'step "decision: <their words>" and ask for the next step again. The step was: {nxt[:300]}')
-            res["paths"] = []
-        elif rep == "repeat":  # 0.8.1: a loop nobody foresaw shows itself the second time round
-            res["repeat"] = ("this is the step you were given last time, and nothing in the run changed since. If you "
-                             "did it and it didn't take, don't do it again: tell the user what happened and stop")
+            res.update(counted_step(rd, nxt))
         size = lambda: len(json.dumps(res).encode("utf-8"))  # noqa: E731
         while size() > NEXT_CAP and res.get("preferences"):  # the step's files matter more: drop the oldest first
             res["preferences"].pop()
@@ -4015,8 +4029,8 @@ def log_line(name: str, text: str) -> None:
         f.write(f"{now()} {text}\n")
 
 
-def tiny_answer(job: str, text: str) -> str:
-    """One tiny job: the local model if it's on, else Haiku. Cached by job, prompt and content hash."""
+def tiny_answer(job: str, text: str, local_only: bool = False) -> str:
+    """One tiny job: the local model if it's on, else Haiku (never with local_only). Cached by job, prompt and hash."""
     # The key includes the prompt, so changing a job's wording never serves an answer to the old wording.
     key = sha256_bytes(f"v2\n{job}\n{TINY_JOBS[job]}\n{text}".encode())
     cache = data_dir() / "cache" / "local" / f"{key}.txt"
@@ -4037,6 +4051,8 @@ def tiny_answer(job: str, text: str) -> str:
             log_line("local.log", f"fallback to haiku: local service failed ({e.__class__.__name__}: {e})")
     else:
         log_line("local.log", "fallback to haiku: local model switched off")
+    if answer is None and local_only:
+        die("the local model gave no answer")
     if answer is None:
         # Plain `claude -p`, not --bare: --bare doesn't use the OAuth sign-in (Stage 0 finding).
         claude = os.environ.get("CUPID_CLAUDE_BIN") or shutil.which("claude") or "claude"  # claude.cmd on Windows
@@ -4802,7 +4818,9 @@ def main(argv=None) -> int:
         use_answer(project_root(), action, answer)
     elif asked and code == 0 and not action.startswith("state doctor install"):
         drop_ask(project_root(), action)  # it went through without a yes (nothing needed one): no open question
-    if code == 0 and _leads_next(a):
+    if a.cmd == "verdict" and a.action == "check" and not a.file:  # Lead's check (Test names a file): the step after
+        _print_next(counted=True)                                  # it, so Lead spends no turn on `cupid state next`
+    elif code == 0 and _leads_next(a):
         _print_next()
     return code
 
@@ -4818,12 +4836,19 @@ def _leads_next(a) -> bool:
     return (a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)) in LEAD_NEXT
 
 
-def _print_next() -> None:
+def _print_next(counted: bool = False) -> None:
     try:
         root = project_root()
         rd = active_run(root)
-        nxt, _ = next_action(root, rd)
-        print(f"cupid next: {d5_guard(rd, nxt) if rd else nxt}", file=sys.stderr)
+        nxt, paths = next_action(root, rd)
+        if counted and rd:
+            step = counted_step(rd, nxt)
+            nxt = step.get("next", nxt) + (f" ({step['repeat']})" if step.get("repeat") else "")
+            paths = step.get("paths", paths)
+            nxt += f" [paths for the role: {', '.join(paths)}]" if paths else ""
+        elif rd:
+            nxt = d5_guard(rd, nxt)
+        print(f"cupid next: {nxt}", file=sys.stderr)
     except Exception:  # a hint must never turn a finished command into a failure
         pass
 

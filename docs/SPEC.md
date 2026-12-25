@@ -476,7 +476,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 | **context-mode** | Keeps tool output out of the context window: its PostToolUse hook swaps a result over 4 KB for the best-matching chunks plus a search line, its PreToolUse hook sends full-file Reads over 16 KB, curl and WebFetch to a sandbox, the full output goes into a local SQLite full-text index (`ctx_search`), and after a compaction a state block of at most 2 KB comes back (`ctx_resume`). A ranged Read runs as usual | Every role, through its hooks; Lead and Brain also use `ctx_search` and `ctx_resume` | Its own plugin and MCP server, installed separately; preflight checks its `context-mode` command is on PATH, or that it's installed as a Claude Code plugin (D12) |
 | **Ponytail** | Simplifies how code is written | Work | Optional extra skill on Work: may simplify *how*, never *what* was asked for. Cupid's own write-less checklist and ficent code checks (section 7) apply either way, and win where they differ |
 
-**Cupid's own cache and compressor (built, 9.5):** Cupid.js has its own read cache and an opt-in compressor, built into the existing `cupid state` helper rather than relying on an outside tool. context-mode still keeps other tools' big output out of context. Facts the design respects: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
+**Cupid's own cache and compressor (built, 9.5):** Cupid.js has its own read cache and cut views of failing output (on by default), built into the existing `cupid state` helper rather than relying on an outside tool. context-mode still keeps other tools' big output out of context. Facts the design respects: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
 
 **Cupid's own part (thin glue, not a new tool)**
 - **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged, to show where Codanna wasn't enough.
@@ -493,44 +493,44 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 
 Whether each tool pays for itself is measured, not assumed. If one doesn't improve tokens per passed task for a role, it comes off that role.
 
-### 9.5 Cupid's own cache and compressor (built in stages 6 and 7)
+### 9.5 Cupid's own cache and cut views (rebuilt Dec 24, 2026: on by default)
 
-Built as `cupid state cache`, `cupid state compress` and `cupid state nudge` (no new hook or helper). It follows the design principle: the model brings judgment, code checks it, and nothing important can be lost silently.
+What the evidence says (research and measurements: design-evolution.md, cycle of Dec 24, 2026): most of a run's cost is the text sent again on every turn, then what the roles read and write. Cutting visible output saves money only when it adds no turn, changes nothing already sent and hides nothing that makes a role look again. So a cut view is made once, in plain code, before it enters a role's context, and it arrives with the task packet.
 
-**Scope: only output Cupid.js produces itself** (check runs, `cupid local` answers, helper reports). Other tool output stays with context-mode, so the two never work on the same output (settled, Q6).
+**Scope: only output Cupid.js produces itself** (check runs and files a role names). Other tool output stays with context-mode, so the two never work on the same output (settled, Q6).
 
-**One folder per run: `.cupid/runs/<run>/cache/`.** It holds the read cache's hashes, every saved full output and an `index.json` that lists each entry: what it is, which step made it, its hash and its path. Every role finds an entry through the index, directly, without browsing unrelated files. `cupid tidy` never removes it while the run is active.
+**One folder per run: `.cupid/runs/<run>/cache/`,** with an `index.json` that lists every entry. `cupid tidy` never removes it while the run is active. The raw output of a check stays in `evidence/` for the whole run, sealed as always.
 
-**Piece 1: the read cache.** Before reading a file again, a role runs `cupid state cache read <path> --role <role>`. The helper keeps a hash of every file each role has read in the run. When a role asks for the same thing again and the hash hasn't changed, it gets one line instead of the content: `unchanged since step N`, plus the path of the copy it already saw. A changed hash means a normal read. Files are keyed by content hash; Codanna answers by the commit they were asked against (9.4). The cache refuses any path under `evidence/`: Test always reads the `.out` file. Asking the cache is a rule in the role files, not a hook, so a role that skips it just reads the file normally (nothing is lost, only tokens). Tool output other than files isn't cached: that stays with context-mode.
+**The cut view in Work's packet.** After a FAIL, `cupid state next` puts `cut view: cache/views/<task>-<try>-work.txt` in Work's packet, next to the evidence path. Lead does nothing for it. It is made again whenever the evidence, a raw output, the plan or the rules change, so it can't be stale, and only then: asking for the step again costs nothing. Its first lines say that simple rules picked it, that the cause can be missing, and to open the full output when it is. It holds:
+- the evidence's `problems`, then each failing check of this task: command, exit code, the path of its full output;
+- **every line a test runner marks as a failing test, and every line that says something went wrong** (errors, and why a program stopped: timeouts, killed, out of memory, signals, exit codes), word for word. Pass or fail comes from the runner's own mark in its own place, never from words in a test's name, and a line that only might be a passing test stays. An exact repeat is shown once. Lines that differ only in their numbers are shown 8 times and the rest counted, so an odd one out (another word, `None` for a number) always stays;
+- up to 60 other lines, nearest to those first; output under 4,000 characters is given whole;
+- a `[cupid: ...]` note wherever something was left out. A line of the output that starts like such a note gets `| ` in front, so output can't pose as the helper.
 
-**Piece 2: the per-receiver compressor.** The same output means different things to different roles, so it is compressed for whoever reads it, not summarised once for everyone. One failing test run, for example:
+Cut without a word: colour codes, progress bars, tests their runner marks as passed, blank lines. A cause in words the rules don't know ("result was off by one", another language) can be cut, with a note; that is why the view says so.
 
-| Receiver | Keeps | Example |
-|---|---|---|
-| Work | Failing test names, the stack frame, every `file:line` and error line | What it needs to fix the failure |
-| Test | The command, the exit code, pass and fail counts | What it needs to judge (and only as a view: the evidence file stays the proof) |
-| Lead | One status line | "3 of 66 failed, Work is on it" |
+**It can't stall a run.** The rules go over the lines once, and no pattern looks at the same characters again and again: 2 MB of different errors takes about a second. All of one view gets 4 seconds; an output there was no time for is shown as its first 40 and last 120 lines, and a note says nobody looked for errors in the rest.
 
-**How a compression runs, step by step**
-1. **Save first:** the full, uncompressed output is written to the run's `cache/` folder and listed in its index before anything is cut.
-2. **Rules first:** the safe cuts happen in plain code before any model sees the output: repeated lines, progress bars, colour codes, passing-test lines.
-3. **Must-keep lists, enforced by code:** each receiver has a list of line kinds that code keeps no matter what (for Work: error lines, file paths and `file:line`, failing test names; for Test: the command, the exit code, the counts). The model can't drop them.
-4. **The model picks, it never writes:** a small model (the local model through `cupid local`, or Haiku) chooses which of the remaining lines to keep, by line number. Picking lines is far easier than summarising, so the smallest tier is enough.
-5. **Checked mechanically:** the helper confirms every kept line exists word for word in the original and every must-keep line is present. If not, the model's pick is thrown away and the rules-only output is used.
-6. **Pointer back:** what the receiver gets ends with how many lines were cut and the path of the full output.
+**Other tasks' checks.** A check of a task that isn't built yet fails by design, so it is named and left out; a `keep` check never is.
 
-**How it's called:** `cupid state compress <output file or evidence/T1-1.json> --for work|test|lead`. For an evidence file it reads the failing checks' raw `.out` files and leaves the evidence untouched. A view is capped at 60 lines; under the cap no model is called at all. The model's job is `pick` in `cupid local` (local model if switched on, else Haiku).
+**Any doubt means no view,** and the packet names only the evidence, as before: compression is off, the raw file's hash isn't the one the evidence recorded, the output isn't text or is over 20 MB, the view would be longer than 70% of the full output or 60,000 characters, or making it failed for any reason (one line in `cache.log`).
 
-**Retrieval:** every full output stays in the run's `cache/` folder for the whole run, however long it takes (settled, Q8). A receiver that thinks a cut looks wrong looks it up in `index.json` and opens the full file.
+**No paid model makes a view.** A `claude -p` call starts a whole Claude Code session: about 25,000 tokens to save about 4,000 (measured Dec 24, 2026). `cupid state compress <file> --for work|test|lead` makes a view of any output by the same rules; only there may the free local model, if switched on, choose the 60 other lines, by line number. A number that wasn't offered throws the whole pick away. Test's view keeps the command, the exit code, the counts and the failing tests; Lead's is one line.
 
-**Opt-in, never automatic:** compression is off by default. Lead suggests turning it on, once, when the run's token use says it would help, whichever of these comes first: the tokens burned in the first 30 minutes pass a set rate, or the context used passes a set share of the window. Both are read from the token counts Cupid.js already records per role (9.2), so the check is mechanical; the thresholds ship as placeholders (400,000 tokens in the first 30 minutes, or one prompt filling half of a 200,000-token window), clearly marked in `cupid_cache.py` and shown by `cupid state nudge`, and are tuned on a real install. When compression is off and a threshold is crossed, `cupid state next` adds the one-line offer to Work's next task packet; Lead runs `cupid state nudge done` either way, so it never comes twice in a run. On yes: `cupid state settings set compress on` (per project with `--project`). With compression on, Work's packet carries a cut view of the failing output next to the evidence path. The suggestion is a choice that saves tokens and context, useful on smaller plans; it is not a fix for anything, and a user with plenty of room can leave it off. The user's yes is recorded like any other decision. Turning it on only shrinks output before it enters the context: what is already in the context stays as it is, so the saving applies to new output from then on.
+**What Work needn't read again.** From try 2 on, when the worktree's commit is the one Work's last report on this task names, the packet says the code is unchanged since then. It is advice: Work may read any file, and a fresh or compacted Work has to.
+
+**Fewer Lead turns.** Lead's `cupid verdict check` (without a file) ends with the `cupid next:` line, counted by the same loop limit as `cupid state next`. Helper output that a role reads is JSON on one line; in a terminal it stays spread out.
+
+**The read cache:** `cupid state cache read <path> --role <role>` keeps a hash of every file a role has read in the run and answers `unchanged since step N`, with the path of the copy, when it is the same. Test and the diggers are new sessions every time, so they are never told they already have a file. The cache refuses any path under `evidence/`. Asking costs a turn, so it pays only for files over about 6,000 characters (estimate).
+
+**On by default, off in one command:** `cupid state settings set compress off` (per project with `--project`), or in /js:doctor. The recap says in one line about how many tokens the views kept out of Work's context: characters / 4, each view once, marked as an estimate. No model makes them, so there is no cost to take off.
 
 **Rules it never bends**
-- Evidence is never compressed; a compressed view is never proof (6, 9.4).
-- No compressor runs on an output another tool already compresses: two replacers on one output double the work and can fight over its shape (9.4).
-- It is judged by tokens per passed task against the context-mode baseline from Stage 0; a saving that lowers the pass rate is rejected (9.2).
+- Evidence is never compressed; a cut view is never proof, and Test reads the raw `.out` files (6, 9.4).
+- No compressor runs on an output another tool already compresses.
+- It is judged by cost per finished run, on against off (`tools/bench`), never by tokens cut. A saving that lowers the pass rate is rejected (9.2).
 
-Q6 to Q8 in section 11 are settled; what's left open is tuning the placeholder nudge thresholds on a real install.
+**Tried or weighed, and dropped:** a proxy in front of the API; rewriting earlier turns; replacing tool output with a hook (context-mode owns it, and two replacers on one output aren't defined); an automatic "unchanged" answer to a second Read (Claude Code took its own out in 2.1.317); a paid model picking lines; a one-time offer to switch compression on.
 
 ---
 
@@ -579,7 +579,7 @@ Numbered so the code and the ledger can point to them.
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |
 | 4 | /js:install | Installing two clashing skills triggers exactly one question; the originals are unchanged |
 | 6 | Read cache (9.5), built: self-tests cover it | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
-| 7 | Per-receiver compressor (9.5), opt-in, built with placeholder thresholds | Lead's suggestion fires once, from the recorded token counts (self-tested), at thresholds tuned on a real install (still to do); Same failing output compressed for Work, Test and Lead keeps every must-keep line; a model pick that invents or drops a must-keep line is thrown away; the full output reopens by path; it never turns on by itself (all self-tested); tokens per passed task beat the Stage 0 baseline without lowering the pass rate (needs a real install) |
+| 7 | Cut views (9.5), on by default | Every test a runner marks as failing, and every error the rules know, survives output made to hide it (self-tested); the view says the cause can still be missing; full runs with a scripted model finish with it on and cost less than with it off (`tools/bench`). Still to do: the same on a real install with a real weak model |
 | 8 | /js:doctor (4.6) | Health lines match the machine; models, trust, Auto-Adapt and home settings round-trip per project over global; init refuses an untrusted folder; a guarded preference is refused; the offer fires on the 3rd run and not again inside 10; an unseen recap comes first in `cupid state next` |
 | 9 | The /js:doctor pane (0.5.0 to 0.5.3) | Self-tested with a stand-in for Claude Code. On a real install (0.5.1): works in the terminal; drawn in the desktop app, where its buttons (0.5.2) are still to be seen |
 | 10 | Write less and JS/TS dead code (0.6.0) | Self-tested, false positives first. Still to do on a real install: the A/B (`cupid state compare`, [ab-write-less.md](ab-write-less.md)) on the same task with the checklist on and off, tries, lines and tokens side by side |
