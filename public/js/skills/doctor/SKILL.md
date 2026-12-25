@@ -27,7 +27,7 @@ When the user types /js:doctor in Claude Code's terminal or desktop app, the doc
 | Stop trusting a folder | `cupid state trust remove "<folder>"` (its .cupid/ data stays) |
 | Move the home | `cupid state settings set home "<folder>"` asks first (the seal moves with it); on their yes, the same with `--approved "<their reply>"`. It copies; the old copy stays |
 | Set the workspace | `cupid state settings set workspace "<folder>"` |
-| Turn the compressor on or off (off by default) | `cupid state settings set compress on` (add `--project` for this project only) |
+| Turn the compressor off or on (on by default) | `cupid state settings set compress off` (add `--project` for this project only) |
 | Install a tool | `cupid state doctor install <name>` shows the command. Ask the user about that one item. On their yes: `cupid state doctor install <name> --approved "<their words>"` |
 
 Rules:
