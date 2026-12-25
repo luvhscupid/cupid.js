@@ -102,8 +102,7 @@ class App:
         if PLAN["kind"] == "window" and screen.trouble():
             raise Wrong(f"can't try a window app: {screen.trouble()}")
         self.programs: set[str] = set()  # what the app itself runs on; a program it opens later is another one
-        self.id, self.pids, self._window, self._first = os.environ["CUPID_APP"], set(), 0, 0
-        self._aside: set[int] = set()  # the start file's black windows that were put behind the app once
+        self.id, self.pids, self._window = os.environ["CUPID_APP"], set(), 0
         self.before = set(screen.windows()) if PLAN["kind"] == "window" else set()
         sign = PLAN["running"]
         again = sign.get("url") and screen.processes_of(self.id, set(App.started))  # this check's own app is up: the user double-clicks once more
@@ -126,9 +125,12 @@ class App:
             said += f" (these windows came up: {', '.join(new)})" if new else ""  # on Windows the only words it has
             raise Wrong(f"no running sign after {within} s. The app said: {said.strip() or 'nothing'}")
         self.programs = {screen.program(p) for p in self.own()}
+        first = 0
         if sign.get("window"):
-            self._first = next((w for w, (pid, t) in screen.windows().items() if pid in self.pids and sign["window"].lower() in t.lower()), 0)
-            screen.to_front(self._first)
+            first = next((w for w, (p, t) in screen.windows().items() if p in self.pids and sign["window"].lower() in t.lower()), 0)
+            screen.to_front(first)
+        if screen.WINDOWS and PLAN["kind"] == "window" and file.suffix.lower() in (".cmd", ".bat"):
+            self._settle(pid, first)
         time.sleep(1 if again else 0)  # the second copy's own trouble needs a moment to show
         print(f"started {PLAN['start']}{' again' if again else ''}: {seen}")
 
@@ -167,7 +169,6 @@ class App:
 
         def look():
             hit = self._mine(title)
-            self._late_console(hit[0] if hit else 0)
             return hit if hit and screen.front() == hit[0] else None
         hit = _wait(look, within)
         if not hit:
@@ -189,27 +190,31 @@ class App:
             raise Wrong(f'"{title}" is still there after {within} s')
         print(f'"{title}" went away')
 
-    def _is_start_console(self, w, title):
-        """The start file's own black window."""
-        return screen.is_console(w) and any(c in title.lower() for c in (Path(PLAN["start"]).name.lower(), "cmd.exe"))
-
-    def _late_console(self, wid):
-        """Windows can draw the black window after the app's, on top of it. That's no fault of the app: its window goes
-        back in front, once for each such window. After that, an app that stays behind it fails."""
-        w = screen.front()
-        if wid and w not in self.before | self._aside and self._is_start_console(w, screen.windows().get(w, (0, ""))[1]):
-            self._aside.add(w)
-            screen.to_front(wid)
-            time.sleep(0.2)
+    def _settle(self, cmd, first, within=8):
+        """Windows can draw the start file's black window seconds after the app's own, on top of it, and it would take the
+        keys. A user waits until that's over, so the start does too: the black window has come, unless its program has already
+        ended, and the app's window has been in front for a while."""
+        end, since = time.monotonic() + within, time.monotonic()
+        while time.monotonic() < end:
+            new = set(screen.windows()) - self.before
+            black = {w for w in new if screen.is_console(w)}
+            if screen.front() in black and first in new:
+                screen.to_front(first)
+                since = time.monotonic()
+            elif not black and screen.processes_of(self.id, {cmd}):
+                since = time.monotonic()
+            elif time.monotonic() - since > 0.7:
+                return
+            time.sleep(0.05)
 
     def _strangers(self):
         """Windows that came up since the start, aren't the app's, and aren't programs the plan says it opens."""
+        console = (Path(PLAN["start"]).name.lower(), "cmd.exe")  # the start file's own black window
         return {w: t for w, (pid, t) in screen.windows().items() if w not in self.before and not self._is_ours(w, pid, t)
-                and not self._is_start_console(w, t)
+                and not (screen.is_console(w) and any(c in t.lower() for c in console))
                 and not any(name.lower() in t.lower() for name in PLAN["opens"])}
 
     def _front_is_ours(self):
-        self._late_console(self._window or self._first)
         w = screen.front()
         pid, title = screen.windows().get(w, (0, "something without a title"))
         if not self._is_ours(w, pid, title):

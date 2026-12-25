@@ -192,34 +192,37 @@ print(*[drive.screen.program(p) for w, (p, _) in drive.screen.windows().items() 
     assert len(hosts) == 2 and os.environ.get("BLACK_WINDOW", ".exe") in hosts[0], hosts
 
 
-def a_black_window_that_comes_late_is_put_aside_once():
+def a_black_window_never_takes_the_keys():
     if not WINDOWS:
         return "only Windows opens one"
-    late = """
-import subprocess, time
-app = drive.start(); app.window("box"); time.sleep(1)
-first = set(drive.screen.windows())
+    # it comes up when it likes, so more than one start; at the end one comes in front after the start, and that has to fail
+    body = """
+import pathlib, subprocess, time
+for n in range(1, 6):
+    app = drive.start(); app.window("box"); app.type(f"Milk {n}"); app.keys("enter"); time.sleep(.3)
+    got = pathlib.Path("notes.txt").read_text(encoding="utf-8").split("\\n")
+    assert len(got) == n + 1 and got[-2] == f"Milk {n}", got
+    if n < 5:
+        app.stop()
+        drive._wait(lambda: not set(drive.screen.windows()) - app.before, 5)
+there = set(drive.screen.windows())
 extra = subprocess.Popen("cmd /k title box.cmd", creationflags=subprocess.CREATE_NEW_CONSOLE)
-def black(): return next((w for w, (p, t) in drive.screen.windows().items() if w not in app.before | app._aside | first and drive.screen.is_console(w) and "box.cmd" in t), 0)
 try:
-    it = drive._wait(black, 10)
-    assert it, drive.screen.windows()
+    it = drive._wait(lambda: next((w for w, (_, t) in drive.screen.windows().items() if w not in there and "box.cmd" in t), 0), 10)
     drive.screen.to_front(it)
-    assert drive._wait(lambda: drive.screen.front() == it, 3), "the black window didn't come in front"
-    app.window("box")
-    drive.screen.to_front(it)
-    assert drive._wait(lambda: drive.screen.front() == it, 3), "the black window didn't come back in front"
+    assert it and drive._wait(lambda: drive.screen.front() == it, 3), "no second black window in front"
     try:
         app.window("box")
     except drive.Wrong as e:
-        print("the second time:", e)
-    else:
-        raise AssertionError("an app that stays behind passed")
+        print("behind:", e)
 finally:
     subprocess.run(["taskkill", "/T", "/F", "/PID", str(extra.pid)], capture_output=True)
 """
-    ok, said = check(CORE.split("app = ")[0] + late, command=f'"{PYTHON}" box.py')
-    assert ok and "the second time:" in said and "box.cmd" in said.split("the second time:")[1], said
+    ok, said = check("import drive" + body, command=f'"{PYTHON}" box.py')
+    assert ok and "behind:" in said and "box.cmd" in said.split("behind:")[1], said
+    # a start file that's done at once has no such window to wait for
+    ok, said = check("import drive, time\nt = time.time(); drive.start(); took = time.time() - t; print('took', took); assert took < 6")
+    assert ok, said
 
 
 def a_cut_off_check_doesnt_leave_the_app():
