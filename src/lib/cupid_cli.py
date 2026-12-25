@@ -970,7 +970,7 @@ def state_try(root: Path, rd: Path, a) -> int:
     return 0 if res["exit"] == 0 else 1
 
 
-def failed_tries(rd: Path, wt: Path) -> list[dict]:
+def failed_tries(rd: Path, wt: Path, count_answers: bool = True) -> list[dict]:
     """0.9.0: live tries of the app (cupid state try) that failed and still count. A fail is cleared only by a later
     passing try with the same scripts after a newer Work commit, or by the user's answer after it. A try that passes
     only after its script changed is a new try, never a replacement: the fail stands."""
@@ -984,7 +984,7 @@ def failed_tries(rd: Path, wt: Path) -> list[dict]:
                     and t.get("head") and is_ancestor(t["head"], x.get("head", ""), wt) for x in later)
         # only the user's own yes to THIS try clears it: `decision try-N: user: <their reply>`, a reply sent after
         # the try and read as a yes (recorded by the helper, never by Lead). A no goes to Work as their failure
-        answered = (run_meta(rd).get("try_answers") or {}).get(str(t.get("id"))) == "yes"
+        answered = count_answers and (run_meta(rd).get("try_answers") or {}).get(str(t.get("id"))) == "yes"
         if not (fixed or answered):
             out.append(t)
     return out
@@ -3489,7 +3489,13 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         done_mc = _git(["rev-parse", "HEAD"], cwd=root)
         landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     matches = landed == ev.get("tree_hash")
-    used = used_for_real(rd, ev, sorted(k for k, v in (run_meta(rd).get("try_answers") or {}).items() if v == "yes"))
+    # 0.9.1: the tries merged on the user's yes and never fixed since (a hook may have refused that merge, and a later
+    # try passed), so the report's first line never says the app worked when it didn't, nor that it failed when it
+    # was fixed
+    answers = run_meta(rd).get("try_answers") or {}
+    failed = [str(t.get("id")) for t in failed_tries(rd, rd / "wt", count_answers=False)
+              if answers.get(str(t.get("id"))) == "yes"]
+    used = used_for_real(rd, ev, failed)
     done = {"merged": now(), "merge_commit": done_mc,  # what `cupid state rollback` reverts
             "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches,
             "used_for_real": used}  # 0.9.0: the summary step quotes it
