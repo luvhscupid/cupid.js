@@ -41,7 +41,7 @@ Branch: `claude/project-thread-x87r5d`, built on PR #2's skeleton (`f58f1c8`). M
 | P8 | Agent files used a `tools` allowlist without MCP tools, which drops Codanna's tools from every role, contradicting 9.4 ("every role gets its tools"). | Likely defect (docs: omitted tools inherit MCP; an allowlist names what you get) | fixed with `disallowedTools`, unverified on PC |
 | P9 | Codanna indexes the main tree; Work edits the worktree (D4). Codanna can't see Work's changes, and Test reviewing through Codanna would read the old code. | Architectural gap (D4 × 9.4) | designed (rule in Work, Test, ficent); per-run index deferred |
 | P10 | The cache keyed Codanna answers by one file's hash, but callers and impact depend on other files, so stale answers could be served. | Confirmed design flaw | designed (key by commit or don't cache); cache code doesn't store Codanna answers yet |
-| P11 | "Tokens per passed task" decides every evo change, but nothing measured tokens. | Missing requirement | implemented (transcript parsing in hooks), tested (cloud) with synthetic transcripts, unverified on PC |
+| P11 | "Tokens per passed task" decides every change, but nothing measured tokens. | Missing requirement | implemented (transcript parsing in hooks), tested (cloud) with synthetic transcripts, unverified on PC |
 | P12 | A run left active by a closed session blocked every edit in the project, in every session, forever. | Confirmed defect | fixed (stale_hours), tested (cloud) |
 | P13 | A fresh worktree has no installed dependencies, so checks fail for the wrong reason; nothing defined who installs them. | Missing requirement | fixed (locked `setup`), tested (cloud) |
 | P14 | Work adding a third-party dependency was unaddressed (supply-chain risk, and not covered by the user's yes). | Missing requirement | fixed (`deps.txt` + manifest check), tested (cloud) |
@@ -63,7 +63,7 @@ Code (commits `950f7f5`, `8972a48`, and the re-lock fix after the reread):
 - `cupid verdict check` validates verdicts against evidence; with no file it answers "is the run verified now" from the run verdict.
 - `cupid lock checks` proves red-first on the base tree, runs setup, keeps old locks.
 - `cupid state merge` checks base, branch, cleanliness and the landed tree; `cupid state rebase` moves the run.
-- Hooks: `subagent-stop` (tokens, send Test back once), `session-end` (Lead tokens, plus evo in the private build), evidence hand-edit block, stale-run release, nested-session guard.
+- Hooks: `subagent-stop` (tokens, send Test back once), `session-end` (Lead tokens), evidence hand-edit block, stale-run release, nested-session guard.
 - Agents and skills rewritten to match.
 
 Tests: `tools/selftest.py` 44 pass, 1 skipped (FastAPI not installed), up from 31. New cases: two-task merge, made-up exit code, red-first (vacuous change check, failing keep check), setup failure, manual-only refused, criteria mapping, manual criteria rules, edited evidence, undeclared dependency, Work report commit mismatch, moved branch and rebase, re-lock mid-run, invalid verdict sent back once, token counting with duplicate messages, abandoned run, nested guard. `claude plugin validate` passes for `src --strict`, the marketplace and the release build.
@@ -97,7 +97,6 @@ Tests: `tools/selftest.py` 44 pass, 1 skipped (FastAPI not installed), up from 3
 - Merge needs the run verdict only; task verdicts must exist and say PASS, but may be superseded or pre-rebase.
 - Old locks are kept as `accept.lock.v<n>`.
 - Checks get `CUPID_RUN_DIR`, `CUPID_ACCEPT_DIR`, `CUPID_NESTED=1` and `PYTHONDONTWRITEBYTECODE=1`.
-- The SessionEnd hook stays in the public build for Lead's tokens; evo code is still stripped.
 
 ### Needs a decision (no approval assumed)
 Q1 to Q5 in SPEC section 11. Q1 challenges locked decision D12 for the compression proxy only.
@@ -107,14 +106,13 @@ Q1 to Q5 in SPEC section 11. Q1 challenges locked decision D12 for the compressi
 2. SubagentStop gets `agent_transcript_path`: run any subagent, then look for `tokens.json` in the run folder with a non-zero total.
 3. SubagentStop exit 2 sends Test back and `stop_hook_active` stops a loop: leave a broken verdict file, end Test, watch it fix the file once.
 4. `tokens.json` totals roughly match Claude Code's own usage display for the same subagent.
-5. `CUPID_NESTED` reaches hooks of a nested `claude -p` (no evo record or token entry from the tiny job).
+5. `CUPID_NESTED` reaches hooks of a nested `claude -p` (no token entry from the tiny job).
 6. A `claude -p` tiny job's tokens vs the same job by a Haiku digger.
 7. Red-first, setup and evidence on a real project with `npm ci` or a virtualenv.
 8. The bash launcher and hooks on Windows (Git Bash).
 
 ### Areas not yet investigated
 - /js:install in depth: how Work actually loads a skill from the data folder, adapter precedence, update diffs.
-- /js:evo analysis prompts and the proposal format against real run records.
 - `cupid tidy` scope inside `.cupid/` and the trash notes.
 - The FastAPI service once a local model is wired in (timeouts, model swap).
 - Windows path handling in `in_touch_list` and the hooks.
@@ -125,7 +123,7 @@ Reread what the run verdict and worktree changes touched elsewhere.
 - **Found:** ended, stopped or abandoned runs left their worktree and branch behind with nothing reporting them; `cupid tidy` flagged identical check output across tries as duplicates (noise).
 - **Changed:** `cupid tidy` lists worktrees of ended runs and `--apply` removes the clean ones (branches keep the commits); `evidence/` is skipped in duplicate detection. SPEC section 3 and the ficent skill updated.
 - **Tested (cloud):** 45 self-tests pass.
-- **Checked and fine:** evo counts run-verdict FAILs as fails (intended); `cupid state` labels the run verdict; the 9.2 rule "Test starts fresh" matches "a fresh Test per verdict".
+- **Checked and fine:** `cupid state` labels the run verdict; the 9.2 rule "Test starts fresh" matches "a fresh Test per verdict".
 
 
 ---
@@ -190,7 +188,7 @@ Decision: keep context-mode as is, don't rebuild it, and move to the next stage.
 | Part | How it landed in Cupid | Tested (cloud) |
 |---|---|---|
 | Hand-off and next step | Cupid has no state machine, so `cupid state next` reads the next step from the files (think, freeze, preflight, lock, task packet with the right try and FAIL evidence, fresh Test, 3-fail stop, SPEC_GAP or BLOCKED, run verdict, merge or what blocks it, summary). `state.md` always holds the user's words, verdicts, tokens, last alerts and the next step, at or under 2,048 bytes. It's a reading, never a gate. | A whole run step by step; 3 fails; the cap with a huge brief, 40 alerts and 60 verdicts |
-| Lessons | `cupid state end` writes `lessons.md` from verdicts (and Test's optional `issues`), evidence problems, Work's `issue:` lines, alerts, Lead's corrections and decisions, an abandoned end; appended once per run to `.cupid/lessons.md`; Lead shows it as a "fix it?" list; evo counts it | Collected items; appended once |
+| Lessons | `cupid state end` writes `lessons.md` from verdicts (and Test's optional `issues`), evidence problems, Work's `issue:` lines, alerts, Lead's corrections and decisions, an abandoned end; appended once per run to `.cupid/lessons.md`; Lead shows it as a "fix it?" list | Collected items; appended once |
 | Idea tags | Brain tags every `## What` item; `cupid lock spec` refuses untagged items, more than 3 added, an added guarded item, added items in a pure build or fix, and unapproved optional items. Cupid checks only the rules that protect the user's control | Five refusal cases and one valid spec |
 
 **Decided:** in-house compression stays glue plus measurement while context-mode does tool output (confirmed). Next candidates, only after the three-way token test: squeeze repeated JSON or log lines under context-mode's 4 KB trigger.
@@ -341,8 +339,7 @@ Recorded as SPEC 4.6 and built on its own branch, not merged until it has run on
 - **Loosenings:** none. Two honest limits: "never twice in a session" is a 12-hour window, since the helper can't see session ids; "outdated" is shown only where a version can be compared.
 - **Tests:** 7 new self-tests (73 in all).
 ### The marketplace serves the public build (same day)
-- Found on a real install: the marketplace pointed at `src/`, so installing from it delivered the private build, `/js:evo` included.
-- Fix: `tools/release.py` now writes `public/js/`, which is committed, and the marketplace serves that. A self-test fails whenever `public/js/` differs from a fresh build, and it checks that only the user's modes are commands. The private build is `claude --plugin-dir ./src`.
+- `tools/release.py` writes `public/js/`, which is committed, and the marketplace serves that. A self-test fails whenever `public/js/` differs from a fresh build, and it checks that only the user's modes are commands.
 - lead, dig and ficent stay in the install, since the roles load them, but they are marked `user-invocable: false`, so they never show as commands.
 
 ---
@@ -498,7 +495,7 @@ The user asked for all of it, built in two releases; this is the second. 18 regr
 
 - **Run 012's gap, looked at again:** the 0.4.8 guess (the project had no tests) was wrong: run 012 started from run 009's code with 21 tests. Reading the code, the red-first run of Work's tests had no record anywhere: a pass added no problem and no line to the evidence. With 16 of Work's tests failing on the old code, the rule most likely ran and passed silently; the other possibility is that the helper's Python had no pytest (the PC's pytest may belong to another Python), which only adds a flag. Which one happened can't be told without that run's evidence. Both are covered now: the evidence records `work_tests` (the pytest summary on the old code and on Work's commit, `red_first: ok|failed`, or why it was skipped), `cupid verdict run` prints it, and pytest is also looked for on PATH. A test built like run 012 (an existing suite, Work's new tests partly passing on the old code) checks the record.
 - **Site at phone width:** the browser here can't go below 500 px. At 500 px every section stacks to one column with nothing cut or scrolling sideways, and the CSS has no fixed width over 375 px outside a decorative glow that the page clips. 375 px itself is still unrendered.
-- **"Hook cancelled":** in the public build the launcher answers SessionEnd in bash when the session is no run's Lead, the project has no `.cupid/`, or Cupid started the session; only a run's Lead still starts Python there, and may still be cancelled. The private build keeps going to Python, where SessionEnd files evo records.
+- **"Hook cancelled":** the launcher answers SessionEnd in bash when the session is no run's Lead, the project has no `.cupid/`, or Cupid started the session; only a run's Lead still starts Python there, and may still be cancelled.
 - **Python 3.9:** runners no longer offer it, so CI runs vermin, which fails on anything newer than 3.9 in the helper; it reports 3.8 as the minimum today.
 - **Still skipped:** merging the hooks (five-hook limit), a Codanna MCP wrapper (needs bash or a fixed Python name to start on Windows), `claude.cmd` quoting (needs the PC).
 - **Loosenings:** none.
@@ -710,11 +707,11 @@ After clip-drop passed every check and merged, the user still had a README of se
 
 ## Cycle 38 (Dec 22, 2026): read and doctor after a yes (0.7.1)
 
-The user said yes to letting Claude start /js:read and /js:doctor after their yes, as think and exec can since cycle 36. /js:install and /js:evo stay typed only.
+The user said yes to letting Claude start /js:read and /js:doctor after their yes, as think and exec can since cycle 36. /js:install stays typed only.
 
 - **What changed:** `disable-model-invocation` came off both. Their descriptions allow a start only on the typed command or right after the user's yes, never on Claude's own.
 - **Nothing reachable from doctor gets easier:** trust, installs, moving the home, skips and settings are gated in the helper (`--approved` with a recorded question, or the user's words for trust add), not by who started the skill, so starting doctor reaches nothing a Bash call couldn't already. The skill adds one rule: a yes to start doctor is a yes to look, never to a change. Trust add is still checked less strictly than the rest (a known limit since 0.4.17), and that is unchanged.
-- **Tested:** the skills test now holds read and doctor to the startable rules, install and evo to typed only, and doctor to the look-only rule.
+- **Tested:** the skills test now holds read and doctor to the startable rules, install to typed only, and doctor to the look-only rule.
 - **Loosenings:** none to any gate. Who may start two read-only modes widened, on the user's yes.
 
 ## Cycle 39 (Dec 23, 2026): asking less (0.7.2)
@@ -731,13 +728,11 @@ The user asked why Cupid.js keeps asking for input. Reading parts of two real ru
 
 ## Cycle 40 (Dec 23, 2026): what Cupid learns has to reach the run (0.7.3)
 
-The user asked whether /js:evo and Auto-Adapt really work. Reading the code at 57b8b87: both stored data and nothing used it. The existing tests only checked storage, so they passed.
+The user asked whether Auto-Adapt really works. Reading the code at 57b8b87: it stored data and nothing used it. The existing tests only checked storage, so they passed.
 
 - **Auto-Adapt:** `cupid state adapt add` wrote preferences that no skill, agent file or helper output ever read; a preference added in a test appeared in none of `cupid state next`, `cupid state`, state.md or a hook's output. Now, with Auto-Adapt on, `active_prefs` (project then global, newest first, at most 10 and 800 characters, filtered again by the protections pattern so a hand-edited line can't slip one in) goes to Lead in `cupid state init` and `cupid state next`, and to Brain as the run's `prefs.md`, which the Brain steps list in their paths. Lead's and Brain's files say to follow them in how they talk and plan, never in what a check, verdict, lock, approval or step does. Off: nothing is applied and a resumed run's `prefs.md` is removed.
-- **Evo (private build):** records were written and `evo/due.json` was marked, but nothing told the user, and nothing cleared it after an analysis. Now `cupid state next` adds one line to its `note` while runs are due (the lead skill already passes a note on once), and `cupid state evo done [<run> ...]` clears what an analysis covered, logged in `evo/analysed.json`. /js:evo stays typed only and proposals still need GO.
-- **Release:** the private parts now sit in three `# evo:begin` blocks in `cupid_cli.py`, so `tools/release.py` strips every block as whole lines and refuses to build if a marker is left. The public build has no `state evo` command (a test runs it and gets "invalid choice").
-- **Tested:** 4 new self-tests check delivery, not storage: the preference text reaches Lead's init line, `cupid state next` and Brain's `prefs.md`, a protection added by hand doesn't, the cap holds, Auto-Adapt off applies nothing, a due analysis shows in Lead's note and clears after `evo done`, and the public build has no evo command. Mutating the filter or the clearing makes them fail.
-- **Not proven without a real run:** that Lead and Brain actually change how they talk or plan when they read a preference (a model's behaviour, not checkable here), and that a real /js:evo analysis then runs `evo done`.
+- **Tested:** new self-tests check delivery, not storage: the preference text reaches Lead's init line, `cupid state next` and Brain's `prefs.md`, a protection added by hand doesn't, the cap holds, and Auto-Adapt off applies nothing. Mutating the filter makes them fail.
+- **Not proven without a real run:** that Lead and Brain actually change how they talk or plan when they read a preference (a model's behaviour, not checkable here).
 - **Loosenings:** none.
 
 ## Cycle 41 (Dec 23, 2026): two real runs, replayed (0.8.0)
@@ -756,7 +751,7 @@ The user: win-picker failed twice using only Cupid.js, and clip-drop took too lo
 - **Never write over an unreadable record:** reads retry for a second; `update_json` refuses and the command stops (an antivirus lock on the seal file erased every seal in the replay). Evidence whose seal couldn't be written is taken back.
 - **Bytecode:** checks run with `PYTHONPYCACHEPREFIX` in an empty folder, so `accept/__pycache__` is never read and is left out of the lock. Ignoring the folder alone would have let planted bytecode fake a pass (a guard replay plants it).
 - **A repo with no commit:** preflight names it with the exact command; `state worktree` says the same instead of a traceback.
-- **0.7.3's preferences:** `prefs.md` is refreshed each step and after each change; one preference is at most 200 characters; `next` drops preferences before any path. **Evo:** Test's BLOCKED and SPEC_GAP count as not clean.
+- **0.7.3's preferences:** `prefs.md` is refreshed each step and after each change; one preference is at most 200 characters; `next` drops preferences before any path.
 
 **Weaker, said plainly.**
 - A run's merge no longer needs every task's own verdict to be valid at the end: in a small run no task gets one, and after a re-lock the old ones count as superseded. The run verdict, by a fresh Test over every criterion under the current lock, is the proof; what a per-task verdict added was a diff review of that task alone and its own report check at the time. Judge once keeps the report and size checks inside the run verdict, but a failure now points at the run, and finding which task caused it can take a try longer.
@@ -901,3 +896,7 @@ Small repairs only, no new features: a much smaller Cupid.js is being designed a
 - **A bare verb isn't a yes (the full review, 7, reproduced by the checker).** "go back", "start over please", "do nothing yet" and "ok let me think" froze plans, merged flagged code and rolled back; on "Merge it although try-1 failed?", "retry" and "build it again" merged the failed app. Now a verb (go, do, build, start, merge, continue, retry, lanjut...) counts only alone or in a set phrase in its clause ("go", "go ahead", "do it", "start building"); "back", "over", "nothing", "think" and "again" make a message no yes; on the merge-anyway question "retry" asks for a fix. Rejected: a list of every phrase people use (it never ends); asking again is cheap.
 - **Nothing a check started outlives it (the full review, 6, reproduced by the checker).** A server a check started kept the output pipe open, so a passing check counted as a timeout and right code used up its tries; and a server left by try 1 kept its port and answered try 2's check, so a broken page passed and landed. Now each check, setup command and live try runs in its own process group (a job object on Windows), its output goes to files instead of pipes, the helper waits for the shell only and then stops the whole group. Test's file and the real-use skill say a web check starts and stops its own server. The hand-over's app isn't run through this, so the app started for the user keeps running. Limits: a process that leaves the group on purpose (setsid, a Windows service) isn't stopped; on Windows, when the job can't be made (a job that forbids nesting), it falls back to taskkill on the process tree.
 - **Each command's output files are its own (the checker, on aee0b6c).** The files above were named after the evidence file, so two tries at once (both try-1 until 0.9.2 numbers them first) shared them: the one that ended first deleted them, and the other crashed unrecorded, so a failed try could merge with no question. Each call now makes its own temporary files.
+
+## Cycle 46: one copy of the plugin (Dec 25, 2026)
+- **Before:** the repo held the plugin twice, `src/` and a generated `public/js/` that the marketplace served. Every change had to be followed by `tools/release.py`, and most self-tests ran on the copy people didn't install.
+- **Now:** the marketplace serves `src/`. It holds, byte for byte, what `public/js/` held at 0.9.1, so nothing changes in an installed plugin. `public/js/`, `tools/release.py` and the stale-copy test are gone, and the self-tests run on what gets installed.

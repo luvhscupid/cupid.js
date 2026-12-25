@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# The plugin's Codanna connector (.mcp.json). Windows can't start a bash script, so it picks codanna-mcp.cmd.
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../bin/cupid" codanna

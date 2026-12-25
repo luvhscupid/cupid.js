@@ -1,7 +1,0 @@
-{
-  "mcpServers": {
-    "codanna": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/server/codanna-mcp"
-    }
-  }
-}

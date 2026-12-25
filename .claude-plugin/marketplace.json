@@ -2,14 +2,14 @@
   "name": "cupid",
   "owner": { "name": "luvhscupid" },
   "metadata": {
-    "description": "Install Cupid.js straight from this repo. It serves public/js, the public build that tools/release.py makes from src/."
+    "description": "Install Cupid.js straight from this repo."
   },
   "plugins": [
     {
       "name": "js",
       "description": "Cupid.js: one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence.",
       "version": "0.9.1",
-      "source": "./public/js",
+      "source": "./src",
       "category": "development"
     }
   ]

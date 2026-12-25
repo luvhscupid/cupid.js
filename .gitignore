@@ -8,8 +8,7 @@
 .DS_Store
 Thumbs.db
 
-# Release builds (tools/release.py) and Python caches
-dist/
+# Python caches
 __pycache__/
 *.pyc
 
