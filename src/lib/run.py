@@ -539,13 +539,15 @@ class Run:
 
     def _really_read(self, said: list[str], tree: Path) -> bool:
         """Whether Test names a file that's really there: by its path in the project or a full one, as this system or Git Bash
-        writes it (E:\\x\\a.py, /e/x/a.py), with or without a line. A full path has to lie in this run's folder."""
-        there = {f.lower() for f in tracked_files(tree)}
+        writes it (E:\\x\\a.py, /e/x/a.py), and whatever it says next to it ("a.py: lines 1-9"). A full path has to lie in this run's folder."""
         run = f"/.cupid/runs/{self.rec['run']}/".lower()
+        files = "|".join(re.escape(f.lower()) for f in [*tracked_files(tree), "out/change.diff"])
         for name in said:
-            name = re.sub(r"(?:[:#]L?\d[\dL:,-]*|\s+\(.*\)|,?\s+lines?\b.*)+$", "", name.strip(" `\"'")).replace("\\", "/").lower()
-            if name.removeprefix("./") in there or run in name and (name.endswith("/out/change.diff") or any(name.endswith("/" + f) for f in there)):
-                return True
+            name = name.replace("\\", "/").lower()
+            for hit in re.finditer(rf"(?<![\w.-])(?:{files})(?![\w/]|[.-]\w)", name):
+                before = name[:hit.start()].removesuffix("./")
+                if run in before or hit[0] != "out/change.diff" and not before.endswith("/"):
+                    return True
         return False
 
     def _review(self, commit: str) -> dict:

@@ -413,6 +413,34 @@ def a_review_may_name_files_by_their_full_path():
 
 
 @covers()
+def a_review_may_say_which_lines_it_read():
+    from types import SimpleNamespace
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
+    import run
+    tree = Path(tempfile.mkdtemp())
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    for f in ("app.py", "src/my app.pyw"):
+        (tree / f).parent.mkdir(exist_ok=True)
+        (tree / f).write_text("1", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tree), "add", "."], check=True)
+    read = lambda name: run.Run._really_read(SimpleNamespace(rec={"run": "003-x"}), [name], tree)
+    ours = "E:\\My Stuff\\box\\.cupid\\runs\\003-x\\review\\"
+    for where in ("", "./", ".\\", ours, ours.replace("\\", "/"), "/e/My Stuff/box/.cupid/runs/003-x/review/"):
+        for after in ("", ":12", ":12-40", "#L3-L9", ": lines 1-9", ": lines 1 to 9", " lines 1-9", ", lines 1-9 and 20-31", " (lines 1-9)", " (all of it)",
+                      " - whole file", " \u2013 1\u20139", ":1-9, 14", ".", " L1-L9"):
+            for name in ("app.py", "src/my app.pyw", "APP.PY"):
+                for quote in ("", "`", '"'):
+                    said = f"{quote}{where}{name}{quote}{after}"
+                    assert read(said), f"thrown away: {said}"
+                    assert read(f"{quote}{where}{name}{after}{quote}"), f"thrown away: {said}"
+    assert read("read app.py: lines 1-9") and read(ours[:-7] + "out\\change.diff: lines 1-9")
+    other = "E:\\My Stuff\\other\\"
+    for said in ("", "lines 1-9", "nothing.py", "myapp.py", "app.pyc", "app.py.bak", "app.py/x", "lib/app.py: lines 1-9", other + "app.py", other + "app.py: lines 1-9",
+                 "/e/other/app.py", ours.replace("003-x", "002-y") + "app.py: lines 1-9", ours + "nothing.py: lines 1-9", "change.diff", other + "out\\change.diff"):
+        assert not read(said), f"counted as read: {said!r}"
+
+
+@covers()
 def the_core_check_really_starts_the_app():
     p = Project(1, "the_core_check_only_names_the_start", kind="cli", start="python3 src/main.py")
     p.planned()

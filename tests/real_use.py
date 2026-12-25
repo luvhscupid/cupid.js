@@ -192,6 +192,36 @@ print(*[drive.screen.program(p) for w, (p, _) in drive.screen.windows().items() 
     assert len(hosts) == 2 and os.environ.get("BLACK_WINDOW", ".exe") in hosts[0], hosts
 
 
+def a_black_window_that_comes_late_is_put_aside_once():
+    if not WINDOWS:
+        return "only Windows opens one"
+    late = """
+import subprocess, time
+app = drive.start(); app.window("box"); time.sleep(1)
+first = set(drive.screen.windows())
+extra = subprocess.Popen("cmd /k title box.cmd", creationflags=subprocess.CREATE_NEW_CONSOLE)
+def black(): return next((w for w, (p, t) in drive.screen.windows().items() if w not in app.before | app._aside | first and drive.screen.is_console(w) and "box.cmd" in t), 0)
+try:
+    it = drive._wait(black, 10)
+    assert it, drive.screen.windows()
+    drive.screen.to_front(it)
+    assert drive._wait(lambda: drive.screen.front() == it, 3), "the black window didn't come in front"
+    app.window("box")
+    drive.screen.to_front(it)
+    assert drive._wait(lambda: drive.screen.front() == it, 3), "the black window didn't come back in front"
+    try:
+        app.window("box")
+    except drive.Wrong as e:
+        print("the second time:", e)
+    else:
+        raise AssertionError("an app that stays behind passed")
+finally:
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(extra.pid)], capture_output=True)
+"""
+    ok, said = check(CORE.split("app = ")[0] + late, command=f'"{PYTHON}" box.py')
+    assert ok and "the second time:" in said and "box.cmd" in said.split("the second time:")[1], said
+
+
 def a_cut_off_check_doesnt_leave_the_app():
     import checks
     keep, checks.SECONDS = checks.SECONDS, 3
