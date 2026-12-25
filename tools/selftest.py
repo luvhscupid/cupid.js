@@ -7137,5 +7137,185 @@ class LeadDoubtTests(unittest.TestCase):
         self.assertIn("Task T1 try", self.next())
 
 
+class Release091Tests(unittest.TestCase):
+    """0.9.1: the four faults the Dec 24 review reproduced around the merge, the approvals and tidy."""
+
+    def setUp(self):
+        self.p = Project()
+
+    def tearDown(self):
+        self.p.close()
+
+    def say(self, text):
+        self.p.hook("user-prompt", {"hook_event_name": "UserPromptSubmit", "prompt": text})
+
+    def nxt(self):
+        return json.loads(self.p.cupid("state", "next").stdout)["next"]
+
+    def ready_to_merge(self):
+        rd, wt = self.p.exec_run()
+        self.p.write_verdict(rd, wt)
+        self.p.write_verdict(rd, wt, task="RUN")
+        return rd, wt
+
+    # -- unused Python code: tests and framework methods
+    def dead(self, files):
+        import cupid_cli
+        for rel, text in files.items():
+            (self.p.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.p.root / rel).write_text(text)
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "work")
+        return cupid_cli.dead_python_code(self.p.root, "HEAD~1", list(files))
+
+    def test_a_python_test_written_as_a_class_isnt_unused_code(self):
+        body = ("import unittest\n\n\nclass TestAdd(unittest.TestCase):\n    def setUp(self):\n        self.a = 2\n\n"
+                "    def test_sum(self):\n        self.assertEqual(self.a, 2)\n")
+        plain = "class TestPlain:\n    def setup_method(self):\n        self.a = 1\n\n    def test_a(self):\n        assert self.a\n"
+        dead, notes = self.dead({"tests/test_add.py": body, "shop/tests.py": body, "tests/test_plain.py": plain})
+        self.assertEqual((dead, notes), ([], []))  # nothing refused, and no flag that would cost the user a question
+
+    def test_a_run_with_a_class_test_gets_through_the_run_verdict(self):
+        rd, wt = self.p.exec_run(fix=False, touch="src/\ntests/\n")
+        (wt / "src" / "add.py").write_text("def add(a, b):\n    return a + b\n")
+        (wt / "tests").mkdir()
+        (wt / "tests" / "test_add.py").write_text(
+            "import sys\nimport unittest\nsys.path.insert(0, 'src')\nfrom add import add\n\n\n"
+            "class TestAdd(unittest.TestCase):\n    def setUp(self):\n        self.two = 2\n\n"
+            "    def test_sum(self):\n        self.assertEqual(add(self.two, 3), 5)\n")
+        self.p.git("add", "-A", cwd=wt)
+        self.p.git("commit", "-qm", "T1 try 1: fix add", cwd=wt)
+        self.p.write_verdict(rd, wt)
+        self.assertEqual(self.p.evidence("RUN")["problems"], [])
+
+    def test_an_unused_import_in_a_test_file_is_still_refused(self):
+        dead, _ = self.dead({"tests/test_x.py": "import shutil\n\n\ndef test_x():\n    assert True\n"})
+        self.assertEqual(dead, ["tests/test_x.py:1 shutil"])
+
+    def test_a_method_its_framework_may_call_is_a_flag_not_a_refusal(self):
+        dead, notes = self.dead({"src/web.py": (
+            "from http.server import BaseHTTPRequestHandler\n\n\nclass Web(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n        self.send_response(200)\n\n\nclass Alone:\n    def never(self):\n"
+            "        return 1\n\n\nclass Old(object):\n    def neither(self):\n        return 1\n\n\n"
+            "PAGES = [Web, Alone, Old]\n")})
+        self.assertEqual(dead, ["src/web.py:10 never", "src/web.py:15 neither"])  # no base class: nobody else calls it
+        self.assertEqual(len(notes), 1)
+        self.assertIn("src/web.py:5 do_GET", notes[0])
+
+    # -- rollback without a run name
+    def test_a_rollback_without_a_name_needs_the_users_real_yes(self):
+        rd, _ = self.ready_to_merge()
+        self.assertEqual(self.p.cupid("state", "merge").returncode, 0)
+        self.p.cupid("state", "end", "--status", "passed")
+        self.say("thanks, looks nice")  # the record of the user's messages exists from here on
+        head = self.p.git("rev-parse", "HEAD")
+        r = self.p.cupid("state", "rollback", "--approved", "words nobody said")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.p.git("rev-parse", "HEAD"), head)
+        r = self.p.cupid("state", "rollback", "--approved", "words nobody said")  # the question is recorded now
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn(f"state rollback {rd.name}", r.stderr)
+        self.say("yes, undo it")
+        r = self.p.cupid("state", "rollback", rd.name, "--approved", "yes, undo it")  # the same question, named
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotEqual(self.p.git("rev-parse", "HEAD"), head)
+
+    # -- the merge
+    def merge_hook(self, body):
+        h = self.p.root / ".git" / "hooks" / "pre-merge-commit"
+        h.parent.mkdir(exist_ok=True)
+        h.write_text("#!/bin/sh\n" + body, newline="\n")
+        h.chmod(0o755)
+        return h
+
+    def refused_by_hook(self, body):
+        rd, _ = self.ready_to_merge()
+        h = self.merge_hook(body)
+        head = self.p.git("rev-parse", "HEAD")
+        r = self.p.cupid("state", "merge")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("lint says no", r.stderr)
+        self.assertEqual(self.p.git("rev-parse", "HEAD"), head)
+        self.assertEqual(self.p.git("status", "--porcelain", "--untracked-files=no"), "")
+        self.assertFalse((self.p.root / ".git" / "MERGE_HEAD").exists())
+        self.assertIn("cupid state merge", self.nxt())
+        return h
+
+    def test_a_failing_merge_hook_leaves_the_branch_as_it_was(self):
+        h = self.refused_by_hook("echo 'lint says no'\nexit 1\n")
+        h.unlink()
+        r = self.p.cupid("state", "merge")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("return a + b", (self.p.root / "src" / "add.py").read_text())
+
+    def test_a_merge_hook_that_rewrites_files_and_fails_is_undone_too(self):
+        # a formatter: git merge --abort alone refuses when a merged file was changed again
+        self.refused_by_hook("echo '# formatted' >> src/add.py\necho 'lint says no' >&2\nexit 1\n")
+        self.assertEqual((self.p.root / "src" / "add.py").read_text(), "def add(a, b):\n    return a - b\n")
+
+    def test_a_merge_left_half_done_is_named(self):
+        # a stop during git's own merge, or a run from before 0.9.1
+        rd, _ = self.ready_to_merge()
+        branch = json.loads((rd / "run.json").read_text())["branch"]
+        self.p.git("merge", "--no-ff", "--no-commit", branch)
+        self.assertIn("git merge --abort", self.nxt())
+
+    # -- a commit of the user's own between the merge and finalize
+    def merged(self):
+        rd, _ = self.ready_to_merge()
+        self.assertEqual(self.p.cupid("state", "merge").returncode, 0)
+        return rd
+
+    def test_the_users_own_commit_after_the_merge_doesnt_block_the_run(self):
+        rd = self.merged()
+        (self.p.root / "README.md").write_text("my own note\n")
+        self.p.git("commit", "-qam", "mine")
+        review = self.p.tmp / "review.md"
+        review.write_text("# Review\n")
+        r = self.p.cupid("state", "finalize", "--review", str(review), "--reindexed", "done")
+        self.assertNotEqual(r.returncode, 0)  # a review is still a record of the merged code only
+        self.assertIn("finalize --skip", r.stderr)
+        self.assertIn("cupid state finalize --skip", self.nxt())
+        self.assertNotIn("--review", self.nxt())
+        r = self.p.cupid("state", "finalize", "--skip")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        meta = json.loads((rd / "run.json").read_text())
+        self.assertTrue(meta["finalized"]["code_moved"])
+        self.assertTrue(any("code changed after the merge" in x["step"] for x in meta["log"]))
+        self.assertIn("changed after the merge", self.nxt())  # the summary says so
+        self.assertEqual(self.p.cupid("state", "end", "--status", "passed").returncode, 0)
+
+    def test_an_uncommitted_edit_after_the_merge_can_be_skipped_past(self):
+        self.merged()
+        (self.p.root / "README.md").write_text("half a note\n")
+        r = self.p.cupid("state", "finalize", "--skip")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.p.root / "README.md").read_text(), "half a note\n")
+
+    def test_a_plain_skip_doesnt_claim_the_code_moved(self):
+        rd = self.merged()
+        self.assertEqual(self.p.cupid("state", "finalize", "--skip").returncode, 0)
+        self.assertNotIn("code_moved", json.loads((rd / "run.json").read_text())["finalized"])
+        self.assertNotIn("changed after the merge", self.nxt())
+
+    # -- tidy
+    def test_tidy_never_moves_the_users_files(self):
+        root = self.p.root
+        (root / "assets").mkdir()
+        (root / "assets" / "cupid-logo.svg").write_text("<svg/>\n")
+        (root / "accept.lock").write_text("theirs\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "mine")
+        (root / "cupid-notes.txt").write_text("not committed yet\n")
+        (root / "src" / "spec.lock").write_text("{}")
+        r = json.loads(self.p.cupid("tidy", "--apply").stdout)
+        self.assertEqual(r["moved_to_trash"], [str(root / "src" / "spec.lock")])
+        self.assertEqual(r["strays"], [str(root / "src" / "spec.lock")])
+        self.assertEqual(r["left_in_place"], [str(root / "cupid-notes.txt")])
+        for f in ("assets/cupid-logo.svg", "accept.lock", "cupid-notes.txt"):
+            self.assertTrue((root / f).exists(), f)
+
+
 if __name__ == "__main__":
     unittest.main()

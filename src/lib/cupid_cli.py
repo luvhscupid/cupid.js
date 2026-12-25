@@ -69,7 +69,8 @@ CUPID_FILE_NAMES = {
     "ledger.md", "summary.md", "incident.md", "report.md", "accept.lock", "spec.lock",
 }
 LOG_PATTERNS = ["*.log", "verdict*.json", "cupid-*"]
-# Names only Cupid ever writes; tidy moves these to the trash when found outside Cupid's folders.
+# Names only Cupid ever writes; tidy moves these to the trash when found outside Cupid's folders, unless git tracks
+# them. Cupid writes no `cupid-*` file into a project, so one of those is only listed (0.9.1).
 STRAY_NAMES = {"accept.lock", "spec.lock"}
 
 
@@ -1087,6 +1088,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
             return ("finalize: every task was tiny, so skip the architecture review: cupid state finalize --skip"
                     + alerts, [])
+        if committed_since_merge(root, meta):  # 0.9.1: a review would be refused for ever
+            return ("finalize: the code changed since the merge (a later commit), so a review can't be a record of "
+                    "what was merged. Leave the commit alone, unless you made it: then tell the user. Go on with: "
+                    "cupid state finalize --skip (it records that the code moved)" + alerts, [])
         return FINALIZE_STEPS + alerts, r("verdict/")
     if meta.get("merged"):
         st = setup_status(rd, meta)
@@ -1111,7 +1116,9 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         line = setup_line(rd, meta)
         used = meta.get("used_for_real", "")
         return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens"
-                + (f", and this setup line word for word: {line}" if line else "") + "), tell "
+                + (f", and this setup line word for word: {line}" if line else "")
+                + (", and that the code changed after the merge, so Test didn't judge what's there now"
+                   if (meta.get("finalized") or {}).get("code_moved") else "") + "), tell "
                 "the user" + (f", opening with this line word for word: \"{used}\"" if used else "") + ", then "
                 "cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
     wt = rd / "wt"
@@ -3039,23 +3046,32 @@ def state_setup(root: Path, rd: Path, a) -> int:
     return 0
 
 
+def committed_since_merge(root: Path, meta: dict) -> bool:
+    """0.9.1: a commit after the merge changed the code, so a review can't be a record of what was merged any more."""
+    landed = meta.get("landed_tree")
+    return bool(landed) and _git(["rev-parse", "HEAD^{tree}"], cwd=root, check=False) != landed
+
+
 def state_finalize(root: Path, rd: Path, a) -> int:
     """After the merge: keep the re-index and the architecture review as records, and prove no code changed.
-    Proposals go to the backlog, never into the code."""
+    Proposals go to the backlog, never into the code. `--skip` keeps no review, so there's nothing to prove: it goes
+    through when the code moved (the user's own commit, say) and records that it did (0.9.1)."""
     meta = run_meta(rd)
     if not meta.get("merged"):
         die("finalize comes after the merge: nothing verified to review yet")
     if meta.get("finalized"):
         die("already finalized")
-    landed = meta.get("landed_tree")
-    now_tree = _git(["rev-parse", "HEAD^{tree}"], cwd=root, check=False)
     dirty = _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False)
-    if landed and (now_tree != landed or dirty):
-        die("the code changed since the merge, so this isn't report-only any more. Undo the edit; a proposal "
-            "the user wants becomes a new run with its own checks")
+    moved = committed_since_merge(root, meta) or bool(meta.get("landed_tree") and dirty)
+    if moved and not a.skip:
+        die("the code changed since the merge, so this isn't report-only any more. If you or Brain made the edit, "
+            "undo it; a proposal the user wants becomes a new run with its own checks. If the change is the user's "
+            "own, leave it alone: cupid state finalize --skip goes on without the review and records that the code moved")
     rec = {"at": now()}
     if a.skip:
         rec["skipped"] = True
+        if moved:
+            rec["code_moved"] = True
     else:
         if not a.review or not Path(a.review).is_file():
             die("give the review file: --review <file> (or --skip)", 2)
@@ -3075,6 +3091,9 @@ def state_finalize(root: Path, rd: Path, a) -> int:
 
     def setf(m):
         m["finalized"] = rec
+        if moved:
+            add_log(m, f"finalize skipped: the code changed after the merge {str(m.get('merge_commit'))[:8]} "
+                       f"({'uncommitted edits' if dirty else 'later commits'}), so Test didn't judge what's there now")
     update_json(rd / "run.json", setf)
     render_state_md(root)
     out({"finalized": rec})
@@ -3351,7 +3370,11 @@ def merge_problems(root: Path, rd: Path, user_side: bool = True) -> list[str]:
         problems.append("no worktree branch to merge")
         return problems
     if _git(["status", "--porcelain", "--untracked-files=no"], cwd=root, check=False):
-        problems.append("your working tree has uncommitted changes; commit or stash them first")
+        problems.append(
+            "a merge is half done in your working tree. If it's this run's (a stop partway), git merge --abort undoes "
+            "it, then cupid state merge again; if it's the user's own, they finish or abort it first"
+            if _git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root, check=False) else
+            "your working tree has uncommitted changes; commit or stash them first")
     head = _git(["rev-parse", "HEAD"], cwd=root, check=False)
     if head != meta.get("base"):
         problems.append(f"your branch moved since the run started ({meta.get('base', '')[:8]} -> {head[:8]}): "
@@ -3371,6 +3394,33 @@ def merged_in_git(root: Path, meta: dict) -> str:
     # 0.8.2: a new run with an old run's name starts at that run's merge, so its tip "is in" the merge: it counts only
     # when the merge brought in this branch's own commit
     return mc if mc and tip and tip == second and tip != meta.get("base") else ""
+
+
+def git_merge(root: Path, before: str, branch: str, message: str) -> None:
+    """Merge the run branch, or leave the user's branch as it was (0.9.1). The project's own hooks run here, and one
+    that refuses (or a commit git can't sign) stops git with the merge half done."""
+    r = subprocess.run(["git", *identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", branch, "-m", message],
+                       cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode == 0:
+        return
+    if _git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root, check=False):
+        # git won't abort over a merged file a hook (a formatter) changed again: stage those first, and only those,
+        # so an edit the user makes to any other file meanwhile is kept
+        names = lambda *args: {f for f in _git(["diff", "--name-only", "-z", *args], cwd=root,  # noqa: E731
+                                               check=False).split("\0") if f}
+        again = sorted(names() & names(before, branch))
+        if again:
+            _git(["--literal-pathspecs", "add", "-A", "--", *again], cwd=root, check=False)
+        _git(["merge", "--abort"], cwd=root, check=False)
+    said = "\n".join((r.stdout + "\n" + r.stderr).strip().splitlines()[-15:])[-1500:]
+    if _git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root, check=False):
+        state = "and the merge couldn't be undone: look at git status with the user, then git merge --abort"
+    else:
+        state = "so nothing was merged and the branch is as it was"
+    die(f"git refused the merge, {state}. What git and the project's hooks said:\n{said}\nTell the user in plain "
+        "words. If a hook or git's setup needs fixing, that's theirs to do or to ask for; then cupid state merge "
+        "again. Never switch a hook off. If it's about the new code: cupid state step \"decision RUN: user: doesn't "
+        "work: <their words>\", and Work fixes it")
 
 
 def state_merge(root: Path, rd: Path, meta: dict) -> int:
@@ -3397,8 +3447,7 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
                     m.pop("user_fail", None)
             update_json(rd / "run.json", accepted)
         before = _git(["rev-parse", "HEAD"], cwd=root)
-        _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
-              f"cupid: merge run {meta['id']}"], cwd=root)
+        git_merge(root, before, meta["branch"], f"cupid: merge run {meta['id']}")
         done_mc = _git(["rev-parse", "HEAD"], cwd=root)
         landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     matches = landed == ev.get("tree_hash")
@@ -3602,11 +3651,16 @@ def merge_question(rd: Path, meta: dict, flags: list[str], untried: str, blocks:
             + '. On their yes: cupid state merge --approved "<their words>"')
 
 
+def rollback_name(root: Path, a) -> str:
+    """The run a rollback means: the one named, else the last one. The approval's question uses it too (0.9.1):
+    without a name no question was recorded, so any quoted words went through unchecked."""
+    return a.slug or (read_json(state_file(root), {}) or {}).get("last") or ""
+
+
 def state_rollback(root: Path, a) -> int:
     """Undo a merged run with `git revert` of its merge commit: a new commit on top, history untouched (never a
     reset). The user's yes is recorded, like every other step that changes their branch."""
-    st = read_json(state_file(root), {}) or {}
-    name = a.slug or st.get("last")
+    name = rollback_name(root, a)
     if not name or not re.fullmatch(r"[\w.-]+", name):
         die("give the run to roll back: cupid state rollback <run> --approved \"<their words>\"", 2)
     rd = cupid_dir(root) / "runs" / name
@@ -3696,12 +3750,16 @@ def state_rebase(root: Path, rd: Path, meta: dict) -> int:
 def cmd_tidy(a) -> int:
     root = project_root()
     skip = {".git", ".cupid", ".codanna", "node_modules", ".venv", "venv", "__pycache__"}
-    strays = []
+    strays, left = [], []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip]
         for f in filenames:
             if f in STRAY_NAMES or f.startswith("cupid-"):
-                strays.append(Path(dirpath, f))
+                # 0.9.1: a file git tracks is the project's own, whatever its name; asked from its own folder, so a
+                # repository inside this one answers for its files
+                if _git(["--literal-pathspecs", "ls-files", "--", f], cwd=Path(dirpath), check=False):
+                    continue
+                (strays if f in STRAY_NAMES else left).append(Path(dirpath, f))
     empty, dupes, seen = [], [], {}
     cd = cupid_dir(root)
     if cd.is_dir():
@@ -3787,7 +3845,9 @@ def cmd_tidy(a) -> int:
             notes.append(f"{dest.name}: {p} ({why})")
         with (trash / "notes.txt").open("a", encoding="utf-8") as fh:
             fh.write("\n".join(notes) + "\n")
-    out({"strays": [str(s) for s in strays], "stale_temp_files": [str(p) for p in temps],
+    out({"strays": [str(s) for s in strays],
+         "left_in_place": [str(s) for s in left],  # named like Cupid's, but not a file Cupid writes: never moved
+         "stale_temp_files": [str(p) for p in temps],
          "old_runs": [str(p) for p in old_runs], "duplicates": [[str(d), str(o)] for d, o in dupes],
          "empty_folders": [str(e) for e in empty], "moved_to_trash": moved,
          "leftover_worktrees": leftovers, "worktree_notes": wt_notes, "removed_worktrees": removed})
@@ -4265,8 +4325,9 @@ def approval_action(a) -> str | None:
             return f"state setup done {a.text[0]}"
     if cmd == "state" and sub == "skip" and a.slug:
         return f"state skip {a.slug}"
-    if cmd == "state" and sub == "rollback" and a.slug:
-        return f"state rollback {a.slug}"
+    if cmd == "state" and sub == "rollback":
+        name = rollback_name(project_root(), a)
+        return f"state rollback {name}" if name else None  # no run at all: the command itself refuses
     if cmd == "state" and sub == "doctor" and a.slug == "install" and a.text:
         return f"state doctor install {a.text[0]}"
     return None

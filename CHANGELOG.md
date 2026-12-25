@@ -2,6 +2,14 @@
 
 Every release of the `js` plugin. The why behind each one is in [docs/design-evolution.md](docs/design-evolution.md) (the cycle named on each line). Each heading ends with the release's merge commit in main, which is where its `v<version>` tag goes.
 
+## 0.9.1 (Dec 25, 2026), cycle 45
+Four faults fixed, all found by a full review of the code. No new command.
+- Fixed: right code was refused at the run verdict when its Python test was written as a class: `class TestAdd` and `setUp` counted as "code added but never used", and Work was sent back for another paid try. In a test file only unused imports are refused now. A method a framework may call (`do_GET` on a request handler) is a flag you see before the merge, not a refusal.
+- Fixed: `cupid state rollback` with no run name took any quoted words as your yes and reverted the last merge. It now asks about the run it would roll back, and only your later reply counts, as when the run is named.
+- Fixed: when the project's own merge hook (or commit signing) failed, `cupid state merge` crashed and left a half-finished merge on your branch. It now undoes the merge, also when the hook had rewritten files, and says what the hook said. A half-finished merge from an older version is named, with the way out.
+- Fixed: a commit of your own right after the merge blocked the finalize step for ever, even with `--skip`. `--skip` now goes through and records that the code moved, `cupid state next` names it, and the summary says so. A review is still refused on moved code.
+- Fixed: `cupid tidy --apply` moved any file named `cupid-...` to the trash, your committed ones too. It never moves a file git tracks now, and other `cupid-...` files are only listed (`left_in_place`).
+
 ## 0.9.0 (Dec 24, 2026), cycle 44
 Plug Cupid.js into your agent: it steps into Lead and keeps its own voice. And a PASS now means the app was used for real.
 - The core use is tried for real. Brain marks the one criterion the app exists for as `(core)` (a new app must have one), and `## Real use` names the file you double-click to start it. Test's core check starts the app with that file, presses the real key or clicks for real, and needs a visible result within 3 seconds. The plan's question tells you it will use your screen for a few seconds, so there's no second question. A core use left manual needs a reason a machine here can't get past (a sign-in, a phone), and you see it before your yes.
