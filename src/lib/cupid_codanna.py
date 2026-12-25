@@ -52,7 +52,8 @@ def ask(tool: str, args: dict) -> tuple[str, bool]:
     exe = C.find_tool("codanna")
     if not exe:
         return "Codanna isn't installed or isn't on PATH. /js:doctor shows how to install it.", True
-    root = C.project_root()
+    import cupid_big
+    root = cupid_big.index_root(C.project_root())  # a big run's worktree has an index of its own
     state, what, fix = C.codanna_index(root)
     if state != "ok":
         return f"Codanna can't answer here: {what}. Fix, {fix}", True
@@ -105,6 +106,8 @@ def handle(msg: dict) -> dict | None:
         if tool not in TOOLS or not isinstance(args, dict):
             return fail(-32602, f"unknown tool or bad arguments: {tool}")
         text, bad = ask(tool, {k: v for k, v in args.items() if v is not None})
+        import cupid_big
+        cupid_big.count(C.active_run(C.project_root()), "codanna", "questions failed" if bad else "questions answered")
         result = {"content": [{"type": "text", "text": text}], "isError": bad}
     else:
         return fail(-32601, f"unknown method: {msg['method']}")

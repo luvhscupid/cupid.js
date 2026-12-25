@@ -900,3 +900,14 @@ Small repairs only, no new features: a much smaller Cupid.js is being designed a
 ## Cycle 46: one copy of the plugin (Dec 25, 2026)
 - **Before:** the repo held the plugin twice, `src/` and a generated `public/js/` that the marketplace served. Every change had to be followed by `tools/release.py`, and most self-tests ran on the copy people didn't install.
 - **Now:** the marketplace serves `src/`. It holds, byte for byte, what `public/js/` held at 0.9.1, so nothing changes in an installed plugin. `public/js/`, `tools/release.py` and the stale-copy test are gone, and the self-tests run on what gets installed.
+
+## Cycle 47: big and long runs use their search tools by themselves (Dec 25, not released)
+**Trigger:** in big tasks and long runs Everything, Codanna and context-mode should be used without fail, so roles don't lose time on slow searches.
+- **What was wrong.** Preflight only looked for the program, so it said ok for a Codanna that couldn't connect, and the roles worked without it. (The connection itself was fixed in 0.8.3.)
+- **Ask, don't look.** Preflight asks Codanna a question and does an MCP handshake with context-mode. On a Node.js that's too old, context-mode starts and lists only its doctor, so the check is for `ctx_search`, not for an answer.
+- **The program answers, the role isn't told to.** A refusal with "use the other tool" costs a turn. The hook gives the answer with the refusal. context-mode refuses whole reads over 16 KB too, and of two refusals only one reason reaches the model, whichever hook ends first; `additionalContext` always arrives, so the map goes there.
+- **Rejected: Codanna in place of Grep.** On this repository its caller list missed 36 of 294 call sites (8 of 60 functions), and for a name its answer is longer than Grep's. Work would have changed a function and missed a caller. Roles are now told the opposite: Grep for the name too.
+- **Rejected after measuring: Everything for every file search.** Built and tried on Windows CI: inside a project a lookup took 12 ms by walking and about 80 ms by asking Everything, 382 ms with the hook around it, also with 60,000 more files in node_modules (a walk skips those). Over the whole drive Everything needed 160 ms and `dir /s` wasn't done after 90 seconds. So it steps in only for searches outside the project, and hands over the command instead of the answer: the hook runs before Claude Code asks for permission, and names from the whole disk aren't its to give.
+- **The worktree's index.** `.cupid/` ignores itself, Codanna follows that and indexed nothing, saying "up to date". An ignore file in the run folder lets the worktree in, and an empty index counts as none.
+- **Small runs pay nothing:** the launcher looks for a marker file before it starts Python (about 10 ms a read here).
+**Limits:** 200 files and 12 turns are guesses. What it saves in a real run isn't measured: no model was run.

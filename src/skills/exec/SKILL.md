@@ -16,9 +16,9 @@ Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
 - No spec (D8): open a run with `cupid state init <slug> --mode exec --new`, fill `brief.md` (the user's words exactly, then Why and Limits, or `not given`; a hook refuses Brain until it's filled), start Brain on the model `cupid state next` names and ask for a micro-spec (brain.md's micro-spec layout: still `Requires /js:exec`, every section, a touch list that matches `touch.txt`, `deps.txt` and checkable criteria), run `cupid lock spec` (it records the question), show the spec to the user, with its `## Setup` steps if it has any, and get one yes. Then `cupid lock spec --approved "<their words>"`.
 
 ## 1. Preflight
-`cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present.
+`cupid state preflight`. It checks in one go: the spec hash matches, git is clean, required skills are installed, Codanna and context-mode are present. For a big run (the helper decides: more than three tasks, a large one, or a big project) each tool also has to answer a real question, and on Windows Everything too.
 - Missing skills: ask the user once, here, then run the /js:install flow. No downloads later in the run.
-- Codanna or context-mode missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
+- Codanna, context-mode or (big runs on Windows) Everything missing or broken (D12): pause, offer the fix or the install, carry on once it's fixed.
 - If the user chooses to go on without a missing tool or skill: run `cupid state skip <item> --reason "<their words>"` (it records the question), then on their yes the same with `--approved "<their reply>"`. Only that item is waived; state.md and the summary then lead with what the run lost ("Degraded guarantees"). The spec, the locks, the checks and the verdicts can never be skipped.
 
 ## 2. Staleness

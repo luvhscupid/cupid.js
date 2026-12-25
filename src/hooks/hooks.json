@@ -1,5 +1,5 @@
 {
-  "description": "Cupid.js guardrails (spec section 7): six hooks, each a rule the prose alone can't enforce. role-scope also sees Bash, to keep shell writes off the helper's files during a run; user-prompt keeps the user's messages so an approval can be checked against what they said. The module doctor-pane.js draws /js:doctor as a pane in the terminal; it changes only plain settings and approves nothing.",
+  "description": "Cupid.js guardrails (spec section 7): six hooks, each a rule the prose alone can't enforce. role-scope also sees Bash, to keep shell writes off the helper's files during a run, and in a big run Glob and Read, to offer Codanna's map or Everything; user-prompt keeps the user's messages so an approval can be checked against what they said. The module doctor-pane.js draws /js:doctor as a pane in the terminal; it changes only plain settings and approves nothing.",
   "modules": [
     "./doctor-pane.js"
   ],
@@ -26,7 +26,7 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Glob|Read",
         "hooks": [
           {
             "type": "command",

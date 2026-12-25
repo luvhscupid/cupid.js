@@ -1160,6 +1160,221 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post("/tiny", json={"job": "write-code", "text": "x"}).status_code, 400)
 
 
+class BigRunTests(unittest.TestCase):
+    """Big and long runs: Codanna, context-mode and Everything have to answer, and the program uses them itself."""
+    BIG = "".join(f"## T{n} part {n} (medium)\nCriteria: C1\n" for n in range(1, 5))
+
+    def setUp(self):
+        import cupid_big
+        import cupid_cli
+        import cupid_find
+        self.B, self.C, self.F = cupid_big, cupid_cli, cupid_find
+        self.p = Project()
+        self.addCleanup(self.p.close)
+        env = mock.patch.dict(os.environ, {k: self.p.env[k] for k in
+                                           ("CUPID_DATA_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.role = {"agent_type": "js:work", "agent_id": "a1", "cwd": str(self.p.root), "hook_event_name": "PreToolUse"}
+
+    def start(self, tasks=BIG):
+        self.assertEqual(self.p.cupid("state", "init", "x", "--mode", "exec").returncode, 0)
+        self.p.write_spec(self.p.run, tasks=tasks)
+        return self.p.run
+
+    def long_file(self):
+        f = self.p.root / "src" / "long.py"
+        f.write_text("\n".join(f"def rule_{n}(a):\n    return a + {n}\n" for n in range(900)))
+        return f
+
+    def test_the_program_decides_what_is_big_and_it_stays_big(self):
+        rd = self.start("## T1 one (medium)\nCriteria: C1\n")
+        self.assertEqual(self.B.mark(self.p.root, rd), "")
+        self.assertFalse(self.B.marker(self.p.root).exists())
+        (rd / "tasks.md").write_text("## T1 one (large)\nCriteria: C1\n")
+        self.assertIn("large", self.B.why_big(self.p.root, rd))
+        (rd / "tasks.md").write_text("## T1 one (medium)\nCriteria: C1\n")
+        (rd / "lead-timeline.json").write_text(json.dumps({"points": [{}] * self.B.LONG_TURNS}))
+        self.assertIn("role turns", self.B.mark(self.p.root, rd))
+        (rd / "lead-timeline.json").unlink()
+        self.assertIn("role turns", self.B.why_big(self.p.root, rd))
+        self.assertTrue(self.B.marker(self.p.root).exists())
+        self.p.cupid("state", "end", "--status", "abandoned")
+        self.assertFalse(self.B.marker(self.p.root).exists())
+
+    def test_many_code_files_make_a_run_big(self):
+        rd = self.start("## T1 one (medium)\nCriteria: C1\n")
+        for n in range(self.B.BIG_FILES):
+            (self.p.root / "src" / f"m{n}.py").write_text("x = 1\n")
+        self.p.git("add", "-A")
+        self.assertIn("code files", self.B.why_big(self.p.root, rd))
+
+    def test_a_small_run_starts_no_python_and_asks_no_tool(self):
+        self.start("## T1 one (medium)\nCriteria: C1\n")
+        with mock.patch.object(self.B, "_context_mode") as cm:
+            self.assertEqual(self.B.preflight_rows(self.p.root, self.p.run, {}), [])
+        cm.assert_not_called()
+        env = {**self.p.env, "PATH": self.p.env["PATH"]}
+        r = subprocess.run([*CUPID_CMD, "hook", "role-scope"], env=env, cwd=self.p.root, capture_output=True, text=True,
+                           input=json.dumps({**self.role, "tool_name": "Read", "tool_input": {"file_path": str(self.long_file())}}))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertNotIn("role-scope", self.C.read_json(self.p.data / "hooks-seen.json", {}) or {})  # no Python ran
+
+    def test_an_installed_tool_that_does_not_answer_stops_a_big_run_and_the_user_can_skip_it(self):
+        rd = self.start()
+        (self.p.root / ".codanna").mkdir()
+        import cupid_codanna
+        with mock.patch.object(self.C, "find_tool", return_value="x"), mock.patch.object(self.F, "WINDOWS", True), \
+                mock.patch.object(cupid_codanna, "ask", return_value=("connection closed", True)), \
+                mock.patch.object(self.B, "_context_mode", return_value=(False, "too old", "newer Node")), \
+                mock.patch.object(self.F, "_es", return_value=(None, "not running")):
+            rows = {r[0]: r for r in self.B.preflight_rows(self.p.root, rd, {})}
+            for name, tool in (("codanna answers", "codanna"), ("context-mode answers", "context-mode"),
+                               ("everything answers", "everything")):
+                self.assertFalse(rows[name][1], name)
+                self.assertIn(f"cupid state skip {tool}", rows[name][3])
+                self.assertIn(tool, self.C.SKIPPABLE_TOOLS)
+            skipped = {t: {"reason": "not today"} for t in ("codanna", "context-mode", "everything")}
+            self.assertTrue(all(r[1] for r in self.B.preflight_rows(self.p.root, rd, skipped)))
+        with mock.patch.object(self.F, "WINDOWS", False), mock.patch.object(self.C, "find_tool", return_value=None):
+            self.assertNotIn("everything answers", [r[0] for r in self.B.preflight_rows(self.p.root, rd, {})])
+
+    def test_context_mode_is_really_started(self):
+        plug = self.p.tmp / "cm"
+        (plug / ".claude-plugin").mkdir(parents=True)
+        (plug / "server.py").write_text(
+            "import json, sys\nfor ln in sys.stdin:\n    m = json.loads(ln)\n    if m.get('id') == 2:\n"
+            "        print(json.dumps({'id': 2, 'result': {'tools': [{'name': n} for n in sys.argv[1:]]}}), flush=True)\n")
+        conf = Path(self.p.env["CLAUDE_CONFIG_DIR"])
+        (conf / "plugins").mkdir(parents=True)
+        (conf / "plugins" / "installed_plugins.json").write_text(json.dumps(
+            {"plugins": {"context-mode@m": [{"installPath": str(plug)}]}}))
+
+        def look(*names):
+            (plug / ".claude-plugin" / "plugin.json").write_text(json.dumps({"mcpServers": {"context-mode": {
+                "command": sys.executable, "args": ["${CLAUDE_PLUGIN_ROOT}/server.py", *names]}}}))
+            return self.B._context_mode()
+        self.assertEqual(look("ctx_search", "ctx_doctor")[:2], (True, "answers"))
+        ok, detail, fix = look("ctx_doctor")  # what 2.2.24 offers on a Node.js that's too old
+        self.assertFalse(ok)
+        self.assertIn("Node.js", fix)
+        (plug / "server.py").write_text("raise SystemExit(1)\n")
+        self.assertIn("stopped", look("ctx_search")[1])
+        (conf / "settings.json").write_text(json.dumps({"enabledPlugins": {"context-mode@m": False}}))
+        self.assertIn("switched off", look("ctx_search")[1])
+
+    def test_a_long_file_is_answered_with_its_map_once(self):
+        rd, f = self.start(), self.long_file()
+        self.B.mark(self.p.root, rd)
+        ev = {**self.role, "tool_name": "Read", "tool_input": {"file_path": str(f)}}
+        with mock.patch.object(self.F, "code_map", return_value="1 rule_0") as m:
+            for part in ({"offset": 10}, {"limit": 50}):
+                self.assertIsNone(self.B.answer({**ev, "tool_input": {**ev["tool_input"], **part}}, self.p.root, rd))
+            self.assertIsNone(self.B.answer({**ev, "tool_input": {"file_path": str(self.p.root / "src/add.py")}},
+                                            self.p.root, rd))
+            m.assert_not_called()
+            self.assertIn("1 rule_0", self.B.answer(ev, self.p.root, rd))
+            self.assertIsNone(self.B.answer(ev, self.p.root, rd))  # it insists: the whole file
+            self.assertIn("1 rule_0", self.B.answer({**ev, "agent_id": "a2"}, self.p.root, rd))
+        with mock.patch.object(self.F, "code_map", return_value=None):  # no map: the read runs
+            self.assertIsNone(self.B.answer({**ev, "agent_id": "a3"}, self.p.root, rd))
+        self.assertIn("2 maps given", self.B.used(rd))
+        self.assertIn("## Search tools", (self.p.cupid("state", "show"),
+                                         (self.p.root / ".cupid" / "state.md").read_text())[1])
+
+    def test_only_cupids_roles_get_other_answers(self):
+        rd, f = self.start(), self.long_file()
+        self.B.mark(self.p.root, rd)
+        import cupid_hooks
+        ev = {**self.role, "tool_name": "Read", "tool_input": {"file_path": str(f)}}
+        with mock.patch.object(self.F, "code_map", return_value="1 rule_0"):
+            for who, answered in (({"agent_type": "", "agent_id": ""}, False), ({"agent_type": "Explore"}, False), ({}, True)):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said):
+                    self.assertEqual(cupid_hooks.hook_role_scope({**ev, **who}, self.p.root), 0)
+                self.assertEqual("1 rule_0" in said.getvalue(), answered)
+        out = json.loads(said.getvalue())["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("1 rule_0", out["additionalContext"])  # context-mode may refuse the same read: context still arrives
+
+    def es(self, *files, code=0):
+        """Everything's command line, played: it writes these paths to the export file."""
+        def run(cmd, **_):
+            Path(cmd[cmd.index("-export-txt") + 1]).write_text("\n".join(map(str, files)), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, code, b"", b"")
+        for p in (mock.patch.object(self.F, "es_path", return_value="es"), mock.patch.object(self.F.subprocess, "run", run)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_which_searches_are_wide(self):
+        here = "E:\\Work\\my proj"
+        for cmd, wide in (
+                ("find /c/ -name 'python.exe' 2>/dev/null | head", ("C:\\", "python.exe")),
+                ("cd x && find /c/Users -iname \"*.ttf\"", ("C:\\Users", "*.ttf")),
+                ('find "/c/Program Files" -name es.exe', ("C:\\Program Files", "es.exe")),
+                ("cmd /c dir /s /b C:\\python.exe", ("C:\\", "python.exe")),
+                ("cmd //c \"dir /s /b C:\\Windows\\*.ttf\"", ("C:\\Windows", "*.ttf")),
+                ("where /r C:\\ node.exe", ("C:\\", "")),
+                ("powershell -c \"Get-ChildItem C:\\ -Recurse -Filter git.exe\"", ("C:\\", "git.exe")),
+                ("ls -R /d/games", ("D:\\games", "")),
+                ("find /e/Work/ -name x.py", ("E:\\Work", "x.py")),
+                ("find . -name '*.py'", None), ("find src -name x", None), ("ls /c/Users", None), ("dir C:\\", None),
+                ("find '/e/Work/my proj/src' -name x", None), ("find /c/tools -maxdepth 2 -name x", None),
+                ("where python", None), ("where.exe python pythonw", None), ("echo find /c/", None), ("grep -rn find /c/x", None),
+                ("git log --format=%s | grep find", None), ("python find.py /c/x", None)):
+            got = self.F.wide_search({"tool_name": "Bash", "tool_input": {"command": cmd}}, here)
+            self.assertEqual(got, wide, cmd)
+        glob = lambda **ti: self.F.wide_search({"tool_name": "Glob", "tool_input": ti}, here)  # noqa: E731
+        self.assertEqual(glob(pattern="**/python.exe", path="C:\\"), ("C:\\", "python.exe"))
+        self.assertIsNone(glob(pattern="**/*.py"))
+        self.assertIsNone(glob(pattern="**/*.py", path=here + "\\src"))
+
+    def test_a_wide_search_is_sent_to_everything_once(self):
+        rd = self.start()
+        self.B.mark(self.p.root, rd)
+        ev = {**self.role, "tool_name": "Bash", "tool_input": {"command": "find /c/ -name python.exe"}}
+        ask = lambda **more: self.B.answer({**ev, **more}, self.p.root, rd)  # noqa: E731
+        self.assertIsNone(ask())  # no Everything here
+        self.es("C:\\x\\python.exe")
+        self.assertIsNone(ask(agent_type="js:brain"))  # it has no Bash to run es with
+        self.assertIn("es -n 50 -path 'C:\\' 'python.exe'", ask())
+        self.assertIsNone(ask())  # it insists
+        self.assertIn("1 wide searches", self.B.used(rd))
+        self.es(code=8)
+        self.assertIsNone(ask(agent_id="a9"))  # Everything stopped: the slow search is better than none
+
+    def test_everything_not_running_is_said_with_the_fix(self):
+        self.es(code=8)
+        ok, why, fix = self.F.everything_state(self.p.root)
+        self.assertFalse(ok)
+        self.assertIn("isn't running", why)
+        self.assertIn("start Everything", fix)
+
+    def test_the_real_codanna_maps_a_file_and_indexes_the_worktree(self):
+        if not shutil.which("codanna"):
+            self.skipTest("codanna not installed")
+        self.long_file()
+        (self.p.root / ".gitignore").write_text(".codanna/\n.cupid/\n")
+        self.p.git("add", "-A")
+        self.p.git("commit", "-qm", "more")
+        rd = self.start()
+        for cmd in (["init"], ["index", "src"]):
+            if subprocess.run(["codanna", *cmd], cwd=self.p.root, capture_output=True, stdin=subprocess.DEVNULL).returncode:
+                self.skipTest("codanna can't index here")
+        self.assertEqual(self.p.cupid("lock", "spec", "--approved", "yes freeze it").returncode, 0)
+        self.B.mark(self.p.root, rd)
+        wt = Path(self.p.cupid("state", "worktree").stdout.strip())
+        self.assertTrue((wt / ".codanna").is_dir())
+        self.assertEqual(self.p.git("status", "--porcelain", cwd=wt), "")
+        f = wt / "src" / "long.py"
+        f.write_text("def brand_new(b):\n    return b\n\n" + f.read_text())
+        got = self.B.answer({**self.role, "tool_name": "Read", "tool_input": {"file_path": str(f)}}, self.p.root, rd)
+        self.assertRegex(got, r"(?m)^1 brand_new")  # Work's change, on the line Read shows it
+        self.assertRegex(got, r"(?m)^4 rule_0")
+        import cupid_codanna
+        self.assertIn("long.py:1", cupid_codanna.ask("find_symbol", {"name": "brand_new"})[0])
+
+
 class CodannaConnectorTests(unittest.TestCase):
     """0.8.3: Codanna's tools without `codanna serve`, which let only one session per project connect."""
 
@@ -1230,9 +1445,14 @@ class CodannaConnectorTests(unittest.TestCase):
         exe = str(SRC / "server" / ("codanna-mcp.cmd" if os.name == "nt" else "codanna-mcp"))
         ps = [subprocess.Popen([exe], cwd=self.tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE) for _ in range(4)]
         try:
+            start = time.time() + 2
             for rnd in range(3):
                 for i in range(8):
-                    (self.tmp / f"m{i}.py").write_text(f"def round_{rnd}_{i}():\n    return {i}\n")
+                    f = self.tmp / f"m{i}.py"
+                    f.write_text(f"def round_{rnd}_{i}():\n    return {i}\n")
+                    # Codanna compares whole seconds and skips a file rewritten in the second it indexed; nobody
+                    # edits, asks and edits again that fast, so date each round apart.
+                    os.utime(f, (start + 2 * rnd, start + 2 * rnd))
                 for n, p in enumerate(ps):
                     for i in (n, n + 4):
                         p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {

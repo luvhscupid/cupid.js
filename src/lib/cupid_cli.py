@@ -1748,12 +1748,15 @@ def render_state_md(root: Path) -> None:
                f"Step: {str(m.get('step', ''))[:200]}", "", "## The user's words", words, "", "## Verdicts", *(vs or ["- none yet"])]
         if per_role:
             out += ["", "## Tokens", ", ".join(f"{r} {n:,}" for r, n in sorted(per_role.items()))]
+        if tools_used:
+            out += ["", "## Search tools", tools_used[:200]]
         if al:
             out += ["", "## Alerts", *[a[:200] for a in al]]
         out += ["", "## Next", nxt, "", "## Paths", *[f"- {p}" for p in paths]]
         return "\n".join(out) + "\n"
 
-    words = _brief_words(rd)
+    import cupid_big
+    tools_used, words = cupid_big.used(rd), _brief_words(rd)
     text = body(words[:600], verdicts, alerts)
     big = lambda s: len(s.encode("utf-8")) > STATE_CAP  # noqa: E731
     while big(text) and alerts:
@@ -1812,7 +1815,8 @@ def task_ids(rd: Path) -> list[str]:
 
 
 SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (more tokens, no impact analysis)",
-                   "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
+                   "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)",
+                   "everything": "a search outside the project walks the folders (minutes on a whole drive)"}
 
 
 CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h",
@@ -2695,6 +2699,8 @@ def cmd_state(a) -> int:
             close_window(m)
         meta = update_json(rd / "run.json", ended)
         write_json(state_file(root), {"active": None, "last": meta["id"]})
+        import cupid_big
+        cupid_big.unmark(root)
         if meta.get("mode") == "exec" or a.status in ("failed", "stopped", "abandoned"):
             write_lessons(root, rd)
         import cupid_doctor
@@ -2815,6 +2821,8 @@ def state_init(root: Path, a) -> int:
             meta.setdefault("log", []).append({"at": now(), "step": f"started from run {src.name}'s work "
                                                                     f"({meta['from']['head'][:8]}); Test judges it here"})
         save_meta(rd, meta)
+    import cupid_big
+    cupid_big.unmark(root)  # an earlier run's; preflight decides anew
     write_json(state_file(root), {"active": meta["id"]})
     if prompts_path(root).exists():  # the user's messages are being kept here: from now on a missing record is refused
         seal(rd, lambda s: s.__setitem__("prompts_seen", True))
@@ -2912,6 +2920,9 @@ def state_preflight(root: Path, rd: Path) -> int:
         st, what, fix = codanna_index(root)
         add("codanna index", st == "ok", what, "" if st == "ok" else
             fix + "; or, on the user's word, cupid state skip codanna --reason \"...\"")
+    import cupid_big
+    for row in cupid_big.preflight_rows(root, rd, skipped):
+        add(*row)
     if (root / ".codanna").is_dir():
         ignored = _git(["check-ignore", ".codanna"], cwd=root, check=False)
         add("codanna index ignored", bool(ignored), "", "" if ignored else "add .codanna/ to .gitignore")
@@ -2929,7 +2940,7 @@ def state_skip(root: Path, rd: Path, a) -> int:
     Only tools and skills can be skipped; specs, locks, checks and verdicts never can."""
     item = a.slug
     if not item or not a.reason:
-        die("give the item and the user's reason: cupid state skip <codanna|context-mode|skill> --reason \"...\"", 2)
+        die("give the item and the user's reason: cupid state skip <codanna|context-mode|everything|skill> --reason \"...\"", 2)
     if item not in SKIPPABLE_TOOLS and item not in run_skills(rd):
         die(f"{item} can't be skipped: only {', '.join(sorted(SKIPPABLE_TOOLS))} or a skill this run lists. "
             "The spec, the locked checks and the verdicts are never skippable")
@@ -3246,6 +3257,8 @@ def state_worktree(root: Path, rd: Path, meta: dict) -> int:
             "again. Ask the user before deleting a branch with commits")
     _git(["worktree", "add", "-b", branch, str(wt), start], cwd=root)
     update_json(rd / "run.json", lambda m: m.update(worktree=str(wt), branch=branch, base=base, base_branch=base_branch))
+    import cupid_big
+    cupid_big.index_worktree(root, rd)
     print(wt)
     return 0
 
