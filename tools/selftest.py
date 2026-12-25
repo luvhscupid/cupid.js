@@ -3385,6 +3385,24 @@ class Fixes061Tests(unittest.TestCase):
         time.sleep(1)
         self.assertFalse(marker.exists(), "the background process outlived the check")
 
+    def test_two_commands_at_once_with_one_output_name_both_finish(self):
+        """0.9.1 (the checker, aee0b6c): two tries at once share try-1.out; the one that ended first deleted the
+        other's files, and the other crashed unrecorded. Each call now has files of its own."""
+        import threading
+        import cupid_cli
+        out = self.p.tmp / "ev" / "try-1.out"
+        res = {}
+
+        def one(word, secs, code):
+            res[word] = cupid_cli.run_cmd(f"sleep {secs}; echo {word}; exit {code}", self.p.root, self.p.tmp, 20, out)
+        with mock.patch.dict(os.environ, self.p.env):
+            ts = [threading.Thread(target=one, args=a) for a in (("mouse", 1, 0), ("keyboard", 2, 1))]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual((res["mouse"]["exit"], res["keyboard"]["exit"]), (0, 1))
+        self.assertIn("keyboard", " ".join(res["keyboard"]["tail"]))
+        self.assertEqual([f.name for f in out.parent.iterdir()], ["try-1.out"])  # nothing left behind
+
     def test_yes_fix_it_is_no_merge_and_an_unproven_widening_is_taken_back(self):
         """0.9.1: "yes, fix it" to "Merge it although try-1 failed?" isn't a yes; after a lost record, the paths
         `lock touch` added come out of touch.txt (so they're asked about again), and a real hand edit stays one."""

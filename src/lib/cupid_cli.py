@@ -685,8 +685,11 @@ def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path, scree
     # 0.9.1 (the full review, 6): output goes to files, not pipes, so a server the command left behind can't hold
     # the pipe open and turn a passed check into a timeout; and everything the command started is stopped when its
     # shell ends, so a server from one try can't answer the next try's check for code it never ran
-    o_path, e_path = out_file.with_name(out_file.name + ".stdout"), out_file.with_name(out_file.name + ".stderr")
-    with open(o_path, "wb") as fo, open(e_path, "wb") as fe:
+    # each call gets files of its own: two commands at once (two tries, two sessions) never share or delete them
+    fd_o, o_name = tempfile.mkstemp(prefix=out_file.name + ".", suffix=".stdout", dir=str(out_file.parent))
+    fd_e, e_name = tempfile.mkstemp(prefix=out_file.name + ".", suffix=".stderr", dir=str(out_file.parent))
+    o_path, e_path = Path(o_name), Path(e_name)
+    with os.fdopen(fd_o, "wb") as fo, os.fdopen(fd_e, "wb") as fe:
         args = [bash, "-c", cmd] if bash else cmd  # Windows: Git Bash, the shell Test writes checks for
         kw = dict(cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, shell=not bash)
         if os.name == "nt":
