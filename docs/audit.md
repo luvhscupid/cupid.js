@@ -45,7 +45,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 
 | Feature | Status | Proof | Seen live |
 |---|---|---|---|
-| /js:think: plan, then save or execute | tested, not walked (the plan is a model's job; the freeze and hand-off are tested) | NextAndHandoffTests, CheapModelTests | 0.4.3 to 0.4.7 |
+| /js:think: plan, then save or execute | tested, not walked (the plan is a model's job; the freeze and hand-off are tested) | NextAndHandoffTests, CheckedStepsTests | 0.4.3 to 0.4.7 |
 | /js:exec: preflight, lock, build, judge, merge | walked (fixed in 0.8.0: an update or re-lock mid-run made a run impossible; fixed in 0.8.1: a correct run of 2 or 3 small tasks couldn't pass) | 33 replays (win-picker 001, clip-drop 001 whole), JudgeOnceTests | 0.4.3 to 0.4.7; 0.7.x failed (that's the fix) |
 | Judge once for small runs | walked (new in 0.8.0, broken for 2 and 3 tasks until 0.8.1) | LiteralWalkTests, JudgeOnceTests, replays `bug_small_run_to_the_letter`, `guard_d_*` | no |
 | /js:read: a review report | tested, not walked (the folder had no test until this audit) | Release081Tests read-mode test | no |
@@ -92,7 +92,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 
 | Feature | Status | Proof |
 |---|---|---|
-| Spec shape, `## Setup`, tasks sized and mapped | tested directly | CheapModelTests, SetupStageTests |
+| Spec shape, `## Setup`, tasks sized and mapped | tested directly | CheckedStepsTests, SetupStageTests |
 | Side effects: ask before a retry | tested, not walked | Stage5Tests |
 | A new app's first run is a slice; `## Later` | tested directly at the freeze (new in 0.8.1) | Release081Tests |
 | `## Machine` checked at the freeze | tested directly (new in 0.8.1) | Release081Tests |
@@ -130,7 +130,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | Tokens per role and per stage; compare runs | tested directly | TokenAndSandboxTests, WriteLessTests |
 | Handoff formats | tested directly; which format is cheaper isn't measured | HandoffFormatTests |
 | Read cache and compressor (opt-in), the one-time nudge | tested directly | CacheTests |
-| dig swarm and `cupid state confirm` | tested directly | CheapModelTests |
+| dig swarm and `cupid state confirm` | tested directly | CheckedStepsTests |
 | Trusted folders, home move, workspace | tested directly | HomeMoveTests, DoctorTests |
 | Auto-update setting | tested directly; a real update arriving never seen | AutoUpdateTests |
 | Claude Code sandbox (opt-in) | tested directly that it's required when on; never tried on WSL2 | TokenAndSandboxTests |
@@ -187,8 +187,8 @@ Each lesson in the project's lessons file, checked against this release: **enfor
 | Test delivery, not storage | enforced for preferences and evo | LearningReachesTheRunTests, features.py |
 | Turn each real failure into a replay | process | replays folder |
 
-Not covered, ranked by how much each would hurt a cheap-model run:
-1. **Work's packet is one long sentence of about ten instructions.** Work is the role that writes the code, and a weak model that drops one instruction (the report's file name, the commit format, the skills to read) costs a try or a loop. Splitting it into numbered lines, each with its exact command, is the fix (guess: not measured).
+Not covered, ranked by how much each would hurt a run on a small model:
+1. **Work's packet is one long sentence of about ten instructions.** Work is the role that writes the code, and a model that drops one instruction (the report's file name, the commit format, the skills to read) costs a try or a loop. Splitting it into numbered lines, each with its exact command, is the fix (guess: not measured).
 2. **Nothing prepares an unattended part.** In `claude -p` nobody can answer, so any yes the run needs halfway (a wider touch list, a spec gap, a fourth try, a flag before the merge) stops it while it still costs money. A `state next` mode that lists the questions a run can still raise, and a headless flag that turns each into a clean stop with a summary, would cover it.
 3. **Lead's context and turns aren't bounded.** Cost follows Lead's turns times its context, and Haiku 5.5's price goes up five times past 100K tokens of prompt. A fresh Lead per step is designed but off.
 4. **A budget cap covers one call.** The helper can't see the spend, so a plan has to split the cap by hand.

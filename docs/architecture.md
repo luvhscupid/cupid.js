@@ -4,7 +4,7 @@ A one-page map. The rules and their reasons are in the [spec](SPEC.md); this pag
 
 ## The idea in one line
 
-Models do the thinking and the writing, and a small standard-library helper decides what counts. A role can be cheap and wrong; it gets caught because nothing it says is taken on its word.
+Models do the thinking and the writing, and a small standard-library helper decides what counts. A role can be wrong; it gets caught because nothing it says is taken on its word.
 
 ## The parts
 

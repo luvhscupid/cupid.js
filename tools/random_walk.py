@@ -1,7 +1,7 @@
 """Random walks through a whole run (0.8.2): roles that pick at random between honest work and the known mistakes.
 
 Hand-written cases kept finding the next fault one round later, so this drives `cupid state next` the way Lead does,
-with Work and Test that make the mistakes a cheap model makes, and checks three things on every walk:
+with Work and Test that make the mistakes a weak model makes, and checks three things on every walk:
 
 1. it ends (merged, the three-try stop or a stop for the user) within a fixed number of paid steps;
 2. once the roles turn honest within the allowed tries, right code lands;
@@ -60,8 +60,9 @@ class Walk:
         self.asks = {t: int(rng.random() < 0.2) for t in self.ids}  # an undeclared dependency, once
         self.touch_edits = int(rng.random() < 0.15)  # Lead widens touch.txt by hand, once
         self.answers = 2  # how many stops the user answers (more tries, a new plan, a decision)
-        self.cap_bonus = 0
         self.replans = int(rng.random() < 0.2)  # a plan frozen again after a wrong try, before the three-try stop
+        self.doubts = rng.choice((0, 0, 1, 2))  # Lead doesn't trust a PASS (0.9.0): cupid state doubt
+        self.cap_bonus = 2 * self.doubts  # each doubt can cost a fresh Test
         self.deps_allowed = False
         self.log: list[str] = []
         self.paid = 0
@@ -247,6 +248,12 @@ class Walk:
             self.replans -= 1  # the user changes the plan after a wrong try or two; Work may stay wrong after it
             self.cupid("verdict", "check", str(self.rd / "verdict" / f"{task}-{ev['try']}.json"))
             self.replan("user: a new plan mid-task")
+        if v["verdict"] == "PASS" and self.doubts and self.rng.random() < 0.4:
+            self.doubts -= 1
+            d = self.cupid("state", "doubt", task, "--reason", "the review names one line only")
+            if d.returncode:
+                raise Problem(f"Lead's doubt was refused on a PASS: {(d.stdout + d.stderr)[-200:]}")
+            self.say(f"Lead doubts {task}'s PASS")
 
     def report_fix(self, text):
         f = re.search(r"write (work/\S+\.md)", text).group(1)
@@ -399,6 +406,11 @@ class Walk:
             (self.rd / "touch.txt").write_bytes(self.touch_was)
             self.cupid("state", "step", "decision: user: put it back")
             self.say("user: put touch.txt back")
+            return True
+        m = re.search(r"you doubted (T\d+|RUN)'s PASS again", text)
+        if m:  # 0.9.0: the user hears Lead's concern and decides
+            self.cupid("state", "step", f"decision {m.group(1)}: user: go on, it's fine")
+            self.say("user: go on (after Lead's doubt)")
             return True
         if re.search(r"BLOCKED on (T\d+) \d+ times|without writing its report|come back \d+ times", text):
             if not self.answers:

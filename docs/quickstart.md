@@ -9,11 +9,13 @@ From install to a merged change in a few minutes. Everything here runs inside Cl
 /plugin install js@cupid
 ```
 
-You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and context-mode. On Windows, Git Bash too.
+You need Python 3.9 or newer, git, [Codanna](https://github.com/bartolli/codanna) and [context-mode](https://github.com/mksglu/context-mode) (a Claude Code plugin that needs Node.js 24.15 or newer). On Windows, Git Bash too.
 
 Turn on updates once, so new versions arrive without installing again: run `/plugin`, open **Marketplaces**, pick **cupid** and turn on auto-update. Claude Code then fetches a new version a few minutes after you start a session, and it loads the next time you start Claude Code or run `/reload-plugins`. Claude Code leaves auto-update off for marketplaces like this one until you turn it on. To update by hand instead: `claude plugin update js@cupid` in your shell, then `/reload-plugins`. A run that's in progress carries on after an update.
 
 `/js:doctor` shows whether auto-update is on, under Settings.
+
+To remove it: `claude plugin uninstall js@cupid --keep-data` keeps your settings, trusted folders, installed skills and run records for a later install. A plain uninstall deletes them (that's Claude Code's default for a plugin's data folder); your project's own `.cupid/` folder stays either way.
 
 ## 2. Check the project
 
@@ -25,15 +27,11 @@ Open Claude Code in a git project and run:
 
 Each row says OK, MISSING, BROKEN or NOT SEEN; the long fixes are numbered at the end, and the line at the top says what to do first. It opens as a pane: in the terminal, arrows move, Enter changes, Esc closes; in the desktop app, press a tab or a row, and change a value with its button or list. The usual first fix is trusting the folder: Cupid.js only starts runs in folders you approved, and Lead asks you once.
 
-## 3. Pick the cheap setup
+## 3. Pick your models
 
-Lead is the main session, so it runs on whatever model you start Claude Code with. All Haiku was the cheapest setup that passed every check in the measured runs:
+Lead is the main session: your own agent, the one you talk to, on whatever model you start Claude Code with. It watches the others for you. Pick the models for Brain, Work and Test in `/js:doctor`, or leave them on `auto`: Haiku, with Work and Test moved up to Sonnet when Brain sizes a task as large. A model you set is always used as set; the helper checks everything a role claims, whichever model it is.
 
-```
-claude --model haiku
-```
-
-Leave the other roles on `auto` in `/js:doctor`. If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index .` in the project folder. A task Brain sizes as large moves Work and Test up to Sonnet by itself.
+If Codanna is installed, give the project its own index first: `codanna init`, then `codanna index` with your code folders (for example `codanna index src`), not built copies or docs. `/js:doctor` names the folders it would pick.
 
 ## 4. Make a small fix
 

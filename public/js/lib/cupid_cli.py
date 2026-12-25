@@ -604,7 +604,10 @@ def fresh_pycache() -> Path:
 _PYCACHE: Path | None = None
 
 
-def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> dict:
+SCREEN_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR")  # 0.9.0: a screen check sees the screen
+
+
+def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path, screen: bool = False) -> dict:
     """Run one command for evidence. Raw output goes to out_file untouched; the record keeps exit, hash and tail."""
     out_file.parent.mkdir(parents=True, exist_ok=True)
     # PYTHONDONTWRITEBYTECODE: a .pyc left by an earlier run can shadow a same-size edit made in the same second.
@@ -613,6 +616,8 @@ def run_cmd(cmd: str, cwd: Path, rd: Path, timeout: float, out_file: Path) -> di
     # reads it) and the lock can leave those folders out.
     env = {**check_env(), "CUPID_RUN_DIR": str(rd), "CUPID_ACCEPT_DIR": str(rd / "accept"), "CUPID_NESTED": "1",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(fresh_pycache())}
+    if screen:  # a screen check (the user said yes to it) gets the display, so a window app can show on Linux
+        env.update({k: os.environ[k] for k in SCREEN_ENV if os.environ.get(k)})
     start = _dt.datetime.now()
     bash = check_shell()
     try:
@@ -906,6 +911,84 @@ def spec_gap_open(rd: Path) -> str | None:
     return "; ".join(str(m) for m in missed)[:200] if isinstance(missed, list) else str(missed)[:200]
 
 
+def frozen_core(rd: Path) -> dict:
+    """The core criterion the user's freeze covered (0.9.0), {} when the plan has none."""
+    return (read_json(rd / "spec.lock", {}) or {}).get("core") or {}
+
+
+def core_untried(rd: Path) -> str:
+    """0.9.0: the core use nobody here could try (a manual core criterion), so the run can't land as proven: the user
+    tries it first. Returns the criterion id, or ''."""
+    c = frozen_core(rd)
+    return c.get("id", "") if c.get("manual") else ""
+
+
+def live_tries(rd: Path) -> list[dict]:
+    """The live tries recorded in run.json (0.9.0); their output is in evidence/tries/, which only the helper writes."""
+    return [t for t in run_meta(rd).get("live_tries") or [] if isinstance(t, dict)]
+
+
+TRY_TIMEOUT = 120
+TRY_CMD: list[str] = []  # the command after `--` in `cupid state try ... -- <command>`
+
+
+def state_try(root: Path, rd: Path, a) -> int:
+    """`cupid state try --why "<what it shows>" -- <command>` (0.9.0): one live try of the app by Lead or Test,
+    run in the run's worktree and recorded whatever it shows: the command, its exit, its output and the hash of
+    every script it names. A failed try blocks the merge until Work's next commit passes the same try, or the user
+    decides. Never edit a try and run it again to replace a fail: that's a new try, and the fail still counts."""
+    cmd = " ".join(x for x in (TRY_CMD or [a.slug, *(a.text or [])]) if x).strip()
+    if not cmd:
+        die('give the command: cupid state try --why "<what it shows>" -- <command>', 2)
+    meta = run_meta(rd)
+    wt = rd / "wt" if (rd / "wt").is_dir() else (root if meta.get("merged") else None)  # after the merge: the hand-over
+    if wt is None:
+        die("no worktree yet: live tries run on the run's own copy of the code (cupid state worktree)")
+    n = len(meta.get("live_tries") or []) + 1
+    out_file = rd / "evidence" / "tries" / f"try-{n}.out"
+    res = run_cmd(cmd, wt, rd, TRY_TIMEOUT, out_file)
+    scripts = {}
+    for tok in re.findall(r"[\w.\-/\\:]+\.(?:py|ps1|psm1|sh|bash|js|mjs|cjs|ts|bat|cmd|lua)\b", cmd, flags=re.I):
+        for base in (wt, rd):
+            f = (base / tok) if not Path(tok).is_absolute() else Path(tok)
+            if f.is_file():
+                scripts[tok] = sha256_file(f)
+                break
+    rec = {"id": f"try-{n}", "at": now(), "cmd": cmd, "why": (a.reason or "")[:200], "role": a.role or "lead",
+           "exit": res["exit"], "seconds": res["seconds"], "output": f"evidence/tries/{out_file.name}",
+           "output_sha256": res["output_sha256"], "scripts": scripts,
+           "head": _git(["rev-parse", "HEAD"], cwd=wt, check=False)}
+
+    def add(m):
+        m.setdefault("live_tries", []).append(rec)
+        add_log(m, f"live try {n}: exit {res['exit']} ({cmd[:80]})")
+    update_json(rd / "run.json", add)
+    out({**rec, "tail": res["tail"][-12:],
+         "note": "recorded. A failed try blocks the merge until Work fixes the code and the same try passes on the "
+                 "new commit, or the user decides" if res["exit"] != 0 else "recorded"})
+    return 0 if res["exit"] == 0 else 1
+
+
+def failed_tries(rd: Path, wt: Path) -> list[dict]:
+    """0.9.0: live tries of the app (cupid state try) that failed and still count. A fail is cleared only by a later
+    passing try with the same scripts after a newer Work commit, or by the user's answer after it. A try that passes
+    only after its script changed is a new try, never a replacement: the fail stands."""
+    tries = live_tries(rd)
+    out = []
+    for i, t in enumerate(tries):
+        if t.get("exit") == 0:
+            continue
+        later = tries[i + 1:]
+        fixed = any(x.get("exit") == 0 and x.get("scripts") == t.get("scripts") and x.get("head") != t.get("head")
+                    and t.get("head") and is_ancestor(t["head"], x.get("head", ""), wt) for x in later)
+        # only the user's own yes to THIS try clears it: `decision try-N: user: <their reply>`, a reply sent after
+        # the try and read as a yes (recorded by the helper, never by Lead). A no goes to Work as their failure
+        answered = (run_meta(rd).get("try_answers") or {}).get(str(t.get("id"))) == "yes"
+        if not (fixed or answered):
+            out.append(t)
+    return out
+
+
 def run_flags(rd: Path) -> list[str]:
     """Flags (not failures) shown to the user before the merge: each task's and the run verdict's latest evidence
     flags (a diff over its budget, code a check couldn't read, names kept on Work's word) and any `left_to_do` a
@@ -1022,10 +1105,15 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "not set up yet" + alerts, r("spec.md"))
         if st["kind"] == "on" and st["next"]:
             return setup_step_text(rd, st) + alerts, r("spec.md")
+        need = handover_needed(rd, meta)
+        if need:  # 0.9.0: done means the user has it running: start it for them before the summary
+            return need + alerts, []
         line = setup_line(rd, meta)
+        used = meta.get("used_for_real", "")
         return ("write summary.md (run verdict quoted, manual criteria, decisions, degraded guarantees, tokens"
                 + (f", and this setup line word for word: {line}" if line else "") + "), tell "
-                "the user, then cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
+                "the user" + (f", opening with this line word for word: \"{used}\"" if used else "") + ", then "
+                "cupid state end --status passed and cupid tidy" + alerts, r("summary.md", "arch-review.md"))
     wt = rd / "wt"
     if not wt.exists():
         return ("cupid state preflight && cupid state worktree (one Bash call; if preflight flags something, fix it "
@@ -1083,10 +1171,14 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         scr = []
     # 0.8.1: only the run verdict's steps carry this (a Work packet held a second command), and it says how the
     # question gets recorded, or the yes was refused and the question asked twice
-    screen = (f" {len(scr)} check(s) need the user's screen ({', '.join(scr)}): first run cupid verdict run RUN --screen "
+    screen = (f". {len(scr)} check(s) need the user's screen ({', '.join(scr)}): first run cupid verdict run RUN --screen "
               "(it records the question and stops), ask the user once whether Test may use the screen now, hands off "
               'for a minute, then give Test their yes: cupid verdict run RUN --screen --approved "<their words>".'
               if scr else "")
+    if scr and frozen_core(rd).get("screen"):  # 0.9.0: the plan's question already covered the few seconds of screen
+        screen = (f". {len(scr)} check(s) use the user's screen ({', '.join(scr)}); their yes to the plan covered it, "
+                  "so cupid verdict run RUN runs them with no second question (tell the user in a line: hands off for "
+                  "a minute).")
 
     def work_packet(task: str, fails: int, evidence: str, n: int, carry: bool = False) -> tuple[str, list[str]]:
         # 0.8.2: a new try is always one above the task's highest report, so Work never writes over a report a count
@@ -1094,6 +1186,13 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         # a try whose commit never got its report, keeps that try's number.
         if not carry:
             n = max([n] + [int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) + 1 for f in work_reports(rd, task)])
+        sends = count_work_send(rd, wt, task, n)
+        if sends > WORK_SEND_LIMIT:  # 0.9.0: one limit on paid Work with nothing judged, whatever changed between
+            return (f"stop: Work has been sent to {task} {sends - 1} times since its last judged try, PASS or answer "
+                    "from the user, and nothing it did could be judged. Tell the user what keeps happening (read "
+                    f"work/ and the commits since then), and ask how to go on: one more round, a new plan, or stop. Log "
+                    f'their answer with cupid state step "decision {task}: user: <their words>" and ask for the next '
+                    "step again" + alerts, r("ledger.md", "work/"))
         lone = unreported_try_commits(rd, wt, task)
         if len(lone) >= STEP_LIMIT:  # 0.8.2: a new commit each time looked like progress and used no try
             return (f"stop: Work committed {len(lone)} times for {task} without writing its report "
@@ -1127,6 +1226,10 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
              "something is left; ")
         skills = ", ".join(f"skills/{s}" for s in run_skills(rd) if s not in overrides(meta)) or "none"
         side = task_side_effects(rd).get(task) or "none"
+        unread = unreadable_reports(rd, task)
+        if unread:  # 0.9.0: say what's wrong with the report, not only that an earlier Work stopped
+            resumed += (f"a report is there but Cupid can't read it ({'; '.join(unread)}): write work/{task}-{n}.md "
+                        "with one `commit: <sha>` line and one `files changed: <files>` line, plain, no list marks; ")
         return (f"{cut}send Work ({role_pick(root, 'work', size=run_size(rd))}) the task packet: Task {task} try {n}; re-read spec.md "
                 f"and ledger.md; FAIL evidence: {evidence}; skills to read: {skills}; side effects: {side[:80]}; "
                 f"{write_less(meta)}{resumed}commit with: {commit_command(wt, task, n)}; {report_format(meta)}report: work/{task}-{n}.md; "
@@ -1148,6 +1251,11 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         new = read_json(evf, {}) or {}
         judged_head = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head")
         return not (new.get("extra_try") and new.get("head") == judged_head)
+
+    def _extra(task: str) -> int:
+        """0.9.0: tries the user added, read as `verdict run` reads them (both records), so `next` never names a
+        verdict step the helper then refuses (gap_walk 9094: after a lost record the grant is in run.json only)."""
+        return extra_tries(meta, read_pair(rd)[1], task)
 
     def judge_again(task: str) -> tuple[str, list[str]]:
         return (f"{task}'s checks ran but no verdict came for them (a Test that stopped): start a fresh Test "
@@ -1181,6 +1289,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     f"({role_pick(root, 'test', size=run_size(rd))}): cupid verdict run {task}, then "
                     f"verdict/{task}-<try>.json" + (screen if task == RUN_TASK else "") + alerts, r("accept/checks.json"))
         owners = {refusal_owner(x) or "user" for x in reasons}  # no owner known: the user decides, never a loop
+        take_out = f'cupid state step "decision {task}: take out: <their words>"'
         why = "; ".join(reasons)[:240]
         if "user" in owners:
             acted = user_acted_since(rd, evf)
@@ -1199,12 +1308,15 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             return (f"stop: {task}'s verdict is refused because touch.txt or deps.txt was changed by hand ({why}). "
                     "Tell the user what changed. Put it back, or, on their yes, widen the touch list with cupid lock "
                     "touch <path> --approved \"<their words>\"; a new dependency goes back to Brain and a new freeze "
-                    f"of the spec with their yes ({LOCK_SPEC})" + alerts, r(f"verdict/{vpath.name}"))
+                    f"of the spec with their yes ({LOCK_SPEC}). If they'd rather Work takes it out: {take_out}"
+                    + alerts, r(f"verdict/{vpath.name}"))
         if "user" in owners:
+            allow = (f"to allow a new dependency, add it to deps.txt and freeze the spec again with their yes ({LOCK_SPEC}); "
+                     if re.search(r"dependency manifests", why) else "")
             return (f"stop: {task}'s verdict is refused for a reason only the user can settle ({why}). Tell the user "
-                    "what it says; nothing more is judged until it's settled. If they want the run to go on with the "
-                    f'checks proven again: {FORCE_LOCK} (run it once without --approved first, so the question is '
-                    "recorded)" + alerts, r(f"verdict/{vpath.name}"))
+                    f"what it says in plain words; nothing more is judged until it's settled. Their answer: {allow}"
+                    f"to have Work take it out: {take_out}; to go on with the checks proven again: {FORCE_LOCK} (run it "
+                    "once without --approved first, so the question is recorded)" + alerts, r(f"verdict/{vpath.name}"))
         if "report" in owners:
             fix = evidence_fix(rd, wt, evf, None if task == RUN_TASK else task)
             if fix:
@@ -1223,7 +1335,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # the task that added it fixes it, or Work on this task was sent back for ever
             t = (other or task) if task != RUN_TASK else task_for_reasons(rd, wt, reasons, read_json(vpath, {}) or {})
             tries = task_tries(rd, t)
-            if tries >= 3 + int(meta.get("extra_tries", {}).get(t, 0)):
+            if tries >= 3 + _extra(t):
                 return (f"{t} used {tries} tries (D5) and its verdict is still refused ({why}): stop and give the user "
                         f"options (more tries, change the spec, stop the run). {more_try(t)}" + alerts,
                         r(f"verdict/{vpath.name}"))
@@ -1239,7 +1351,8 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
             # 0.8.2: Lead's own decision each time reset everything, so BLOCKED could repeat for ever
             return (f"stop: Work answered BLOCKED on {t} {blocked_since_user(rd, t)} times, each after a decision. "
                     "Tell the user what it keeps asking for and the options, and ask how to go on; log their answer "
-                    f'with cupid state step "decision {t}: user: <their words>" and ask for the next step again'
+                    f'with cupid state step "decision {t}: user: <their words>" (or, if they left such choices to you: '
+                    f'"decision {t}: lead\'s pick: <your choice> (user said: <their words>)") and ask for the next step again'
                     + alerts, r(f"work/{reps[-1].name}", "spec.md"))
         if reps and work_blocked(rd, reps[-1]):  # 0.8.1: in a small run earlier tasks' commits are unjudged
             return (f"Work answered BLOCKED on {t} (work/{reps[-1].name}): read its reason and options. A wider touch "
@@ -1247,6 +1360,17 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     f"and the user; otherwise decide, record it with cupid state step \"decision {t}: <what and why>\" "
                     "and ask again for the packet, then give Work your decision with it" + alerts,
                     r(f"work/{reps[-1].name}", "spec.md"))
+    doubt = lead_doubt(rd, lv)
+    if doubt:
+        t, why, same = doubt
+        if same >= 2:  # 0.9.0: a fresh Test already passed this code once after a doubt: the user decides
+            return (f"stop: you doubted {t}'s PASS again on the same code ({why}), and the fresh Test passed it. Tell "
+                    "the user your concern in plain words and the options: go on with this PASS, or revise the spec "
+                    f'with them (a new freeze). Log their answer with cupid state step "decision {t}: user: <their '
+                    'words>" and ask for the next step again' + alerts, r(f"verdict/{lv[t].name}"))
+        return (f"you doubted {t}'s PASS ({why}): start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) "
+                f"and give it your concern to look at closely: cupid verdict run {t}, then verdict/{t}-<try>.json"
+                + (screen if t == RUN_TASK else "") + alerts, r("accept/checks.json"))
     if judge_mode(rd) == "once":
         # 0.8.0, judge once: a small run (the helper decides from tasks.md's sizes) is built task by task and judged
         # one time, by one fresh Test, on the whole tree. The run verdict was always the proof; for a small run the
@@ -1301,7 +1425,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     return uf
                 task = failing_task(rd, rv)
                 tries = task_tries(rd, task)
-                if tries >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+                if tries >= 3 + _extra(task):
                     return (f"{task} failed {tries} tries (D5): stop and give the user options (more tries, change the "
                             f"spec, stop the run). {more_try(RUN_TASK)}" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
                 return work_packet(task, tries, f"evidence/{run_ev.name}", tries + 1)
@@ -1316,7 +1440,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return uf
         if v and v.get("verdict") == "FAIL" and counted_fail(rd, lv[task]) and not work_since:
             used = max(counted_fails(rd, task), task_tries(rd, task))
-            if used >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):  # 0.8.2: before a claim or report fix,
+            if used >= 3 + _extra(task):  # 0.8.2: before a claim or report fix,
                 return (f"{task} used {used} tries (D5): stop and give the user options (more tries, change the "  # which
                         f"spec, stop the run). {more_try(task)}" + alerts, r(f"verdict/{lv[task].name}"))  # can't help
         if v and v.get("verdict") == "PASS" and report_since(rd, task, lv[task]) and not unjudged(task):
@@ -1361,7 +1485,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
         if fix:  # a FAIL caused only by the report or a stray commit is fixed by a report, not a new try
             return fix_step(root, rd, fix) + alerts, r(f"evidence/{task}-{run_try(rd, task)}.json")
         used = max(fails, task_tries(rd, task))  # 0.8.2: the same count `cupid verdict run` uses
-        if used >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+        if used >= 3 + _extra(task):
             return (f"{task} used {used} tries (D5): stop and give the user options (more tries, change the spec, "
                     f"stop the run). {more_try(task)}" + alerts, r(f"verdict/{lv[task].name}"))
         evidence = f"evidence/{task}-{run_try(rd, task)}.json" if fails else "none"
@@ -1385,7 +1509,7 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                 return uf
             task = failing_task(rd, rv)
             tries = task_tries(rd, task)
-            if tries >= 3 + int(meta.get("extra_tries", {}).get(task, 0)):
+            if tries >= 3 + _extra(task):
                 return (f"the run verdict failed and {task} used {tries} tries (D5): stop and give the user options "
                         f"(more tries, change the spec, stop the run). {more_try(task)}" + alerts,
                         r(f"verdict/{lv[RUN_TASK].name}"))
@@ -1396,6 +1520,16 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
                     "verdict: cupid verdict run RUN)" + screen + alerts, [])
         return (f"every task passed: start a fresh Test ({role_pick(root, 'test', size=run_size(rd))}) for the run verdict: cupid verdict run RUN, then "
                 "verdict/RUN-<try>.json covering every criterion" + screen + alerts, r("accept/checks.json"))
+    uf = meta.get("user_fail") or {}
+    if uf and uf.get("head") == head:  # 0.9.0: the user tried it and it didn't work; nothing changed since
+        cid = frozen_core(rd).get("id", "")
+        task = next((t for t, cs in task_criteria(rd).items() if cid in cs), (task_ids(rd) or ["T1"])[0])
+        try:
+            write_text_atomic(rd / "user-fail.md", f"# What the user saw\n\n{uf.get('words', '')}\n")
+        except OSError:
+            pass
+        return work_packet(task, counted_fails(rd, task), "user-fail.md (the user tried the app and this is what "
+                           "they saw: first reproduce it, then fix the code; don't change a check)", run_try(rd, task) + 1)
     rchk = check_verdict(lv[RUN_TASK], rd, root)
     if rchk["status"] == "invalid" and not work_since:  # 0.8.2: a refused run PASS goes to whoever can fix it
         return refused(RUN_TASK, lv[RUN_TASK], rchk["reasons"])
@@ -1407,15 +1541,22 @@ def next_action(root: Path, rd: Path | None) -> tuple[str, list[str]]:
     problems = merge_problems(root, rd)
     if problems:
         return f"merge is waiting: {problems[0]}" + alerts, r(f"verdict/{lv[RUN_TASK].name}")
-    flags = run_flags(rd)
+    flags, untried = run_flags(rd), core_untried(rd)
+    if untried:  # 0.9.0: nobody here could try the core use, so the user does, before anything lands as proven
+        return ("before the merge, run cupid state merge once (it records the question and refuses), then: "
+                + merge_question(rd, meta, flags, untried) + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
     if flags:
-        return ("before the merge, tell the user these flags and merge only on their yes: " + "; ".join(flags[:4])
-                + ". Then cupid state merge" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
-    return ("cupid state merge (no question for the user: the checks passed and nothing is flagged)" + alerts,
-            r(f"verdict/{lv[RUN_TASK].name}"))
+        return ("before the merge, run cupid state merge once (it records the question and refuses), tell the user "
+                "these flags and merge only on their yes: " + "; ".join(flags[:4]) + '. On their yes: cupid state merge --approved '
+                '"<their words>"' + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+    if not merge_covered(rd):  # a plan frozen before its question covered the merge
+        return ("before the merge, run cupid state merge once (it records the question and refuses), then: "
+                + merge_question(rd, meta, flags, untried) + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
+    return ("cupid state merge (no new question: the user's yes to the plan covered a merge with every check passed "
+            "and nothing flagged, and that's where it stands)" + alerts, r(f"verdict/{lv[RUN_TASK].name}"))
 
 
-# Write less (0.6.0): Cupid's own checklist, asked in the order a weak model can follow. It shapes how code is
+# Write less (0.6.0): Cupid's own checklist, asked in an order any model can follow. It shapes how code is
 # written, never what the spec asks for. Steps 1, 2 and 4 are partly checked by the helper (dead code blocks,
 # a copied function and an over-budget diff are flagged); step 3 by the deps.txt check; the rest is advice.
 WRITE_LESS = ("write less, in order: 1 does a criterion need it? no: leave it out; 2 already in this project "
@@ -1580,14 +1721,42 @@ SKIPPABLE_TOOLS = {"codanna": "Work and Test read code without Codanna's index (
                    "context-mode": "big tool output reaches the context in full (more tokens, faster compaction)"}
 
 
+CODE_EXTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".cs", ".c", ".h",
+             ".cpp", ".hpp", ".rb", ".php", ".swift", ".scala", ".lua", ".sh", ".ps1"}
+NOT_CODE = {"docs", "doc", "public", "dist", "build", "out", "vendor", "third_party", "node_modules", "archive",
+            "examples", "assets", "static", "coverage", "site", "bin"}
+
+
+def code_folders(root: Path) -> list[str]:
+    """The folders Codanna should index (0.9.0): top-level folders git tracks code in, minus docs, built copies,
+    vendored code and archives, so one index doesn't hold the same code twice. Code at the top level, or nothing
+    found, means the whole project (".")."""
+    files = (_git(["ls-files"], cwd=root, check=False) or "").splitlines()
+    tops, loose = set(), False
+    for f in files:
+        parts = f.split("/")
+        if Path(f).suffix.lower() not in CODE_EXTS:
+            continue
+        if len(parts) == 1:
+            loose = True
+        elif parts[0].lower() not in NOT_CODE and not parts[0].startswith("."):
+            tops.add(parts[0])
+    return ["."] if loose or not tops else sorted(tops)
+
+
 def codanna_index(root: Path) -> tuple[str, str, str]:
     """Whose Codanna index this project gets (0.6.1). Codanna looks for `.codanna` in the folder and then up through
     its parents, so a project without its own index silently reads a parent folder's, which may point at other or
     deleted files. Returns (ok | broken | missing, what was found, the fix)."""
-    fix = f'in {root}: codanna init, then codanna index .'
+    fix = f'in {root}: codanna init, then codanna index {" ".join(code_folders(root))}'
     if (root / ".codanna").is_dir():
         return "ok", "this project's own index (.codanna)", ""
+    home = Path.home().resolve()
     for p in root.parents:
+        # 0.9.0 (a self-test on the user's PC): ~/.codanna is Codanna's own settings folder, not a project's index,
+        # so a project under the home folder with no index of its own is "missing", not "broken"
+        if p.resolve() == home:
+            continue
         if (p / ".codanna").is_dir():
             return "broken", (f"no index here, so Codanna uses the one in {p}, built for other files"), fix
     return "missing", "no index in this project yet", fix
@@ -1680,6 +1849,25 @@ def verify_frozen_tasks(rd: Path) -> bool:
         sha256_file(rd / "tasks.md") == lock["tasks_sha256"]
 
 
+def unreadable_reports(rd: Path, task: str) -> list[str]:
+    """Reports Work wrote that no check can read (0.9.0): a file in work/ not named <task>-<try>.md, or this task's
+    newest report with no `commit:` line. One line each, for the packet."""
+    w = rd / "work"
+    if not w.is_dir():
+        return []
+    import cupid_verdict
+    ids = set(task_ids(rd))
+    out = []
+    for f in sorted(w.glob("*.md")):
+        m = re.match(r"^(.+)-(\d+)$", f.stem)
+        if not (m and m.group(1) in ids):
+            out.append(f"work/{f.name} isn't read: reports are work/<task>-<try>.md")
+    reps = work_reports(rd, task)
+    if reps and not re.search(r"^commit:\s*\S+", cupid_verdict.read_work_report(reps[-1]), flags=re.M):
+        out.append(f"work/{reps[-1].name} has no `commit:` line it can read")
+    return out[:4]
+
+
 def work_reports(rd: Path, task: str) -> list[Path]:
     return sorted((rd / "work").glob(f"{task}-*.md"), key=lambda p: int(re.sub(r"\D", "", p.stem.rsplit("-", 1)[-1]) or 0))
 
@@ -1733,31 +1921,158 @@ def repeated_step(rd: Path, step: str) -> str:
     return "limit" if n > STEP_LIMIT else "repeat" if same else ""  # three tries at a step, then the user
 
 
+def d5_guard(rd: Path, step: str) -> str:
+    """0.9.0: `next` never names a task's verdict step that `verdict run` would refuse for its three tries (gap_walk
+    9094: after a lost record the user's extra try lived in run.json only). Same test as `verdict run`."""
+    m = re.search(r"cupid verdict run (T\d+)\b(?! --extra-try)", step)
+    if not m or step.startswith("stop"):
+        return step
+    task = m.group(1)
+    meta, sealed, _ = read_pair(rd)
+    allowed = 3 + extra_tries(meta, sealed, task)
+    used, fails = task_tries(rd, task), counted_fails(rd, task)
+    if fails >= allowed or used > allowed:
+        return (f"stop: {task} has used its {allowed} tries (D5). Give the user options (one more try, change the "
+                f"spec, stop the run); on their yes to one more: cupid verdict run {task} --extra-try --approved "
+                '"<their words>"')
+    return step
+
+
+DECISION_HIT: list[str] = []
+TRY_ANSWER: dict = {}  # 0.9.0: the user's checked answer to a failed live try, set by decision_words_problem
+DECISION_WORDS = re.compile(r"^decision(?:\s+(?:T\d+|RUN|try-\d+))?:\s*(?:user|take out):\s*(?:(?:it )?(?:doesn't|does not|"
+                            r"didn't|did not) work:\s*)?(.+)$", re.I | re.S)
+
+
+# 0.9.0: a choice the user left to Lead ("always choose for me"): Lead's pick, backed by those words, said any time
+DECISION_PICK = re.compile(r"^decision(?:\s+(?:T\d+|RUN))?:\s*lead's pick:.*\(user said:\s*(.+?)\)\s*$", re.I | re.S)
+
+
+def decision_words_problem(root: Path, rd: Path, step: str) -> tuple[str | None, bool]:
+    """0.9.0: a `decision ...: user: <their words>` line Lead types is checked like an approval: the words must be in
+    a message the user sent since the run's last decision, so Lead can't put words in their mouth. With no record of
+    their messages (no hook) it's allowed and marked as Lead's word. Returns (problem, unchecked)."""
+    pick = DECISION_PICK.match(step.strip())
+    m = pick or DECISION_WORDS.match(step.strip())
+    if not m:
+        return None, False
+    want = _norm(m.group(1))
+    entries, ok = read_prompts(root)
+    if pick and entries and ok:  # a standing word, said any time in this project; it backs any number of picks
+        if any(want and want in _norm(str(e.get("text", ""))) for e in entries):
+            return None, False
+        return (f"\"{m.group(1)[:80]}\" isn't in any message the user sent: Lead's pick needs their own words "
+                "leaving the choice to Lead, quoted exactly; otherwise ask them", False)
+    sl = (read_json(seal_path(rd), {}) or {})
+    if not entries:
+        if sl.get("prompts_seen"):
+            return ("the record of the user's messages for this run is missing, so their words can't be checked; ask "
+                    "them again", False)
+        return None, True
+    if not ok:
+        return ("the record of the user's messages was changed outside Cupid, so no words in it count; ask the user "
+                "again", False)
+    since = max([str(e.get("at", "")) for e in run_meta(rd).get("log") or []
+                 if isinstance(e, dict) and str(e.get("step", "")).startswith("decision")] or [""])
+    used = set(run_meta(rd).get("decision_msgs") or [])
+    msgs = [e for e in entries if "h" in e and str(e.get("at", "")) >= since and e["h"] not in used]
+    # one reply answers every question asked together ("Yes to all three"): the user's newest message may back more
+    # decisions, until they write again. An older one, once used, can't
+    newest = next((e for e in reversed(entries) if "h" in e), None)
+    if newest and newest["h"] in used and newest not in msgs:
+        msgs.append(newest)
+    hit = next((e for e in reversed(msgs) if want and want in _norm(str(e.get("text", "")))), None)
+    tm = re.match(r"^decision (try-\d+):", step.strip(), re.I)
+    if hit and tm:  # 0.9.0: the user's answer to a failed live try: their own reply, after the try
+        t = next((x for x in live_tries(rd) if x.get("id") == tm.group(1).lower()), None)
+        if not t:
+            return f"there's no live try called {tm.group(1)}", False
+        if str(hit.get("at", "")) < str(t.get("at", "")):
+            return (f"\"{m.group(1)[:80]}\" was said before {t['id']} ran, so it can't answer it: tell the user what "
+                    "the try showed and ask them", False)
+        TRY_ANSWER.update(id=t["id"], words=str(hit.get("text", ""))[:600])
+    if hit:
+        DECISION_HIT.append(hit["h"])  # spent once the step is logged: one reply backs one decision
+        return None, False
+    return (f"\"{m.group(1)[:80]}\" isn't in any message the user sent since the run's last decision: write their "
+            "reply exactly (their words, not a summary), or ask them first", False)
+
+
+def state_doubt(root: Path, rd: Path | None, a) -> int:
+    """`cupid state doubt <task|RUN> --reason "<why>"`: Lead, watching for the user, doesn't trust a PASS (a thin
+    review, a criterion that reads too easy). The PASS still counts as proof; the doubt only buys one fresh Test with
+    the concern, and a second doubt on the same code goes to the user, so a Lead can't object for ever."""
+    if not rd:
+        die("no active run", 2)
+    task = (a.slug or "").upper()
+    why = (a.reason or " ".join(a.text or [])).strip()
+    if not why:
+        die(f'say what worries you: cupid state doubt {task or "<task|RUN>"} --reason "<why, in a line>"', 2)
+    lv = latest_verdicts(rd)
+    v = read_json(lv[task], {}) if task in lv else {}
+    if (v or {}).get("verdict") != "PASS":
+        die(f"{task or 'that task'} has no PASS to doubt. If something else looks off, tell the user in a line, "
+            "with options", 2)
+    head = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head", "")
+    entry = {"at": now(), "step": f"doubt {task}: {why[:200]}", "doubt": {"task": task, "verdict": lv[task].name,
+                                                                        "head": head}}
+    update_json(rd / "run.json", lambda m: m.setdefault("log", []).append(entry))
+    nxt, _ = next_action(root, rd)
+    out({"doubted": task, "verdict": lv[task].name, "next": nxt})
+    print(f"cupid next: {nxt}")
+    return 0
+
+
+def lead_doubt(rd: Path, lv: dict) -> tuple[str, str, int] | None:
+    """A doubt of Lead's still waiting on its fresh Test: (task, reason, doubts on that code). None when every doubt
+    was answered by a newer verdict or by the user's own decision after it."""
+    log = [e for e in run_meta(rd).get("log") or [] if isinstance(e, dict)]
+    for e in reversed(log):
+        d = e.get("doubt")
+        if not isinstance(d, dict) or d.get("task") not in lv or lv[d["task"]].name != d.get("verdict"):
+            continue
+        t = d["task"]
+        if any(re.match(rf"decision( {re.escape(t)})?:\s*(user|lead's pick):", str(x.get("step", "")), re.I) and
+               str(x.get("at", "")) >= str(e.get("at", "")) for x in log):
+            continue
+        same = sum(1 for x in log if isinstance(x.get("doubt"), dict) and x["doubt"].get("task") == t
+                   and x["doubt"].get("head") == d.get("head"))
+        return t, str(e.get("step", "")).split(":", 1)[-1].strip(), same
+    return None
+
+
 def user_acted_since(rd: Path, evf: Path) -> str:
-    """What the user did after this evidence was recorded, that a refusal only they could settle might hang on: a
-    decision in their words ("take out" when it says to remove something), a new freeze, a re-lock, touch.txt or
-    deps.txt changed back. '' when nothing."""
+    """What the user did after this evidence was recorded, that a refusal only they could settle might hang on:
+    "take out" when Lead recorded their no with the command the stop prints (cupid state step "decision T1: take out:
+    <their words>"), a new freeze, a re-lock, touch.txt or deps.txt changed back. Whichever came last wins, so a new
+    freeze after a no allows it. Their words are never guessed at (0.9.0: "don't remove it, keep it" read as a no).
+    '' when nothing."""
     if not evf.is_file():
         return ""
     t0 = evf.stat().st_mtime
     stamp = _dt.datetime.fromtimestamp(int(t0), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    words = [str(e.get("step", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
-             and re.match(r"decision( T\d+)?:\s*user:", str(e.get("step", ""))) and str(e.get("at", "")) >= stamp]
-    if words and re.search(r"\b(take (it |them )?out|remove|revert|drop|undo|delete)\b", words[-1], re.I):
-        return "take out"
+    outs = [str(e.get("at", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
+            and str(e.get("at", "")) >= stamp and re.match(
+                r"decision( T\d+| RUN)?:\s*(take out:|user:\s*(take (it|them) out|remove (it|them))\b)",
+                str(e.get("step", "")), re.I)]
+    changed = []
     for name, what in (("spec.lock", "a new freeze"), ("accept.lock", "the checks locked again"),
                        ("touch.txt", "touch.txt changed"), ("deps.txt", "deps.txt changed")):
         f = rd / name
         if f.is_file() and f.stat().st_mtime > t0:
-            return what
-    return "a decision in their words" if words else ""
+            changed.append((_dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
+                            .strftime("%Y-%m-%dT%H:%M:%SZ"), what))
+    if outs and not any(at > max(outs) for at, _ in changed if _ in ("a new freeze", "the checks locked again")):
+        return "take out"
+    return changed[0][1] if changed else ""
 
 
 def blocked_since_user(rd: Path, task: str) -> int:
     """Work's BLOCKED answers on a task since the last decision that carries the user's words (`decision T1: user:
     ...`): Lead's own decisions don't reset it (0.8.2)."""
     marks = [str(e.get("at", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
-             and re.match(rf"decision( {re.escape(task)})?:\s*user:", str(e.get("step", "")))]
+             and re.match(rf"decision( {re.escape(task)})?:\s*(user|lead's pick):", str(e.get("step", "")), re.I)
+             and "[Lead's word" not in str(e.get("step", ""))]
     last = max(marks) if marks else ""
     n = 0
     for f in work_reports(rd, task):
@@ -1775,7 +2090,8 @@ def unreported_try_commits(rd: Path, wt: Path, task: str) -> list[str]:
         return []
     claimed = reported_commits(rd)
     marks = [str(e.get("at", "")) for e in run_meta(rd).get("log") or [] if isinstance(e, dict)
-             and re.match(rf"decision( {re.escape(task)})?:\s*user:", str(e.get("step", "")))]
+             and re.match(rf"decision( {re.escape(task)})?:\s*(user|lead's pick):", str(e.get("step", "")), re.I)
+             and "[Lead's word" not in str(e.get("step", ""))]
     since = max(marks) if marks else ""  # 0.8.2: the user's answer to the cap starts the count again
     out = []
     for ln in _git(["log", "--format=%H%x09%cI%x09%s", f"{base}..HEAD"], cwd=wt, check=False).splitlines():
@@ -1814,6 +2130,38 @@ def try_start(wt: Path, head: str, task: str, n: int) -> str:
             return h
         start = log[i + 1].split("\t")[0] if i + 1 < len(log) else start
     return start
+
+
+WORK_SEND_LIMIT = 5  # 0.9.0: paid Work sends at one task between two judged tries, PASSes or user answers
+
+
+def count_work_send(rd: Path, wt: Path, task: str, n: int) -> int:
+    """How many times Work has been sent to `task` since its last counted try, valid verdict or answer from the
+    user, this send included (0.9.0). Asking `next` again with nothing changed is the same send, not a new one; any
+    change at all (a new commit, an amend, a report rewritten) makes the next packet a new send. Spotting "nothing
+    changed" can't catch a Work that changes something useless each time; this count can."""
+    decisions = sum(1 for e in run_meta(rd).get("log") or []
+                    if isinstance(e, dict) and str(e.get("step", "")).startswith("decision"))
+    verdicts = sorted(f"{f.name}:{sha256_file(f)}" for f in (rd / "verdict").glob(f"{task}-*.json")) \
+        if (rd / "verdict").is_dir() else []
+    reset = _fp([str(task_tries(rd, task)), str(decisions)] + verdicts)
+    reports = sorted(f"{f.name}:{sha256_file(f)}" for f in (rd / "work").iterdir() if f.is_file()) \
+        if (rd / "work").is_dir() else []  # any file there: a report under a wrong name is still Work's doing
+    head = _git(["rev-parse", "HEAD"], cwd=wt, check=False) if wt.exists() else ""
+    send = _fp([head, str(n)] + reports)
+    mark = rd / ".work-sends.json"
+    st = read_json(mark, {}) or {}
+    cur = st.get(task) or {}
+    if cur.get("reset") != reset:
+        cur = {"reset": reset, "sends": []}
+    if not cur["sends"] or cur["sends"][-1] != send:
+        cur["sends"].append(send)
+    st[task] = cur
+    try:
+        write_json(mark, st)
+    except OSError:
+        pass
+    return len(cur["sends"])
 
 
 def task_tries(rd: Path, task: str) -> int:
@@ -1942,7 +2290,9 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
             subj = _git(["log", "-1", "--format=%s", c], cwd=wt, check=False) if c else ""
             km = re.match(rf"{re.escape(t)} try (\d+)\b", subj.strip())
             n = km.group(1) if km else re.sub(r"\D", "", work_reports(rd, t)[-1].stem.rsplit("-", 1)[-1]) or "1"
-            files = try_files(wt, run_meta(rd).get("base", ""), t, n, reported_commits(rd, t, latest_only=True))
+            recorded = (ev.get("report_files") or {}).get(t)  # 0.9.0: the very list the check compared with
+            files = set(recorded) if recorded is not None else \
+                try_files(wt, run_meta(rd).get("base", ""), t, n, reported_commits(rd, t, latest_only=True))
             if files is None and c:
                 files = {f for f in _git(["show", "--name-only", "--format=", c], cwd=wt, check=False).splitlines() if f}
             if not c or files is None:
@@ -1950,7 +2300,7 @@ def evidence_fix(rd: Path, wt: Path, evf: Path, task: str | None) -> dict | None
             named = sorted(h for h in reported_commits(rd, t, latest_only=True) | {c}
                            if is_ancestor(h, head, wt))  # the commits the files come from
             return {"kind": "report", "task": t, "why": body, "commit": c, "files": sorted(files),
-                    "show": f'cd "{wt.as_posix()}" && git show --name-only --format= '
+                    "show": None if recorded is not None else f'cd "{wt.as_posix()}" && git show --name-only --format= '
                             + " ".join(x[:12] for x in named) + " | sort -u"}
     return None
 
@@ -1959,11 +2309,15 @@ def fix_step(root: Path, rd: Path, fix: dict) -> str:
     who = f"Work ({role_pick(root, 'work', size=run_size(rd))})"
     if fix["kind"] == "report":
         t = fix["task"]
-        n = len(work_reports(rd, t)) + 1
+        n = max([int(re.sub(r"\D", "", f.stem.rsplit("-", 1)[-1]) or 0) for f in work_reports(rd, t)] + [0]) + 1
+        lines = f"`commit: {fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`"
+        if not fix.get("show"):  # 0.9.0: the list git gave the check, so the fix and the check use one list
+            return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no "
+                    f"try: send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with exactly these "
+                    f"two lines: {lines} (the files are the list git gave the check). Then a fresh Test judges again")
         return (f"{t}'s Work report doesn't match git ({fix['why'][:140]}); only Work can fix that, and it costs no try: "
-                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with `commit: "
-                f"{fix['commit'][:12]}` and `files changed: {', '.join(fix['files']) or 'none'}`, those two lines, the "
-                f"files exactly as {fix['show']} prints them. Then a fresh Test judges again")
+                f"send {who} Task {t} report fix (no code change): write work/{t}-{n}.md with {lines}, those two lines, "
+                f"the files exactly as {fix['show']} prints them. Then a fresh Test judges again")
     cs = ", ".join(fix["commits"]) or "see the evidence"
     return (f"the worktree has commits that no task's try claims and no Work report names ({cs}). Ask {who} which task "
             "each belongs to, and have it add a line `also: <hash>` to that task's latest Work report and its files "
@@ -2098,6 +2452,8 @@ def cmd_state(a) -> int:
         note = version_note(rd)
         if note:
             res["note"] = note
+        if rd:
+            nxt = res["next"] = d5_guard(rd, nxt)
         rep = repeated_step(rd, nxt) if rd else ""
         if rep == "limit":  # 0.8.2: never a paid step for ever, whatever changed in between
             res["next"] = (f"stop: this step has come back {STEP_LIMIT} times for the same reason while the code, the plan "
@@ -2119,6 +2475,16 @@ def cmd_state(a) -> int:
             res["paths"].pop()
         out(res)
         return 0
+    if sub == "doubt":  # 0.9.0: Lead questions a PASS; next sends a fresh Test once, then the user decides
+        return state_doubt(root, rd, a)
+    if sub == "handover":  # 0.9.0: start the app for the user after the merge, detached, and say it runs
+        if not rd:
+            die("no active run")
+        return state_handover(root, rd, a)
+    if sub == "try":  # 0.9.0: a live try of the app, recorded whatever it shows
+        if not rd:
+            die("no active run")
+        return state_try(root, rd, a)
     if sub == "later":  # 0.8.1: an idea for a later run, kept where the next plan starts (cupid state later add ...)
         f = cupid_dir(root) / "later.md"
         if a.slug == "add":
@@ -2165,11 +2531,38 @@ def cmd_state(a) -> int:
         die("no active run (start one with: cupid state init <slug> --mode think|exec)")
     meta = run_meta(rd)
     if sub == "step":
+        why_not, unchecked = decision_words_problem(root, rd, " ".join(a.text))
+        if why_not:
+            die(why_not, 2)
+        if unchecked:
+            a.text = [*a.text, "[Lead's word: no record of the user's messages to check it against]"]
+        said = re.match(r"decision RUN: user: (?:it )?(?:doesn't|does not|didn't|did not) work:?\s*(.*?)"
+                        r"(?: \[Lead's word: [^\]]*\])?$", " ".join(a.text), flags=re.I | re.S)
+
         def stepped(m):
             m["step"] = " ".join(a.text)
             add_log(m, m["step"])
+            if DECISION_HIT:
+                m["decision_msgs"] = (m.get("decision_msgs") or []) + DECISION_HIT[-1:]
+            if TRY_ANSWER.get("id") and (rd / "wt").is_dir():  # their answer to a failed try goes to Work; a yes
+                # to merging it anyway is the merge question's (cupid state merge --approved), never this line
+                m["user_fail"] = {"at": now(), "words": TRY_ANSWER["words"], "try": TRY_ANSWER["id"],
+                                  "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
+            if said and m.get("merged"):  # after the merge there's no run copy: it's a failed hand-over, with ways on
+                m["handover"] = {"at": now(), "status": "failed",
+                                 "why": "the user says: " + said.group(1).strip()[:300], "output": ""}
+            elif said:  # 0.9.0: what the user saw goes to Work as the failure to reproduce, with no new plan
+                m["user_fail"] = {"at": now(), "words": said.group(1).strip()[:600],
+                                  "head": _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False)}
         update_json(rd / "run.json", stepped)
     elif sub == "end":
+        if a.status == "passed" and meta.get("mode") == "exec" and not meta.get("merged"):
+            die("nothing was merged, so the run can't end as passed: follow cupid state next to the merge, or end it "
+                "as --status failed or abandoned and tell the user why", 2)
+        if a.status == "passed" and handover_needed(rd, run_meta(rd)):
+            die("the app was never started for the user, so the run can't end as passed: " +
+                handover_needed(rd, run_meta(rd)), 2)
+
         def ended(m):
             m.update(status=a.status, ended=now())
             close_window(m)
@@ -2207,17 +2600,18 @@ def cmd_state(a) -> int:
 
 
 def trust_hint(root: Path) -> str:
-    """For sessions nobody can answer (claude -p): the exact command the user runs themselves."""
-    helper = (Path(__file__).resolve().parent.parent / "bin" / "cupid").as_posix()
-    return (f'If nobody can answer here (claude -p), stop and tell the user to run this once in a terminal '
-            f'(Git Bash on Windows): "{helper}" state trust add "{root.as_posix()}" --approved "I trust this folder"')
+    """For sessions nobody can answer (claude -p). Since 0.9.0 a yes typed in a terminal doesn't count either: the
+    user trusts the folder in a Claude Code session there, where Cupid sees their reply."""
+    return (f'If nobody can answer here (claude -p), stop and tell the user to open Claude Code in {root.as_posix()} '
+            'and say yes to trusting it there; a yes in a terminal doesn\'t count.')
 
 
 def state_init(root: Path, a) -> int:
     import cupid_doctor
     if not cupid_doctor.is_trusted(root):
-        die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. Ask the user once; on their "
-            f'yes: cupid state trust add "{root}" --approved "<their words>". ' + trust_hint(root), 3)
+        die(f"{root} isn't a trusted folder yet, so Cupid.js won't start a run here. "
+            f'Run cupid state trust add "{root}" (that records the question), ask the user once, then on their '
+            'yes run it again with --approved "<their words>". ' + trust_hint(root), 3)
     cd = ensure_cupid_dir(root)
     runs = cd / "runs"
     runs.mkdir(exist_ok=True)
@@ -2323,11 +2717,27 @@ def carried_run(root: Path, a) -> Path:
     return src
 
 
+def make_first_commit(root: Path) -> bool:
+    """0.9.0: the plan's yes covers the folder's first commit (its question says so), so a brand-new repo gets it at
+    the freeze instead of a question of its own. Commits what's in the folder now (nothing is pushed); `.cupid/`
+    is never in it. Returns whether it committed."""
+    if _git(["rev-parse", "--verify", "HEAD"], cwd=root, check=False):
+        return False
+    if not _git(["rev-parse", "--git-dir"], cwd=root, check=False):  # an empty folder: no repository at all yet
+        _git(["init", "-q", "-b", "main"], cwd=root, check=False)
+    has_id = _git(["config", "user.email"], cwd=root, check=False) and _git(["config", "user.name"], cwd=root, check=False)
+    ident = [] if has_id else ["-c", f"user.name={WORK_IDENTITY[0]}", "-c", f"user.email={WORK_IDENTITY[1]}"]
+    _git(["add", "-A", "--", ".", ":(exclude).cupid"], cwd=root, check=False)
+    _git([*ident, "commit", "-q", "--allow-empty", "-m", "first commit"], cwd=root, check=False)
+    return bool(_git(["rev-parse", "--verify", "HEAD"], cwd=root, check=False))
+
+
 def first_commit_fix(root: Path) -> str:
     """The one command that gives a brand-new repo its first commit (with a stand-in identity when git has none)."""
     has_id = _git(["config", "user.email"], cwd=root, check=False) and _git(["config", "user.name"], cwd=root, check=False)
     git = "git" if has_id else f"git -c user.name={WORK_IDENTITY[0]} -c user.email={WORK_IDENTITY[1]}"
-    return (f'ask the user once, then: cd "{root.as_posix()}" && git add -A && {git} commit --allow-empty -m '
+    init = "" if _git(["rev-parse", "--git-dir"], cwd=root, check=False) else "git init -b main && "
+    return (f'ask the user once, then: cd "{root.as_posix()}" && {init}git add -A && {git} commit --allow-empty -m '
             '"first commit" (it commits what is in the folder now; nothing is pushed), then preflight again')
 
 
@@ -2363,7 +2773,7 @@ def state_preflight(root: Path, rd: Path) -> int:
                                          "re-run /js:install for it")
     # D12: Codanna and context-mode are required.
     for tool, fix in (("codanna", "install Codanna, then re-run preflight"),
-                      ("context-mode", "install context-mode (npm i -g context-mode, then its Claude Code setup), "
+                      ("context-mode", "install context-mode as a Claude Code plugin (it needs Node.js 24.15 or newer), "
                                        "then re-run preflight")):
         found = find_tool(tool)
         if not found and tool in skipped:
@@ -2414,7 +2824,7 @@ CONFIRM_MIN_QUOTE = 4  # characters; a 1-character quote is found almost anywher
 
 def state_confirm(root: Path, a) -> int:
     """Check digger findings mechanically: each `file:line | "quote" | ...` line is confirmed only if the quote is
-    really in that file within 3 lines of the cited one. A weak root model gets a checked list instead of re-reading
+    really in that file within 3 lines of the cited one. The root gets a checked list instead of re-reading
     (the dig ability's "the root confirms every finding", made cheap)."""
     src = Path(a.slug or "")
     if not src.is_file():
@@ -2865,7 +3275,13 @@ def seal_problems(rd: Path, cited: set[str] | None = None, pair: tuple | None = 
     return problems
 
 
-def merge_problems(root: Path, rd: Path) -> list[str]:
+def user_blocks(rd: Path) -> list[str]:
+    """0.9.0: what only the user's yes to the merge question can set aside: each failed live try nothing has cleared
+    ("try-1"), whatever they said about it since. A no went to Work; a yes is `cupid state merge --approved`."""
+    return [str(t.get("id")) for t in failed_tries(rd, rd / "wt")]
+
+
+def merge_problems(root: Path, rd: Path, user_side: bool = True) -> list[str]:
     """Why the run can't land yet. The run verdict is the proof (0.8.0): a fresh Test ran every locked check on the
     final tree, under the current lock, and judged every criterion. Task verdicts are the path to it, so an old one
     (an earlier lock, an older version, later commits) no longer blocks a run the run verdict proves. A task whose
@@ -2906,6 +3322,20 @@ def merge_problems(root: Path, rd: Path) -> list[str]:
         r = check_verdict(lv[RUN_TASK], rd, root, pair)
         if r["status"] != "valid" or r["verdict"] != "PASS":
             problems.append(f"run verdict: {r['verdict']} ({r['status']}: {'; '.join(r['reasons'])})")
+    for t in failed_tries(rd, rd / "wt") if user_side else []:  # 0.9.0: a failed live try counts until cleared
+        problems.append(f"a live try of the app failed ({t.get('id')}: `{str(t.get('cmd'))[:80]}`, exit {t.get('exit')}) "
+                        "and nothing has cleared it: Work fixes the code and the same try passes on the new commit, or "
+                        "the user says yes to merging it anyway. For that, run cupid state merge once (it records the "
+                        f"question), tell them what failed and ask in these words: \"Merge it although {t.get('id')} "
+                        "failed?\" Only a yes to that, through cupid state merge --approved \"<their words>\", merges "
+                        f"it. Any other answer (\"fix it\", a no): cupid state step \"decision {t.get('id')}: user: "
+                        "<their words>\", and Work fixes it")
+    uf = meta.get("user_fail") or {}
+    if uf and uf.get("try") and not user_side:
+        uf = {}  # a no to a failed try: the merge question can still take the user's later yes
+    if uf and uf.get("head") == _git(["rev-parse", "HEAD"], cwd=rd / "wt", check=False):
+        problems.append(f"the user tried the app and it didn't work (\"{str(uf.get('words'))[:120]}\"); nothing changed "
+                        "since, so Work reproduces it first and fixes it")
     if not meta.get("branch"):
         problems.append("no worktree branch to merge")
         return problems
@@ -2941,25 +3371,224 @@ def state_merge(root: Path, rd: Path, meta: dict) -> int:
         landed = _git(["rev-parse", f"{done_mc}^{{tree}}"], cwd=root)
         print("the merge was already in git (a stop before its record); recording it now", file=sys.stderr)
     else:
-        problems = merge_problems(root, rd)
+        problems = merge_problems(root, rd, user_side=False)
         if problems:
             out({"merged": False, "problems": problems})
             return 1
+        flags, untried, blocks = run_flags(rd), core_untried(rd), user_blocks(rd)
+        covered = merge_covered(rd)
+        if (flags or untried or blocks or not covered) and not (getattr(_ARGS, "approved", None) or "").strip():
+            die(merge_question(rd, meta, flags, untried, blocks), 2)  # 0.9.0: asked and enforced, never without a yes
+        if blocks:  # the user said yes to merging although these tries failed (the helper checked it was asked)
+            def accepted(m):
+                m.setdefault("try_answers", {}).update({b: "yes" for b in blocks})
+                if (m.get("user_fail") or {}).get("try"):
+                    m.pop("user_fail", None)
+            update_json(rd / "run.json", accepted)
         before = _git(["rev-parse", "HEAD"], cwd=root)
         _git([*identity_args(root, MERGE_IDENTITY), "merge", "--no-ff", meta["branch"], "-m",
               f"cupid: merge run {meta['id']}"], cwd=root)
         done_mc = _git(["rev-parse", "HEAD"], cwd=root)
         landed = _git(["rev-parse", "HEAD^{tree}"], cwd=root)
     matches = landed == ev.get("tree_hash")
+    used = used_for_real(rd, ev)
     done = {"merged": now(), "merge_commit": done_mc,  # what `cupid state rollback` reverts
-            "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches}
+            "merged_onto": before, "landed_tree": landed, "landed_tree_matches_verdict": matches,
+            "used_for_real": used}  # 0.9.0: the summary step quotes it
     sizes = task_sizes(rd)
     if sizes and all(v == "tiny" for v in sizes.values()):  # a review would cost more than the change
         done["finalized"] = {"at": now(), "skipped": True, "why": "every task was tiny"}
     update_json(rd / "run.json", lambda m: m.update(done))
     _git(["worktree", "remove", str(rd / "wt")], cwd=root, check=False)
-    out({"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches})
+    res = {"merged": True, "branch": meta["branch"], "landed_tree_matches_verdict": matches,
+           "first_line_of_your_report": used}
+    if handover_needed(rd, run_meta(rd)):  # 0.9.0: done means the user has it running; its own step does it
+        res["hand_over"] = "next: cupid state handover starts it for the user, detached, and says whether it runs"
+    out(res)
     return 0 if matches else 1
+
+
+def used_for_real(rd: Path, ev: dict) -> str:
+    """0.9.0: the report's first line says whether the app was really used, never only that checks passed."""
+    core = frozen_core(rd)
+    if not core:
+        return "No core use to try (a fix or a library): the checks passed."
+    if core.get("manual"):
+        return (f"Not used for real by Cupid: you tried {core['id']} yourself and said it works "
+                f"({core.get('reason', '')[:80]} kept a machine from trying it).")
+    r = (ev.get("checks") or {}).get(core["id"]) or {}
+    start = core.get("start", "")
+    how = {"window": f" Start it any time with {start} (double-click it).", "web": f" Start it with: {start}",
+           "cli": f" Run it with: {start}"}.get(core.get("kind", ""), "") if start else ""
+    if r.get("exit") == 0:
+        where = " on your screen" if core.get("screen") else ""
+        return f"Used for real: yes. Test ran the app and {core['id']}, the core use, worked{where}.{how}"
+    return f"Not used for real: {core['id']}'s real try didn't pass, so this merge rests on the other checks only.{how}"
+
+
+HANDOVER_WAIT = 10  # seconds to wait for the app's running sign
+HANDOVER_SIGN = re.compile(r"\b(running|ready|started|listening)\b", re.I)
+HANDOVER_ERROR = re.compile(r"\b(error|exception|traceback|fatal|failed|could ?n[o']t|can ?n?[o']t|cannot|unable|"
+                            r"not found|missing|denied)\b", re.I)
+
+
+def handover_needed(rd: Path, meta: dict) -> str:
+    """0.9.0: the step that starts a merged window or web app for the user, or '' when it's done, skipped or not one."""
+    core = frozen_core(rd)
+    if not meta.get("merged") or core.get("manual") or core.get("kind") not in ("window", "web") or not core.get("start"):
+        return ""
+    ho = meta.get("handover") or {}
+    if ho.get("status") in ("ok", "unconfirmed", "skipped"):
+        return ""
+    if ho.get("status") == "failed":  # 0.9.0: never the same start again for ever: the ways on
+        log = f" Its output is in .cupid/runs/{rd.name}/{ho['output']}." if ho.get("output") else ""
+        return (f"the app didn't stay running in the user's folder ({str(ho.get('why', ''))[:200]}).{log} Tell the "
+                "user in plain words what failed and what the output says, then go on as they choose: fix it in a "
+                "new run on the merged code (cupid state end --status failed, then cupid state init <slug> --mode "
+                "exec with what failed as the brief), start it once more after something outside the code changed "
+                "(cupid state handover), or stop here (cupid state end --status failed). It can't end as passed")
+    return (f"start the app for the user, the way they will: cupid state handover. It starts {core['start']} detached, "
+            f"waits up to {HANDOVER_WAIT} s for its running sign and records it; then tell them its one line. If they "
+            'don\'t want it started now, ask once and: cupid state handover --skip --approved "<their words>"')
+
+
+def _start_command(root: Path, start: str) -> tuple[list[str] | str, bool]:
+    """How to start the app the way the user will: (command, shell). A start file is found where it is, never by name
+    on the PATH, on Windows (cmd, PowerShell, Git Bash) as on Linux."""
+    f = (root / start) if not Path(start).is_absolute() else Path(start)
+    if not f.is_file():
+        return start, True  # a command (a web app's server), run as written
+    ext = f.suffix.lower()
+    if os.name == "nt":
+        if ext in (".cmd", ".bat"):
+            return ["cmd", "/c", str(f)], False
+        if ext == ".ps1":
+            return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(f)], False
+        if ext == ".lnk":
+            return ["cmd", "/c", "start", "", str(f)], False
+        return [str(f)], False
+    if ext == ".desktop":
+        m = re.search(r"^Exec=(.*)$", f.read_text(encoding="utf-8", errors="replace"), re.M)
+        return (re.sub(r"%[fFuUick]", "", m.group(1)).strip() if m else str(f)), True
+    if ext == ".sh" or not os.access(f, os.X_OK):
+        return ["sh", str(f)], False
+    return [str(f)], False
+
+
+def state_handover(root: Path, rd: Path, a) -> int:
+    """`cupid state handover` (0.9.0): after the merge, start the app the way the user will, fully detached so it
+    outlives this command and Claude Code's own time limit, wait for its running sign, and record what happened."""
+    meta = run_meta(rd)
+    core = frozen_core(rd)
+    if getattr(a, "skip", False):
+        if not (getattr(a, "approved", None) or "").strip():  # 0.9.0: not starting it is the user's call
+            die("not starting the app needs the user's yes: ask them once whether to leave it for now, then: cupid "
+                'state handover --skip --approved "<their words>"', 2)
+        update_json(rd / "run.json", lambda m: m.update(handover={"at": now(), "status": "skipped",
+                                                                   "user": (a.approved or "")[:200]}))
+        out({"handover": "skipped", "tell_user": "Not started now, as you asked. Start it any time with "
+             f"{core.get('start', 'its start file')}."})
+        return 0
+    if not meta.get("merged"):
+        die("the hand-over comes after the merge")
+    if core.get("kind") not in ("window", "web") or not core.get("start"):
+        die("nothing to hand over: only a window or web app with a `start:` is started for the user")
+    cmd, shell = _start_command(root, core["start"])
+    log = rd / "evidence" / "tries" / "handover.out"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    flags = 0
+    if os.name == "nt":  # its own process group, no console, out of any job: it outlives this command
+        flags = 0x00000008 | 0x00000200 | 0x01000000  # DETACHED_PROCESS | NEW_PROCESS_GROUP | BREAKAWAY_FROM_JOB
+    kw = dict(cwd=str(root), stdin=subprocess.DEVNULL, shell=shell)
+    with open(log, "wb") as fh:
+        try:
+            if os.name == "nt":
+                try:
+                    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, creationflags=flags, **kw)
+                except OSError:  # a job that forbids breaking away
+                    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, creationflags=flags & ~0x01000000, **kw)
+            else:
+                proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True, **kw)
+        except OSError as e:
+            proc, err = None, str(e)
+    status, why = "failed", ""
+    if proc is None:
+        why = f"it couldn't be started: {err}"
+    else:
+        deadline = time.time() + HANDOVER_WAIT
+        while time.time() < deadline:
+            time.sleep(0.25)
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+            code = proc.poll()
+            # 0.9.0: the running sign counts on a line that isn't itself an error ("could not get ready" isn't one);
+            # a warning before it ("settings missing, using defaults") doesn't make a running app dead
+            if any(HANDOVER_SIGN.search(ln) and not HANDOVER_ERROR.search(ln) for ln in lines):
+                status = "ok"
+                break
+            if code not in (None, 0):
+                why = f"it stopped right after starting (exit {code})"
+                break
+            bad = next((ln for ln in lines if HANDOVER_ERROR.search(ln)), "")
+            if bad and code == 0:  # the start file is done, printed an error and no running sign: nothing runs
+                status, why = "failed", f"its output shows an error: {bad.strip()[:200]}"
+                break
+        if status == "ok":  # said it runs; still there a moment later? (errors matter only without the sign)
+            time.sleep(1.5)
+            code = proc.poll()
+            if code not in (None, 0):
+                status, why = "failed", f"it said it was running, then stopped (exit {code})"
+        elif not why:
+            code = proc.poll()
+            bad = next((ln for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if HANDOVER_ERROR.search(ln)), "")
+            if bad:
+                status, why = "failed", f"no running sign, and its output shows an error: {bad.strip()[:200]}"
+            else:
+                status = "unconfirmed" if code in (None, 0) else "failed"
+                why = ("it started, but it didn't say it's running within "
+                       f"{HANDOVER_WAIT} s" if status == "unconfirmed" else f"it stopped (exit {code})")
+    tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+    rec = {"at": now(), "cmd": cmd if isinstance(cmd, str) else " ".join(cmd), "status": status, "why": why,
+           "pid": proc.pid if proc else None, "output": "evidence/tries/handover.out"}
+    update_json(rd / "run.json", lambda m: (m.update(handover=rec), add_log(m, f"hand-over: {status} {why}".strip())))
+    m = re.search(r"^# (.+)$", (rd / "spec.md").read_text(encoding="utf-8"), re.M) if (rd / "spec.md").exists() else None
+    name = m.group(1).strip() if m else root.name  # the app's name as the plan has it, not the folder's
+    tell = {"ok": f"{name} is running. {core.get('use', '')}".strip() if core.get("use") else f"{name} is running.",
+            "unconfirmed": f"{name} is started, but it hasn't said it's running yet; if nothing happens, tell me "
+                           "(read its output first: " + rec["output"] + ").",
+            "failed": f"{name} didn't stay running: {why}. I'll look into it before calling this done."}[status]
+    out({"handover": status, "why": why, "tail": tail, "tell_user": tell})
+    return 0 if status in ("ok", "unconfirmed") else 1
+
+
+def merge_covered(rd: Path) -> bool:
+    """0.9.0: the plan's freeze question said its yes also covers a merge with nothing flagged (`merge_ok` in the
+    lock). A plan frozen before that said nothing about merging, so its merge is a question of its own."""
+    return bool((read_json(rd / "spec.lock", {}) or {}).get("merge_ok"))
+
+
+def merge_question(rd: Path, meta: dict, flags: list[str], untried: str, blocks: list[str] | None = None) -> str:
+    """The one question before a merge that needs the user (0.9.0), with what they need to answer it."""
+    parts = []
+    if blocks:
+        parts.append(f"a live try failed ({', '.join(blocks)}): tell them what it showed and ask in these words: "
+                     f"\"Merge it although {' and '.join(blocks)} failed?\" Any answer but a yes to that (\"fix it\", "
+                     f"a no): cupid state step \"decision {blocks[0]}: user: <their words>\", and Work fixes it")
+    if not flags and not untried and not blocks:
+        parts.append("the plan was frozen before its question covered the merge, so ask: every check passed and "
+                     "nothing is flagged; merge it into their project?")
+    if untried:
+        core = frozen_core(rd)
+        wt = (rd / "wt").as_posix()
+        parts.append(f"not proven yet: Cupid couldn't try {untried} itself ({core.get('reason', '')[:100]}), so the "
+                     f"user is the first to try it. Ask them to try it from the run's copy ({wt}, branch "
+                     f"{meta.get('branch', '')}), started the way the setup step says. If it works, they say so. If it "
+                     f"doesn't: cupid state step \"decision RUN: user: doesn't work: <exactly what they saw>\", and Work "
+                     "starts by reproducing that")
+    if flags:
+        parts.append("tell the user these flags in a few lines: " + "; ".join(flags[:4]))
+    return ("the merge waits for the user's yes (the question is recorded now). " + " ".join(parts)
+            + '. On their yes: cupid state merge --approved "<their words>"')
 
 
 def state_rollback(root: Path, a) -> int:
@@ -3239,6 +3868,7 @@ def cmd_local(a) -> int:
 # cupid lock and verdict live in cupid_verdict.py, the hook handlers in cupid_hooks.py. They import what they need
 # from above, so they are imported here, after it, and every name stays reachable as cupid_cli.<name>.
 from cupid_verdict import (  # noqa: E402,F401
+    extra_tries,
     verify_spec,
     TAGS,
     CLASSES,
@@ -3251,6 +3881,9 @@ from cupid_verdict import (  # noqa: E402,F401
     setup_problems,
     SECRET_LIKE,
     acceptance_ids,
+    core_info,
+    real_use_kind,
+    real_use_start,
     spec_shape_problems,
     accept_entries,
     load_checks,
@@ -3500,10 +4133,42 @@ def read_prompts(root: Path) -> tuple[list[dict], bool]:
     return entries, ok
 
 
+def trust_marker() -> Path:
+    """The folders with a trust question waiting, one per line. The launcher looks only at whether this file is
+    there before it starts Python for a message in a folder with no .cupid/ (hooks get CLAUDE_PLUGIN_DATA, which is
+    this same folder)."""
+    return base_data_dir() / "trust-asked"
+
+
+def _mark_trust(root: Path, on: bool) -> None:
+    m = trust_marker()
+    try:
+        rows = [x for x in (m.read_text(encoding="utf-8").splitlines() if m.exists() else []) if x and x != str(root)]
+        rows += [str(root)] if on else []
+        if rows:
+            write_text_atomic(m, "\n".join(rows) + "\n")
+        elif m.exists():
+            m.unlink()
+    except OSError:
+        pass
+
+
+def _trust_asked(root: Path) -> bool:
+    """A trust question waits for this folder (0.9.0): keep the user's messages from now on, though it has no
+    .cupid/ yet, so their yes can be checked like any other."""
+    try:
+        asks = read_json(asks_path(root), {}) or {}
+    except Exception:
+        return False
+    cutoff = time.time() - PROMPT_HOURS * 3600
+    return any(str(x.get("action", "")).startswith("state trust add") and _ts(x.get("at")) >= cutoff
+               for x in asks.get("asks", []))
+
+
 def hook_user_prompt(event: dict, root: Path) -> int:
     """UserPromptSubmit: keep the user's message, so an approval can be checked against what they said."""
     text = str(event.get("prompt") or "")
-    if not text.strip() or not cupid_dir(root).is_dir():
+    if not text.strip() or not (cupid_dir(root).is_dir() or _trust_asked(root)):
         return 0
     p = prompts_path(root)
     try:
@@ -3527,8 +4192,33 @@ def hook_user_prompt(event: dict, root: Path) -> int:
 
 
 def approval_action(a) -> str | None:
-    """The question a command asks the user, or None when it needs no yes. Trust add is left out (see above)."""
+    """The question a command asks the user, or None when it needs no yes."""
     cmd, sub = a.cmd, getattr(a, "sub", None) or getattr(a, "what", None) or getattr(a, "action", None)
+    if cmd == "state" and sub == "handover" and getattr(a, "skip", False):
+        return "state handover --skip"
+    if cmd == "state" and sub == "merge":
+        # 0.9.0 (the real win-picker run: Lead ran next and merge in one command and merged past "only on their
+        # yes"): with flags, the merge is a question and the user's later yes. The flags are part of the question,
+        # so a flag that appears or changes after the yes needs a new one. No flags: no question.
+        try:
+            rd = active_run(project_root())
+            flags = run_flags(rd) if rd else []
+            untried = core_untried(rd) if rd else ""
+        except Exception:
+            flags, untried = [], ""
+        try:
+            covered = merge_covered(rd) if rd else True
+            blocks = user_blocks(rd) if rd else []
+        except Exception:
+            covered, blocks = True, []
+        parts = ([f"{untried} untried, the user tries it"] if untried else []) + \
+            ([f"flags {_fp(flags)[:8]}"] if flags else []) + \
+            ([f"although {' and '.join(blocks)} failed"] if blocks else []) + \
+            ([] if covered or flags or untried or blocks else ["not in the plan's yes"])
+        return f"state merge ({', '.join(parts)})" if parts else None
+    if cmd == "state" and sub == "trust" and getattr(a, "slug", None) == "add" and a.text:
+        # 0.9.0: trusting a folder is a question and the user's later yes, like every other approval
+        return "state trust add " + str(Path(a.text[0]).expanduser().resolve()).replace("\\", "/")
     if cmd == "lock" and sub == "spec" and not getattr(a, "verify", False):
         return "lock spec"
     if cmd == "lock" and sub == "checks" and getattr(a, "force", False):
@@ -3602,6 +4292,8 @@ def record_ask(root: Path, action: str) -> bool:
         update_json(p, ch)
     except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"question not recorded: {e}")
+    if action.startswith("state trust add"):
+        _mark_trust(root, True)
     return new[0]
 
 
@@ -3625,6 +4317,13 @@ def approval_problem(root: Path, words: str, action: str | None = None) -> tuple
     rd = active_run(root)
     sl = (read_json(seal_path(rd), {}) or {}) if rd else {}
     if not entries:
+        if action and action.startswith("state trust add"):
+            record_ask(root, action)  # from now on the hook keeps this folder's messages, so the next yes can count
+            # 0.9.0: trust is never allowed unchecked. A bare shell (a setup before the plugin is loaded) keeps no
+            # record of the user's messages, so trust waits for the first Claude Code session after the reload.
+            return ("Cupid can't see the user's messages here yet, so it can't check their yes to trusting this "
+                    "folder. The question is recorded: once Cupid.js is loaded (/reload-plugins or a restart), ask "
+                    "the user in that session and run this again with their reply quoted exactly.", None)
         if sl.get("prompts_seen"):
             return ("the record of the user's messages for this run is missing, so this approval can't be checked; "
                     "ask the user again", None)
@@ -3685,6 +4384,8 @@ def use_answer(root: Path, action: str, h: str) -> None:
         update_json(asks_path(root), ch)
     except (OSError, LockTimeout) as e:
         log_line("hooks.log", f"approval not marked used: {e}")
+    if action.startswith("state trust add") and not _trust_asked(root):
+        _mark_trust(root, False)
 
 
 HOOKS = {
@@ -3759,7 +4460,8 @@ def main(argv=None) -> int:
                                               "preflight", "worktree", "merge", "rebase", "finalize", "paths", "read",
                                               "doctor", "settings", "models", "trust", "adapt", "recap",
                                               "cache", "compress", "nudge", "rollback", "migrate", "tokens",
-                                              "compare", "setup", "later"])
+                                              "compare", "setup", "later", "doubt", "try",
+                                              "handover"])
     s.add_argument("slug", nargs="?")
     s.add_argument("text", nargs="*")
     s.add_argument("--mode", choices=["think", "exec"])
@@ -3767,6 +4469,7 @@ def main(argv=None) -> int:
     s.add_argument("--from", dest="from_run", help="start a new run from an earlier run's passed work (0.8.1)")
     s.add_argument("--status", default="stopped")
     s.add_argument("--reason")
+    s.add_argument("--why", dest="reason", help="try: what the live try shows")
     s.add_argument("--note", help="setup done: what Claude did for its step, no secret in it")
     s.add_argument("--review")
     s.add_argument("--backlog")
@@ -3820,6 +4523,12 @@ def main(argv=None) -> int:
     hk.add_argument("name")
     hk.set_defaults(fn=cmd_hook)
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    TRY_CMD.clear()
+    if argv[:2] == ["state", "try"] and "--" in argv:  # Python 3.10's argparse refuses `--` after optional positionals
+        i = argv.index("--")
+        TRY_CMD.extend(argv[i + 1:])
+        argv = argv[:i]
     a = ap.parse_args(argv)
     global CURRENT_CMD
     CURRENT_CMD = "cupid " + " ".join(shlex.quote(x) for x in (sys.argv[1:] if argv is None else argv))
@@ -3832,7 +4541,7 @@ def main(argv=None) -> int:
         if why:
             die(why, 2)
     action, answer, asked = approval_action(a), None, False
-    if (getattr(a, "approved", None) or "").strip() and not (a.cmd == "state" and a.sub == "trust"):
+    if (getattr(a, "approved", None) or "").strip():
         why, answer = approval_problem(project_root(), a.approved, action)
         if why:
             die(why, 2)
@@ -3844,6 +4553,9 @@ def main(argv=None) -> int:
     except (Unreadable, LockTimeout) as e:
         die(str(e))
     except SystemExit as e:
+        if asked and action == "lock spec" and e.code not in (0, None, 2):
+            drop_ask(project_root(), action)  # 0.9.0: a spec that isn't ready asks nothing; Brain fixes it first
+            raise
         if asked and e.code not in (0, None):
             print(f'cupid: Cupid recorded the question "{action}". Ask the user in one line; when they answer, run '
                   'this again with --approved "<their reply, exactly>". Only a reply sent after now counts.',
@@ -3872,8 +4584,9 @@ def _leads_next(a) -> bool:
 def _print_next() -> None:
     try:
         root = project_root()
-        nxt, _ = next_action(root, active_run(root))
-        print(f"cupid next: {nxt}", file=sys.stderr)
+        rd = active_run(root)
+        nxt, _ = next_action(root, rd)
+        print(f"cupid next: {d5_guard(rd, nxt) if rd else nxt}", file=sys.stderr)
     except Exception:  # a hint must never turn a finished command into a failure
         pass
 

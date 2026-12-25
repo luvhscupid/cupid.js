@@ -269,7 +269,7 @@ def bash_guard(event: dict, root: Path) -> int:
     if redirect or ((names_data or names_run) and BASH_WRITES.search(cmd)):
         return block("this Bash command would write a file only the helper writes (locks, evidence, verdicts, the "
                      "run's state or the seal in Cupid's data folder). Use the cupid command for it; Test writes "
-                     "verdicts with the Write tool (I3).")
+                     "verdicts and the checks in accept/ with the Write tool, not with Bash (I3).")
     return 0
 
 

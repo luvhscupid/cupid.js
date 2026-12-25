@@ -18,9 +18,9 @@ import cupid_cli as C
 
 ROLES = ("brain", "work", "test", "digger")
 AUTO_MODELS = {"brain": "opus:high", "work": "haiku:medium", "test": "haiku:medium", "digger": "haiku:low"}
-# Haiku is the recommended /js:exec setup (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only.
+# Auto's table (0.4.6, from the 0.4.5 PC runs); Brain keeps Opus for /js:think only. A model the user sets always wins.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-MODEL_RE = re.compile(r"^(haiku|sonnet|opus|inherit|claude-[a-z0-9.-]+)$")
+MODEL_RE = re.compile(r"^(haiku|sonnet|opus|fable|inherit|claude-[a-z0-9.-]+)$")
 DEFAULTS = {"models": {r: "auto" for r in ROLES}, "auto_adapt": False, "compress": False, "workspace": None,
             "allow_agents": [], "check_env": [], "sandbox": False,
             "handoff_format": "auto", "write_less": True}
@@ -40,8 +40,10 @@ TOOLS = {
                 "guide": "on Windows: `cargo install codanna --locked` if Rust is installed, otherwise the PowerShell "
                          "installer in Codanna's installation guide (docs.codanna.sh)"},
     "context-mode": {"what": "keeps big tool output out of context (required)", "bin": "context-mode",
-                     "version": ["--version"], "install": {"any": "npm i -g context-mode"},
-                     "guide": "then run its Claude Code setup"},
+                     "version": ["--version"],
+                     "install": {"any": "claude plugin marketplace add mksglu/context-mode && "
+                                        "claude plugin install context-mode@context-mode"},
+                     "guide": "needs Node.js 24.15 or newer; then /reload-plugins or a restart"},
     "ponytail": {"what": "skill that simplifies how Work writes code (optional)", "skill": "ponytail",
                  "install": {}, "guide": "add it with /js:install <its source>"},
 }
@@ -84,14 +86,17 @@ def merged(root: Path) -> tuple[dict, dict]:
     return eff, src
 
 
-def parse_model(val: str) -> tuple[str, str | None]:
+def parse_model(val: str, where: str = "") -> tuple[str, str | None]:
+    """A model setting: `model[:effort]` or auto. `where` names the role and the file a hand-typed value came from,
+    so a mistake in settings.json says where to fix it."""
+    at = f" (models.{where})" if where else ""
     if val == "auto":
         return "auto", None
-    model, _, effort = val.partition(":")
+    model, _, effort = str(val).partition(":")
     if not MODEL_RE.match(model):
-        C.die(f"unknown model {model!r}: use haiku, sonnet, opus, inherit, a full claude-... id, or auto")
+        C.die(f"unknown model {model!r}{at}: use haiku, sonnet, opus, fable, inherit, a full claude-... id, or auto")
     if effort and effort not in EFFORTS:
-        C.die(f"unknown effort {effort!r}: use one of {', '.join(EFFORTS)}")
+        C.die(f"unknown effort {effort!r}{at}: use one of {', '.join(EFFORTS)}")
     return model, effort or None
 
 
@@ -174,12 +179,14 @@ def models(root: Path) -> dict:
     for role in ROLES:
         val = eff["models"].get(role, "auto")
         auto = val == "auto"
-        model, effort = parse_model(AUTO_MODELS[role] if auto else val)
+        source = src.get(f"models.{role}", "default")
+        f = {"global": global_file(), "project": project_file(root)}.get(source)
+        model, effort = parse_model(AUTO_MODELS[role] if auto else val, f"{role} in {f}" if f else role)
         rows[role] = {"model": model, "effort": effort, "auto": auto, "source": src.get(f"models.{role}", "default")}
         if role == "brain" and auto:  # what each command really starts Brain with
             rows[role]["by_command"] = {"/js:think": f"{model}:{effort}", "/js:exec micro-spec": ":".join(C.MICRO_BRAIN)}
-    return {"lead": "the session's model (/model). Recommended for /js:exec: start Claude Code with "
-                    "`claude --model haiku`", "roles": rows,
+    return {"lead": "the session's model (/model): your own agent, the one you talk to, watching the roles",
+            "roles": rows,
             "note": "pass 'model' and 'effort' when starting the subagent (the Agent tool takes both per call). "
                     "With auto, /js:exec runs on Haiku: Brain's micro-spec, Work and Test, with Work and Test on "
                     "sonnet:medium when Brain sized a task large. /js:think's Brain keeps opus:high."}
@@ -614,10 +621,12 @@ def trusted_row(root: Path) -> dict:
                          value=f"not a project: {root}", step=f"open Claude Code in {first.name}")
         return _line("trusted folder", "missing", f"{root} doesn't look like a project (not a git repo)",
                      "open Claude Code in your project folder. If this folder is the project, run git init here first, "
-                     f'then on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". '
+                     f'then run cupid state trust add "{root}" (that records the question), ask the user once, and on '
+                     'their yes run it again with --approved "<their words>". '
                      + C.trust_hint(root), value=f"not a project: {root}", step="open Claude Code in your project")
     return _line("trusted folder", "missing", str(root),
-                 f'on the user\'s yes: cupid state trust add "{root}" --approved "<their words>". ' + C.trust_hint(root),
+                 f'run cupid state trust add "{root}" (that records the question), ask the user once, then on their '
+                 'yes run it again with --approved "<their words>". ' + C.trust_hint(root),
                  value=f"not trusted: {root}", step="trust this folder")
 
 
@@ -865,7 +874,7 @@ def doctor_text(d: dict) -> str:
         if first is None and h["status"] not in GOOD and h["fix"] and h["status"] != "not seen yet":
             first = (fixes.index(f"{h['name']}: {h['fix']}") + 1, h)
     m = d["models"]
-    body += ["", "Models", row("lead", "the session's model", "/model; for /js:exec: claude --model haiku")]
+    body += ["", "Models", row("lead", "the session's model", "/model: the one you trust; it watches the roles")]
     for role, x in m["roles"].items():
         name = f"{x['model']}:{x['effort']}" if x["effort"] else x["model"]
         extra = "; ".join(f"{k} {v}" for k, v in x.get("by_command", {}).items() if k != "/js:think")

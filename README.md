@@ -1,6 +1,6 @@
 # Cupid.js
 
-A from-scratch Claude Code plugin built so cheap models do the work properly. You talk to one Lead; behind it a Brain plans, Work builds and Test proves the result with evidence. Every step is spelled out and checked by a helper, so a cheaper model can fill a role and still get caught when it's wrong. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
+Plug Cupid.js into your agent, and it runs the whole team for you. A from-scratch Claude Code plugin: you keep talking to the agent you trust, which steps into the Lead role; behind it a Brain plans, Work builds and Test proves the result with evidence. Every step is spelled out and checked by a helper, so whatever model fills a role, it gets caught when it's wrong. "js" means "just": short and fast, not JavaScript. The ficent ability stands for any word ending in -ficent (efficient, sufficient, proficient), not only efficient.
 
 - **Quickstart:** [docs/quickstart.md](docs/quickstart.md): install to a merged change in a few minutes
 - **Architecture:** [docs/architecture.md](docs/architecture.md): the parts on one page, and who decides what
@@ -18,6 +18,8 @@ A from-scratch Claude Code plugin built so cheap models do the work properly. Yo
 
 Turn on updates once, so new versions arrive without installing again: run `/plugin`, open **Marketplaces**, pick **cupid** and turn on auto-update. Claude Code then fetches a new version a few minutes after you start a session, and it loads the next time you start Claude Code or run `/reload-plugins`. Claude Code leaves auto-update off for marketplaces like this one until you turn it on. To update by hand instead: `claude plugin update js@cupid` in your shell, then `/reload-plugins`. A run that's in progress carries on after an update.
 
+To remove it: `claude plugin uninstall js@cupid --keep-data` keeps your settings, trusted folders, installed skills and run records for a later install. A plain uninstall deletes them (that's Claude Code's default for a plugin's data folder); your project's own `.cupid/` folder stays either way.
+
 Then run `/js:doctor` once in your project: it checks that Cupid.js can run there (Python, git, the hooks, Codanna, context-mode, whether Claude Code lets Work commit, trusted folders) and gives one fix for each problem. It opens as a pane like Claude Code's `/config`: five tabs (Health, Models, Tools, Folders, Settings). In the terminal, arrow keys move, Enter changes a model or a setting, Esc closes; in the desktop app, tabs and rows are buttons, and a model or setting changes with its own button or list. Where no pane can be drawn (`claude -p`) it prints the same thing as text: problems first, one short row each, the long fixes numbered at the end.
 
 The pane is a Claude Code mod (`src/hooks/doctor-pane.js`): plain JavaScript, no network, no packages. It reads `cupid state doctor --json` and changes only models, Auto-Adapt, the compressor and the handoff format, through `cupid state settings set`. It can't approve anything: trusting a folder, moving the home and installing a tool still need your typed yes in the chat, and the pane only explains them.
@@ -33,10 +35,10 @@ Measured on a real Windows install, each setup run once on the same tiny task (a
 | Version | Lead | Brain | Cost | Code quality |
 |---|---|---|---|---|
 | 0.4.4 | Sonnet | Sonnet | $0.71 | good |
-| 0.4.5 | Haiku | Sonnet | $0.28 | weakest |
+| 0.4.5 | Haiku | Sonnet | $0.28 | lowest of the three |
 | 0.4.5 | Haiku | Haiku | **$0.11** | best (passed every check) |
 
-So the recommended /js:exec setup is all Haiku: start Claude Code with `claude --model haiku` (Lead is the main session, so it runs on that model) and leave the other roles on `auto`, which now means Haiku for /js:exec. Lead is most of the cost. A task Brain sizes large moves Work and Test up to Sonnet, and /js:think's Brain stays on Opus. A long session on a weak Lead can drift, so a stronger Lead is the safer pick for big runs. Start each run in a new chat: Lead's context then holds only that run. For a fix that's one small task, skip /js:think and go straight to /js:exec, which writes a short micro-spec itself.
+Lead is your own agent, the main session, on whatever model you start Claude Code with; it watches the others and is most of the cost. Pick the other roles' models in /js:doctor, or leave them on `auto`, which means Haiku for /js:exec; a model you set is always used as set. A task Brain sizes large moves Work and Test up to Sonnet on auto, and /js:think's Brain stays on Opus. Start each run in a new chat: Lead's context then holds only that run. For a fix that's one small task, skip /js:think and go straight to /js:exec, which writes a short micro-spec itself.
 
 To see where a run's tokens went, run `cupid state tokens` (or `cupid state tokens <run>`) after it: tokens per role, and Lead's tokens per stage (what Lead had spent each time a role finished). Lead's count covers only the time the run was open: chat before it, between runs and while it was stopped doesn't count (0.6.1; earlier versions counted the whole chat, so two runs in one chat looked far bigger than they were). That's the number that decides whether a fresh Lead per step would save money, so it gets measured before anything changes.
 
@@ -91,7 +93,7 @@ The hooks see the edit tools and Bash commands that name the helper's files. A s
 
 ## Status
 
-Version 0.8.3. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux and Windows. macOS isn't tested. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist, the JavaScript dead-code check and the 0.6.1 fixes from real use: Lead's tokens per run, /js:install during a run, the project's own Codanna index, the "checks passed" wording and Claude starting a mode after your yes, and 0.7.0's setup stage) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
+Version 0.9.0. All planned stages are built and the self-tests pass (`tools/validate.sh`) in CI on Linux and Windows. macOS isn't tested. Live runs on a real Windows install reached a verified pass on 0.4.3 to 0.4.7. What came after (the seal, approvals as a question and a yes, the Bash guard, JavaScript red-first, tokens per stage, report formats, the opt-in sandbox, auto-update, the write-less checklist, the JavaScript dead-code check and the 0.6.1 fixes from real use: Lead's tokens per run, /js:install during a run, the project's own Codanna index, the "checks passed" wording and Claude starting a mode after your yes, and 0.7.0's setup stage) is tested in CI only, with no live run yet. The /js:doctor pane has been seen on a real install on 0.5.1, in the terminal (working) and in the desktop app (drawn, before it had buttons); its buttons, added in 0.5.2, haven't been seen on a real screen yet. The local-model option is a stub: `src/server/` answers 503 and `cupid local` falls back to Haiku, so don't install it expecting a local model yet. What still needs a live check is listed in spec section 12 and the design ledger.
 
 ## Layout
 
@@ -107,7 +109,7 @@ src/                              the plugin's source, named "js"
   bin/      cupid: the five helpers (lock, verdict, state, tidy, local)
   lib/      the helper's Python code (standard library only)
   server/   stub server for a future local model (no model wired in yet)
-  .mcp.json Codanna, through a small connector (lib/cupid_codanna.py)
+  .mcp.json Codanna
 tools/                            selftest.py, doctor_pane_test.mjs, release.py (builds public/js), validate.sh
 bin/                              recycle bin, never on PATH
 docs/          quickstart, architecture, SPEC, design-evolution (the ledger), threat-model
