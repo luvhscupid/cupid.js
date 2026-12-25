@@ -209,9 +209,139 @@ def acceptance_ids(rd: Path) -> list[str]:
     return list(dict.fromkeys(re.findall(r"\bC\d+\b", sec or "")))
 
 
+_PATHISH = re.compile(r"[\w.\-/\\]+\.(?:py|ps1|psm1|sh|bash|js|mjs|cjs|ts|tsx|jsx|go|rb|php|java|kt|cs|bat|cmd|exe|lua)\b",
+                      re.I)
+
+
+def _rel_paths(text: str) -> list[str]:
+    out = []
+    for m in _PATHISH.finditer(text or ""):
+        rel = m.group(0).replace("\\", "/").strip("`'\"")
+        rel = rel[2:] if rel.startswith("./") else rel
+        if rel and rel not in out:
+            out.append(rel)
+    return out
+
+
+def _at_base(repo: Path, base: str, rel: str) -> bool:
+    return bool(base) and subprocess.run(["git", "cat-file", "-e", f"{base}:{rel}"], cwd=repo,
+                                         capture_output=True).returncode == 0
+
+
+def works_own_file_run(cmd: str, globs: list[str], repo: Path, base: str) -> list[str]:
+    """0.9.0 (the first real win-picker run, the checker's rule): files a check for new behaviour runs that Work may
+    write (on the touch list) and that weren't there at the base commit. Such a check lets Work decide its own
+    verdict (I4), whatever the file is called (tests/test-x.ps1, verify.py, checks.ps1, app.py --selftest). A check
+    that goes through Test's own script in accept/ is fine, also when that script loads or runs the built code, and so
+    is a file the project already had (an old test protecting existing behaviour). Running a new built program
+    directly is refused too: comparing its output is Test's script's job, so both cases go through accept/."""
+    if re.search(r"(^|[\s\"'/])(\.\./)?accept/[^\s\"']+", (cmd or "").replace("\\", "/")):
+        return []
+    out = []
+    for rel in _rel_paths(cmd):
+        if rel.startswith(("/", "../")) or re.match(r"^[A-Za-z]:", rel) or ".cupid/" in rel:
+            continue
+        if in_touch_list(rel, globs) and not _at_base(repo, base, rel):
+            out.append(rel)
+    return out
+
+
+MANUAL_MARK = re.compile(r"\(manual(?::\s*([^)]*))?\)", re.I)  # `(manual)` or, 0.9.0, `(manual: why)`
+CORE_MARK = re.compile(r"\(core\)", re.I)
+# 0.9.0: reasons that don't hold on a computer with a screen: Test can start the app, press the key and see the window
+SCREEN_REASON = re.compile(r"\b(screen|window|display|desktop|gui|visual|look|see|key|keyboard|hotkey|press|click|"
+                           r"mouse|tray|ui|interface|monitor|person|human|manual|by hand|live pc)\b", re.I)
+REAL_USE_SECONDS = 3  # a visible reaction within this, unless `## Real use` says otherwise
+
+
+def core_info(text: str) -> dict | None:
+    """The one criterion the app exists for, marked `(core)` in `## Acceptance` (0.9.0): its id, whether it's
+    manual, and the reason a machine can't try it. None when no line is marked."""
+    for ln in (spec_section(text, "Acceptance") or "").splitlines():
+        if CORE_MARK.search(ln):
+            ids = re.findall(r"\bC\d+\b", ln)
+            m = MANUAL_MARK.search(ln)
+            return {"id": ids[0] if ids else "", "manual": bool(m), "reason": ((m.group(1) or "").strip() if m else "")}
+    return None
+
+
+def core_problems(text: str, repo: Path) -> list[str]:
+    """0.9.0, after a PASS that said nothing about whether the app worked (win-picker: the core use was manual and
+    the checks covered two helper functions with fake data). A new app names its core use, a machine tries it for
+    real, and only a reason the user sees can leave it to them."""
+    acc = spec_section(text, "Acceptance") or ""
+    cores = [ln for ln in acc.splitlines() if CORE_MARK.search(ln)]
+    probs = []
+    if len(cores) > 1:
+        probs.append("more than one criterion is marked (core): mark only the one thing the app exists for")
+    core = core_info(text)
+    if core is None:
+        if new_app(repo):
+            probs.append("this is a new app: mark the one criterion it exists for as (core), the thing the user will "
+                         "do with it (press the key and see the list, send the request and get the answer). Test tries "
+                         "it for real, by running the app the way the setup step tells the user to")
+        return probs
+    if core["manual"]:
+        why = core["reason"]
+        if not why:
+            probs.append(f"{core['id']} (core) is manual with no reason: write `(manual: <why a machine can't try "
+                         "it>)`, like a sign-in, a phone or paid hardware. The user sees that reason before they "
+                         "approve the plan")
+        elif SCREEN_REASON.search(why):
+            probs.append(f"{core['id']} (core) is manual because \"{why[:80]}\", but this computer can start the app, "
+                         "press keys and see windows: Test tries it for real. Leave it manual only for what a machine "
+                         "here can't do (a sign-in, a phone, paid hardware)")
+        return probs
+    real = spec_section(text, "Real use")
+    if real is None or not real.strip():
+        probs.append(f"{core['id']} is the core use, so the spec needs a `## Real use` section: `kind:` window, cli, web "
+                     "or library; `start:` how the user starts it (for a window or key app, the file they double-click; "
+                     "for a command-line tool, the command; for a web app, the command that serves it); the real input "
+                     f"and what must be visible, within {REAL_USE_SECONDS} seconds unless it says otherwise")
+        return probs
+    kind = real_use_kind(text)
+    if kind not in REAL_USE_KINDS:
+        probs.append("`## Real use` needs a `kind:` line: window (an app with a window or a hotkey), cli (a command-line "
+                     "tool), web (a page in a browser) or library (code other code calls)")
+        return probs
+    start = real_use_start(text)
+    if kind != "library" and not start:
+        probs.append({"window": "`## Real use` needs a `start:` line: the file the user double-clicks to start the app "
+                                "(a .cmd or shortcut on Windows, a .desktop file or script on Linux), built and tried "
+                                "for real like the rest. A terminal command that has to stay open isn't a start",
+                      "cli": "`## Real use` needs a `start:` line: the command the user types, with real arguments",
+                      "web": "`## Real use` needs a `start:` line: the command that serves the app; Test then opens a "
+                             "real page in a browser"}[kind])
+    elif kind == "window" and (" " in start.strip() or not re.search(r"\.(cmd|bat|lnk|desktop|sh|exe|ps1|pyw|app)$",
+                                                                      start.strip(), re.I)):
+        probs.append(f"`start: {start}` isn't a file to double-click: an app with a window or a hotkey needs one (a "
+                     ".cmd or shortcut on Windows, a .desktop file or script on Linux), not a terminal command")
+    if kind == "window" and re.search(r"\b(background|tray|hotkey|hot key|keeps running|resident|daemon|listens)\b",
+                                      real, re.I) and not re.search(r"^\s*[-*]?\s*running:\s*\S", real, re.I | re.M):
+        probs.append("this app keeps running in the background, so `## Real use` needs a `running:` line: how it shows "
+                     "it's running once it's ready (a tray icon, a short notice) and how it says why when it can't start")
+    return probs
+
+
+REAL_USE_KINDS = ("window", "cli", "web", "library")
+
+
+def real_use_kind(text: str) -> str:
+    m = re.search(r"^\s*[-*]?\s*kind:\s*`?(\w+)", spec_section(text, "Real use") or "", re.I | re.M)
+    k = m.group(1).lower() if m else ""
+    return {"desktop": "window", "gui": "window", "app": "window", "command": "cli", "lib": "library"}.get(k, k)
+
+
+def real_use_start(text: str) -> str:
+    """How the user starts the app, from `## Real use` (0.9.0): the file to double-click for a window app, the
+    command for a CLI or a web app. '' when none is given."""
+    m = re.search(r"^\s*[-*]?\s*start:\s*(.+?)\s*$", spec_section(text, "Real use") or "", re.I | re.M)
+    return m.group(1).strip().strip("`").strip() if m else ""
+
+
 def spec_shape_problems(rd: Path) -> list[str]:
-    """Rigid shape for Brain's output, so a weak model's spec is caught with exact errors before anyone builds
-    on it (the cheap-model rule). Every rule is mechanical: nothing here needs judgment."""
+    """Rigid shape for Brain's output, so a spec with mistakes is caught with exact errors before anyone builds
+    on it (the checked-steps rule). Every rule is mechanical: nothing here needs judgment."""
     text = (rd / "spec.md").read_text(encoding="utf-8")
     probs = [f"spec.md has no `## {s}` section" + (SETUP_MISSING if s == "Setup" else "")
              for s in SPEC_SECTIONS if spec_section(text, s) is None]
@@ -224,6 +354,22 @@ def spec_shape_problems(rd: Path) -> list[str]:
     touch = touch_globs(rd)
     if not touch:
         probs.append("touch.txt lists nothing Work may change")
+    acc = spec_section(text, "Acceptance") or ""
+    repo = rd.parent.parent.parent
+    head = _git(["rev-parse", "HEAD"], cwd=repo, check=False) if (repo / ".git").exists() else ""
+    for ln in acc.splitlines():
+        if re.search(r"\(keep\)", ln, re.I):
+            continue  # protects behaviour that was there: an old project test is the right check (lock checks agrees)
+        # a command in the criterion (in backticks) that runs a TEST file Work writes: Work would decide its own
+        # verdict. Naming the app's own command is fine (a command-line tool's criterion should); lock checks
+        # applies the full rule to the locked commands
+        own = [f for cmd in re.findall(r"`([^`]+)`", ln) for f in works_own_file_run(cmd, touch, repo, head)
+               if is_test_file(f) or re.match(r"(^|.*/)(test|check|verify)[-_.]", f, re.I)]
+        if own:
+            cid = (re.findall(r"\bC\d+\b", ln) or ["a criterion"])[0]
+            probs.append(f"{cid}'s command runs {', '.join(own)}, a file Work writes (on the touch list, not there "
+                         "yet), so Work would decide its own verdict (I4). Write the behaviour and the interface Test "
+                         "needs (a function, a command, an output); Test writes the check in accept/")
     sec = spec_section(text, "Touch list")
     if sec is not None and touch:  # the one that's enforced is touch.txt; the spec's copy must say the same
         listed = {re.sub(r"\s+\([^)]*\)\s*$", "", re.sub(r"^[-*]\s*", "", ln.strip())).strip().strip("`").strip()
@@ -258,7 +404,7 @@ def spec_shape_problems(rd: Path) -> list[str]:
     if not tasks:
         probs.append("tasks.md has no `## T1 ...` task")
     acc = spec_section(text, "Acceptance") or ""
-    manual = {c for ln in acc.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    manual = {c for ln in acc.splitlines() if MANUAL_MARK.search(ln) for c in re.findall(r"\bC\d+\b", ln)}
     body = tf.read_text(encoding="utf-8")
     for task in tasks:
         sec = re.search(rf"^#+\s*{task}\b(.*?)(?=^#+\s*T\d+\b|\Z)", body, flags=re.M | re.S).group(0)
@@ -289,7 +435,7 @@ def spec_shape_problems(rd: Path) -> list[str]:
             probs.append("this is a new app, and its first run is its smallest usable slice: the one thing the user "
                          "asked for working end to end. This plan has " + ", ".join(too) + ". Keep that one thing and "
                          "put the rest, one line each, under `## Later`; a later run builds it on top")
-    return probs + setup_problems(text) + machine_problems(text)
+    return probs + core_problems(text, repo) + setup_problems(text) + machine_problems(text)
 
 
 FIRST_SLICE = {"criteria": 6, "tasks": 3}  # PLACEHOLDERS: a new app's first run (0.8.1), to be measured on real runs
@@ -407,7 +553,8 @@ def load_checks(rd: Path) -> dict:
             raise ValueError(f"check {c['id']}: kind must be one of {sorted(CHECK_KINDS)}")
         if TRIVIAL_CHECK.match(c["run"]):
             raise ValueError(f"check {c['id']} doesn't exercise the change: {c['run']!r}")
-        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {})})
+        checks.append({"id": c["id"], "run": c["run"], "kind": kind, **({"screen": True} if c.get("screen") else {}),
+                       **({"core": True} if c.get("core") else {})})
     if not any("run" in c for c in checks):
         raise ValueError("every check is manual: at least one criterion has to be a command")
     return {"setup": [s for s in setup if s], "timeout": float(raw.get("timeout", DEFAULT_TIMEOUT)),
@@ -488,9 +635,31 @@ def _lock_checks(root: Path, rd: Path, force: bool) -> int:
             + (f"; missing: {', '.join(missing)}" if missing else "") + (f"; not in the spec: {', '.join(extra)}" if extra else ""))
     # Only the spec the user approved decides what a person checks by eye; Test can't make a hard criterion manual.
     sec = spec_section((rd / "spec.md").read_text(encoding="utf-8"), "Acceptance") or "" if (rd / "spec.md").exists() else ""
-    spec_manual = {c for ln in sec.splitlines() if re.search(r"\(manual\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
+    spec_manual = {c for ln in sec.splitlines() if MANUAL_MARK.search(ln) for c in re.findall(r"\bC\d+\b", ln)}
     check_manual = {c["id"] for c in spec["checks"] if "manual" in c}
     run_checks = [c for c in spec["checks"] if "run" in c]
+    core = core_info((rd / "spec.md").read_text(encoding="utf-8")) if (rd / "spec.md").exists() else None
+    if core and not core["manual"]:  # 0.9.0: the core use is proven by running the real app, by Test's own script
+        cc = next((c for c in spec["checks"] if c["id"] == core["id"]), None)
+        if not cc or "run" not in cc or not cc.get("core") or cc.get("kind") == "keep":
+            die(f"{core['id']} is the core use: its check is Test's real-use script in accept/, locked with \"core\": true "
+                "(and \"screen\": true for a desktop app). It starts the app as the setup step tells the user, sends "
+                f"real input and needs a visible result within {REAL_USE_SECONDS} seconds (see skills/real-use/)")
+        spec_text_ = (rd / "spec.md").read_text(encoding="utf-8")
+        start = real_use_start(spec_text_) if real_use_kind(spec_text_) == "window" else ""
+        named = " ".join([cc["run"]] + [f.read_text(encoding="utf-8", errors="replace")
+                                        for f in (rd / "accept").glob("*") if f.is_file() and f.name in cc["run"]])
+        if start and Path(start).name.lower() not in named.lower():  # the hand-over start is tried, not another way
+            die(f"{core['id']}'s real-use check never starts the app with {start}, the start the user will "
+                "double-click (`## Real use`). Start it that way, normal window, real input")
+    for c in run_checks:  # 0.9.0: a check for new behaviour that runs a file Work writes lets Work judge itself (I4)
+        if c.get("kind") == "keep":
+            continue
+        own = works_own_file_run(str(c["run"]), touch_globs(rd), root, meta.get("base", ""))
+        if own:
+            die(f"{c['id']}'s check runs {', '.join(own)}: a file on Work's touch list that wasn't there at the base "
+                "commit, so Work would decide its own verdict (I4). Write the check as Test's own script in accept/ "
+                "(it may load or run the built code and compare its output), then lock again")
     spec_keep = {c for ln in sec.splitlines() if re.search(r"\(keep\)", ln, re.I) for c in re.findall(r"\bC\d+\b", ln)}
     if run_checks and all(c["kind"] == "keep" for c in run_checks) and \
             not all(c["id"] in spec_keep for c in run_checks):
@@ -786,6 +955,24 @@ REPORT_KEYS = {"commit", "files changed", "commands run", "not done", "skills re
 _REPORT_KEY = re.compile(r"^([A-Za-z][\w -]{0,40}?)\s*:\s*(.*)$")
 
 
+# 0.9.0: a fact line written as a list item, in bold or as a heading (`- commit: ...`, `**commit:** ...`,
+# `## files changed: ...`, `commit abc1234`) still reads as that fact. Only these keys: a "- ..." line under
+# `commands run:` is a command and stays as written.
+_FACT_KEYS = ("commit", "also", "files changed", "not done", "side effects", "skills read")
+_DECORATED = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?\s*(" + "|".join(_FACT_KEYS) +
+                        r")\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.*?)\s*$", re.I)
+_BARE_COMMIT = re.compile(r"^\s*(?:[-*+]\s+|#{1,6}\s+)?(?:\*\*|__)?(commit|also)(?:\*\*|__)?\s+`?([0-9a-f]{7,40})`?\s*$", re.I)
+
+
+def _undecorate(ln: str) -> str:
+    if not ln.strip() or re.match(r"^(%s)\s*:" % "|".join(_FACT_KEYS), ln, flags=re.I):
+        return ln
+    m = _DECORATED.match(ln) or _BARE_COMMIT.match(ln)
+    if not m:
+        return ln
+    return f"{m.group(1).lower()}: {m.group(2).strip()}"
+
+
 def _report_key(k: str) -> str:
     """files_changed, Files-Changed and "files changed" are one key. Only the first separator after "evidence" is
     loosened, so an evidence key like ui_shot keeps its own name."""
@@ -806,7 +993,7 @@ def _report_value(v) -> str:
 
 def canonical_report(text: str) -> str:
     """Work's report in any handoff format (English `key: value`, YAML, JSON, fenced or not) as the canonical
-    `key: value` lines every check reads. Tolerant on purpose: a weak model's format slip is not a failed try.
+    `key: value` lines every check reads. Tolerant on purpose: a model's format slip is not a failed try.
     Anything it can't place stays as it was, so a BLOCKED report or prose still reads the same."""
     body = text.strip()
     fence = re.match(r"^```[\w-]*\s*\n(.*?)\n```\s*$", body, flags=re.S)
@@ -835,7 +1022,14 @@ def canonical_report(text: str) -> str:
             else:
                 out.append(f"{key}: {_report_value(v)}")
         return "\n".join(out) + "\n"
-    lines = body.splitlines()
+    lines, in_cmds = [], False
+    for x in body.splitlines():
+        if in_cmds and (x[:1] in (" ", "\t", "-", "*") and x.strip()):
+            lines.append(x)  # a command under `commands run:` stays as written
+            continue
+        x = _undecorate(x)
+        in_cmds = bool(re.match(r"^commands[ _-]run\s*:\s*$", x.strip(), flags=re.I))
+        lines.append(x)
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -932,6 +1126,11 @@ def task_start(rd: Path, wt: Path, task: str, head: str) -> str:
             continue
         h = (read_json(rd / str(v.get("evidence", "")), {}) or {}).get("head")
         if h and h != head and is_ancestor(h, head, wt):
+            # 0.9.0 (gap_walk 9004): another task judged again on a newer tree, one that already holds this task's
+            # own commits, isn't where this task began: its code would count as "before the change"
+            subjects = _git(["log", "--format=%s", f"{base}..{h}"], cwd=wt, check=False) if base else ""
+            if any(re.match(rf"{re.escape(task)} try\b", x.strip()) for x in subjects.splitlines()):
+                continue
             n = int(_git(["rev-list", "--count", h], cwd=wt, check=False) or 0)
             if n > best_n:
                 best, best_n = h, n
@@ -948,6 +1147,7 @@ def code_line_count(wt: Path, since: str) -> int:
 
 
 STRAY_PROBLEM = "commits that no task's try claims and no Work report names"
+REPORT_FILES: dict[str, list[str]] = {}  # the files each report was compared with, kept in the evidence
 
 
 def report_problems(rd: Path, wt: Path, task: str, report: Path | None, meta: dict,
@@ -1815,6 +2015,28 @@ def red_first_js(rd: Path, wt: Path, since: str, js: list[str]) -> tuple[list[st
     return problems, flags
 
 
+def later_try_commits(rd: Path, wt: Path, base: str, head: str, task: str) -> list[str]:
+    """Commits named as this task's try that its latest verdict didn't judge (not in that verdict's history)."""
+    v = read_json(latest_verdicts(rd)[task], {}) if task in latest_verdicts(rd) else {}
+    judged = (read_json(rd / str((v or {}).get("evidence", "")), {}) or {}).get("head")
+    out = []
+    for ln in _git(["log", "--format=%H%x09%s", f"{base}..{head}"], cwd=wt, check=False).splitlines():
+        h, _, subj = ln.partition("\t")
+        if re.match(rf"{re.escape(task)} try\b", subj.strip()) and not (judged and is_ancestor(h, judged, wt)):
+            out.append(h)
+    return out
+
+
+def own_task_files(wt: Path, since: str, task: str) -> set[str]:
+    """Files touched by this task's own commits (`<task> try ...`) since `since`. Empty when none follow that form."""
+    out: set[str] = set()
+    for ln in _git(["log", "--format=%x00%s", "--name-only", f"{since}..HEAD"], cwd=wt, check=False).split("\x00"):
+        subj, _, names = ln.partition("\n")
+        if re.match(rf"{re.escape(task)} try\b", subj.strip()):
+            out |= {x.strip() for x in names.splitlines() if x.strip()}
+    return out
+
+
 def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> tuple[list[str], list[str]]:
     """The ficent code checks for one task: (problems that block a PASS, flags for the user to see).
     Dead code is checked once, on the final tree, by the run verdict (a helper T1 adds may be used by T2)."""
@@ -1832,6 +2054,10 @@ def ficent_code(rd: Path, wt: Path, task: str, head: str, report_text: str) -> t
             added_code += int(parts[0])
     code = [f for f in files if is_code_file(f)]
     suite = has_test_suite(wt, since) if since else None
+    if task != RUN_TASK and since:  # 0.9.0: a task judged again on a newer tree runs its own tests, not another
+        # task's (gap_walk 9004: T2's failing test sent T1 back, and T1 can't fix it)
+        mine = own_task_files(wt, since, task)
+        files = [f for f in files if f in mine or not is_test_code(f)] if mine else files
     tests = [f for f in files if is_test_code(f) and (wt / f).is_file() and
              TEST_LINE.search(_git(["diff", "-U0", since, "HEAD", "--", f], cwd=wt, check=False) or "")] \
         if since and code and added_code else []
@@ -1890,7 +2116,7 @@ def ficent_run(rd: Path, wt: Path, base: str) -> tuple[list[str], list[str]]:
         flags.append("kept on Work's word, not checked as used: " + ", ".join(sorted(keep)[:6]))
     flags += notes[:3] + js_flags[:4] + copied_code(wt, base, files, texts)[:3]
     try:
-        unread = unread_code(files, load_checks(rd)["checks"])
+        unread = unread_code(files, load_checks(rd)["checks"], rd / "accept")
     except (ValueError, OSError):
         unread = []
     if unread:  # 0.6.1: a Lua or shell file only ever read as text could still fail to load
@@ -2026,12 +2252,15 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
     if manifests and not deps:
         problems.append(f"dependency manifests changed but the spec declares no dependencies: {', '.join(manifests)}")
     text, once_flags = "", []
+    REPORT_FILES.clear()
     if task != RUN_TASK:
         report = C.work_reports(rd, task)
         text = read_work_report(report[-1]) if report else ""
         since = last_judged_head(rd, wt, head) or base
-        problems += report_problems(rd, wt, task, report[-1] if report else None, meta,
-                                    None if rejudge else (set(changed_files(wt, since)) if since else set()))
+        actual = None if rejudge else (set(changed_files(wt, since)) if since else set())
+        if actual is not None:  # 0.9.0: the report fix copies this list, so the fix and this check agree
+            REPORT_FILES[task] = sorted(actual)
+        problems += report_problems(rd, wt, task, report[-1] if report else None, meta, actual)
     elif C.judge_mode(rd, meta) == "once":
         # Judge once: no task was judged on the way, so the run verdict checks each task's report here, against the
         # commits that try made (Work names them "<task> try <n>: ...").
@@ -2052,6 +2281,8 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             if files is None:
                 once_flags.append(f"{t}: no commit named \"{t} try {n_try}: ...\", so its report's files weren't "
                                   "compared with git")
+            if files is not None:
+                REPORT_FILES[t] = sorted(files)
             problems += [f"{t}: {x}" for x in report_problems(rd, wt, t, reps[-1], meta, files)]
         stray = unclaimed_commits(wt, base, head, "", reported_commits(rd), set(task_ids(rd)),
                                   {t: work_report_commit(rd, t) for t in task_ids(rd)}) if base else []  # 0.8.1
@@ -2070,13 +2301,29 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             fp, ff = ficent_code(rd, wt, RUN_TASK, head, "")
             problems += fp
             flags += once_flags + ff + task_size_flags(rd, wt, base)
+        else:  # 0.9.0: a task's try committed after its verdict, with no report yet (a repair after the run verdict
+            # FAILed): nothing judged it, so the run verdict checks it like the task's own verdict would have. The
+            # same for a task whose latest verdict no longer counts as valid (stale after a new plan, superseded or
+            # refused): `next` leaves those to the run verdict, so the run verdict runs the task's own code checks
+            lv = latest_verdicts(rd)
+            for t in task_ids(rd):
+                stale = t in lv and check_verdict(lv[t], rd, C.project_root())["status"] != "valid"
+                if later_try_commits(rd, wt, base, head, t) or stale:
+                    WORK_TESTS.clear()
+                    reps = C.work_reports(rd, t)
+                    fp, ff = ficent_code(rd, wt, t, head, read_work_report(reps[-1]) if reps else "")
+                    problems += [f"{t}: {x}" for x in fp]
+                    flags += ff
     n = run_try(rd, task) + 1
     setup = run_setup(rd, wt, spec)
     if any(r["exit"] != 0 for r in setup):
         problems.append("setup failed, so the checks below may fail for the wrong reason")
     results = {}
     screen = [c for c in spec["checks"] if c.get("screen")]
-    if screen and task == RUN_TASK and not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
+    frozen_core = (read_json(rd / "spec.lock", {}) or {}).get("core") or {}
+    covered = bool(screen) and frozen_core.get("screen")  # 0.9.0: the plan's one question covered the screen
+    if screen and task == RUN_TASK and not covered and \
+            not (getattr(C._ARGS, "screen", False) and getattr(C._ARGS, "approved", None)):
         die(f"{len(screen)} check(s) need the user's screen ({', '.join(c['id'] for c in screen)}): a window opens or a "
             "key is pressed. " + ("The question is recorded now. " if getattr(C._ARGS, "screen", False) else
                                   "First run cupid verdict run RUN --screen, which records the question. ")
@@ -2089,11 +2336,12 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
             results[c["id"]] = {"screen": "runs in the run verdict, on the user's screen", "kind": c["kind"]}
         else:
             out_f = rd / "evidence" / f"{task}-{n}" / f"{c['id']}.out"
-            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"]}
+            scr = bool(c.get("screen"))
+            res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f, screen=scr), "kind": c["kind"]}
             if c.get("screen") and res["exit"] != 0:  # a window that opened a moment late: measure once more
                 first = {k: res[k] for k in ("exit", "seconds", "output_sha256", "tail")}
                 os.replace(out_f, out_f.with_name(f"{c['id']}-first.out"))
-                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f), "kind": c["kind"], "screen": True,
+                res = {**run_cmd(c["run"], wt, rd, spec["timeout"], out_f, screen=True), "kind": c["kind"], "screen": True,
                        "first_try": first}
             elif c.get("screen"):
                 res["screen"] = True
@@ -2108,7 +2356,8 @@ def evidence_run(root: Path, rd: Path, task: str) -> int:
           "cupid_version": __import__("cupid_doctor").plugin_version(), **({"judged_again": reported} if rejudge else {}),
           "changed": changed, "dependency_manifests": manifests, "setup": setup, "checks": results,
           "problems": problems, "flags": flags, "untracked_after": untracked(wt), "at": now(),
-          **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {})}
+          **({"work_tests": dict(WORK_TESTS)} if WORK_TESTS else {}),
+          **({"report_files": dict(REPORT_FILES)} if REPORT_FILES else {})}
     f = rd / "evidence" / f"{task}-{n}.json"
     write_json(f, ev)
     try:
@@ -2129,7 +2378,7 @@ def current_touch_sha(rd: Path) -> str | None:
 
 
 def lock_touch(root: Path, rd: Path, a) -> int:
-    """Widen the touch list mid-run, only with the user's words recorded (the cheap-model rule: no judgment call
+    """Widen the touch list mid-run, only with the user's words recorded (the checked-steps rule: no judgment call
     about whether a path "stays inside the spec"). Hand edits to touch.txt are flagged by the evidence."""
     path = (a.path or "").strip().replace("\\", "/")
     if not path or path.startswith("/") or ".." in path.split("/"):
@@ -2277,16 +2526,20 @@ def untested(rd: Path, root: Path) -> dict:
     base, branch = meta.get("base"), meta.get("branch")
     files = _git(["diff", "--name-only", base, branch], cwd=root, check=False).splitlines() if base and branch \
         else (changed_files(tree_dir(rd, root), base) if base else [])
-    return {"manual": manual, "unread": unread_code(files, checks)}
+    return {"manual": manual, "unread": unread_code(files, checks, rd / "accept")}
 
 
 UNREAD_SCRIPT_EXT = {".sh", ".bash", ".ps1"}  # scripts count too: a shell file nobody runs could still fail
 
 
-def unread_code(files: list[str], checks: list[dict]) -> list[str]:
+def unread_code(files: list[str], checks: list[dict], accept: Path | None = None) -> list[str]:
     """Changed code in a language Cupid doesn't read (not Python, JavaScript or TypeScript) that no locked check
-    names, so nothing has loaded it even once."""
+    names, so nothing has loaded it even once. 0.9.0: what a check's own script in accept/ names counts too (the
+    core check starts the app with its start file)."""
     commands = " ".join(str(c.get("run", "")) for c in checks).replace("\\", "/")
+    if accept and accept.is_dir():
+        commands += " " + " ".join(f.read_text(encoding="utf-8", errors="replace") for f in accept.iterdir()
+                                   if f.is_file() and f.name in commands and f.name != "checks.json")
     return [f for f in files if f and Path(f).suffix.lower() in CODE_EXT | UNREAD_SCRIPT_EXT and not f.endswith(".py")
             and not is_js_file(f) and Path(f).name not in commands]
 
@@ -2362,12 +2615,38 @@ def cmd_lock(a) -> int:
         items = spec_shape_problems(rd) + spec_item_problems(spec.read_text(encoding="utf-8"))
         if items:
             die("the spec isn't ready to freeze:\n- " + "\n- ".join(items))
+        core = core_info(spec.read_text(encoding="utf-8"))
         if not (a.approved or "").strip():  # the spec is the contract: the user's yes is recorded, like lock touch
-            die('freezing the spec needs the user\'s yes: cupid lock spec --approved "<their words>"', code=2)
+            say = ""
+            if core and core["manual"]:  # 0.9.0: the user sees, before their yes, that nobody will have tried it
+                say = (f' Put this in the question, in plain words: "I can\'t try {core["id"]} myself because '
+                       f'{core["reason"][:120]}; you\'d be the first to try it."')
+            elif core and real_use_kind(spec.read_text(encoding="utf-8")) in ("window", "web"):
+                # 0.9.0: one yes for the plan and for the few seconds of their screen the real try takes
+                say = (f' Put this in the question: "When it\'s built, Test tries {core["id"]} for real: it starts the '
+                       'app and uses your screen for a few seconds, with no second question. After the merge I start '
+                       'it for you."')
+            elif core:
+                say = (f' Put this in the question: "When it\'s built, Test tries {core["id"]} for real by running '
+                       f'{real_use_start(spec.read_text(encoding="utf-8")) or "it"}."')
+            if not _git(["rev-parse", "--verify", "HEAD"], cwd=root, check=False):  # 0.9.0: one question, not two
+                say += (" Add: \"It also makes this folder's first git commit, of what's in it now (nothing is "
+                        "pushed).\"")
+            # 0.9.0: a merge never happens without the user's yes; this question is that yes when nothing comes up
+            say += (' Add, word for word: "Your yes also lets me merge it into your project when every check passes '
+                    'and nothing is flagged; if anything is flagged, I ask you first."')
+            die('freezing the spec needs the user\'s yes: cupid lock spec --approved "<their words>".' + say, code=2)
+        if C.make_first_commit(root):  # the question said so: the user's yes covers it
+            print("cupid: made the folder's first git commit (nothing is pushed)", file=sys.stderr)
         lock = {"sha256": sha256_file(spec), "head": _git(["rev-parse", "HEAD"], cwd=root, check=False), "at": now(),
                 "touch_sha256": sha256_file(rd / "touch.txt"), "tasks_sha256": sha256_file(rd / "tasks.md"),
                 "deps_sha256": sha256_file(rd / "deps.txt")}
         lock["approved"] = a.approved.strip()[:300]
+        lock["merge_ok"] = True  # the question said so: the merge with nothing flagged is covered
+        if core:  # 0.9.0: what the user's yes covered: the real try on their screen, or nobody trying it before them
+            kind = real_use_kind(spec.read_text(encoding="utf-8"))
+            lock["core"] = {**core, "kind": kind, "start": real_use_start(spec.read_text(encoding="utf-8")),
+                            "screen": not core["manual"] and kind in ("window", "web")}
 
         def freeze(m, s):
             # Which freeze this is: a counter, since two freezes can fall in the same second (0.7.3)
@@ -2615,8 +2894,13 @@ def check_verdict(path: Path, rd: Path, root: Path, pair: tuple | None = None) -
         if not [c for c in need if c not in manual_ids] and not screen_only:
             reasons.append("PASS needs at least one criterion proven by a check")
         reasons += [f"evidence: {p}" for p in ev.get("problems", [])]
-        if data["missed"]:
-            reasons.append("PASS with items in missed")
+        # 0.9.0 (the real win-picker run: Test deleted an honest note to get its PASS through): a missed item that only
+        # names manual criteria says what the spec already says, so it's fine; anything else is still a reason
+        other = [m for m in data["missed"] if not (re.findall(r"\bC\d+\b", str(m)) and
+                                                   set(re.findall(r"\bC\d+\b", str(m))) <= set(manual_ids))]
+        if other:
+            reasons.append("PASS with items in missed (a note about a manual criterion is fine there; anything else "
+                           "that wasn't checked makes it a FAIL or BLOCKED): " + "; ".join(str(x)[:80] for x in other[:3]))
         review = data.get("review")
         cite = lambda r: re.fullmatch(r"(.+):(\d+)(?:-\d+)?", str(r.get("at", "")).strip().replace("\\", "/"))  # noqa: E731
         if not isinstance(review, list) or not review or not all(isinstance(r, dict) and cite(r) for r in review):
@@ -2735,7 +3019,7 @@ def verdict_reuse(root: Path, rd: Path) -> int:
 
 
 def verdict_fix(p: Path) -> int:
-    """Repair only the types and spelling of a verdict a weak model wrote ("2" for 2, "pass" for PASS, a string
+    """Repair only the types and spelling of a verdict a model wrote ("2" for 2, "pass" for PASS, a string
     where a list goes). It never changes what the verdict says, so it needs no one's yes; check it afterwards."""
     data = read_json(p)
     if not isinstance(data, dict):

@@ -52,10 +52,14 @@ def run(a):
     try:
         time.sleep(0.7)
         # the hooks' data folder for --plugin-dir is js-inline; set the trust with the same launcher Lead uses
-        def cupid(*c):
-            return subprocess.run(["bash", str(plug / "bin/cupid"), *c], cwd=shop, env=env, capture_output=True, text=True)
+        def cupid(*c, said=None):
+            return subprocess.run(["bash", str(plug / "bin/cupid"), *c], cwd=shop, env=env, capture_output=True, text=True,
+                                  input=said)
         env["CLAUDE_PLUGIN_DATA"] = str(out / "home/.claude/plugins/data/js-inline")
-        r = cupid("state", "trust", "add", str(shop), "--approved", "bench fixture")
+        # trusting a folder is a question and the user's later answer (0.9.0): the bench's stand-in user gives it
+        cupid("state", "trust", "add", str(shop))
+        cupid("hook", "user-prompt", said=json.dumps({"prompt": "yes, trust it", "cwd": str(shop), "session_id": "bench"}))
+        r = cupid("state", "trust", "add", str(shop), "--approved", "yes, trust it")
         (out / "trust.txt").write_text(r.stdout + r.stderr)
         for s in a.set:
             r = cupid("state", "settings", "set", *s.split())

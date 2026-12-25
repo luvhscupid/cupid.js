@@ -4,7 +4,7 @@ A one-page map. The rules and their reasons are in the [spec](SPEC.md); this pag
 
 ## The idea in one line
 
-Models do the thinking and the writing, and a small standard-library helper decides what counts. A role can be cheap and wrong; it gets caught because nothing it says is taken on its word.
+Models do the thinking and the writing, and a small standard-library helper decides what counts. A role can be wrong; it gets caught because nothing it says is taken on its word.
 
 ## The parts
 
@@ -40,7 +40,7 @@ Models do the thinking and the writing, and a small standard-library helper deci
 
 - **Roles** are Claude Code subagents (`src/agents/`): Brain plans, Test locks the checks and judges, Work builds, digger looks things up. Lead is the main session, guided by the `lead` skill.
 - **Modes** are skills the user types (`src/skills/`): `/js:think`, `/js:exec`, `/js:read`, `/js:install`, `/js:doctor`.
-- **The helper** is `src/bin/cupid`, a bash launcher for `src/lib/cupid_cli.py`, the entry point (paths, run state, `cupid state`, the seal, approvals). Beside it: `cupid_verdict.py` (`cupid lock`, the ficent code checks, `cupid verdict`), `cupid_hooks.py` (the hook handlers), `cupid_doctor.py` (settings and health) and `cupid_cache.py` (the read cache and compressor). Standard library only, five commands: `lock`, `verdict`, `state`, `tidy`, `local`.
+- **The helper** is `src/bin/cupid`, a bash launcher for `src/lib/cupid_cli.py`, the entry point (paths, run state, `cupid state`, the seal, approvals). Beside it: `cupid_verdict.py` (`cupid lock`, the ficent code checks, `cupid verdict`), `cupid_hooks.py` (the hook handlers), `cupid_doctor.py` (settings and health) and `cupid_cache.py` (the read cache and compressor). `cupid_codanna.py`, started by `server/codanna-mcp`, gives Claude Code Codanna's tools without a Codanna server, so any number of sessions can share one project. Standard library only, five commands: `lock`, `verdict`, `state`, `tidy`, `local`.
 - **Hooks** (`src/hooks/hooks.json`): `main-edit`, `role-scope` and `folders` on PreToolUse (role-scope also sees Bash), `subagent-stop`, `session-end` and `user-prompt`.
 - **The doctor pane** (`src/hooks/doctor-pane.js`): a Claude Code mod that draws `/js:doctor` as five tabs, driven by keys in the terminal and by buttons and lists in the desktop app. It reads the doctor's JSON and changes only plain settings (models, auto-adapt, compress, handoff format, write less); anything that needs your yes it only explains.
 
