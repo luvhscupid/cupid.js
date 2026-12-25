@@ -30,7 +30,7 @@ A Claude Code plugin with four roles, two abilities and six modes. The user talk
 
 ## 1. Invariants (the few rules nothing may loosen)
 
-These are the only hard rules. /js:evo may propose changing one, but the proposal is flagged red and needs the user's explicit yes.
+These are the only hard rules. Changing one needs the user's explicit yes.
 
 | # | Rule | Why |
 |---|---|---|
@@ -74,7 +74,7 @@ These are the only hard rules. /js:evo may propose changing one, but the proposa
 - **Lead is a role the user's own agent steps into (0.9.0):** the agent they trust and talk to anyway, with its own name, voice, memory and their preferences, in their language. Brain, Work and Test run on the models the user picked; Lead watches them for the user. It talks naturally: thinks ideas through, explains what the roles are doing in plain words, pushes back on a plan that looks wrong, says when something looks off. Its voice is free, the process isn't: proof comes only from the helper, the steps can't be skipped or replaced, and nothing in I1 to I8 loosens.
 - **A concern leads somewhere (0.9.0):** a PASS Lead doesn't trust goes to `cupid state doubt <task|RUN> --reason "..."`. The PASS still counts as proof; `next` sends one fresh Test with the concern. If it passes again and Lead still doubts it on the same code, `next` stops for the user (go on, or revise the spec), and their decision ends it, so a Lead can't object for ever. A plan Lead doubts goes to the user, and on their word back to Brain and a new freeze. Anything else is a line to the user with options.
 - **Lead is the main conversation, not a subagent** (verified: plugin agents are subagents, the conversation the user types in is the main session). That gives "only one talks to the user" for free.
-- **Accountable, made concrete:** Lead's summary quotes the verdict. If the verdict is missing or older than the code, Lead says the checks haven't passed, never "done". When it passes, Lead says "checks passed", never just "verified", and names what wasn't tested for real (0.6.1): the manual criteria and changed code that no check ran and Cupid doesn't parse. When a run fails, Lead writes a short incident note: what broke, at which stage, what changes next time. Those notes feed /js:evo.
+- **Accountable, made concrete:** Lead's summary quotes the verdict. If the verdict is missing or older than the code, Lead says the checks haven't passed, never "done". When it passes, Lead says "checks passed", never just "verified", and names what wasn't tested for real (0.6.1): the manual criteria and changed code that no check ran and Cupid doesn't parse. When a run fails, Lead writes a short incident note: what broke, at which stage, what changes next time.
 - **Small context by design:** Lead keeps the brief (the user's words verbatim plus why), the current step and the one-line verdict per task. Everything else is in files Lead can point to. A fresh Lead resumes from `.cupid/runs/<run>/state.md`.
 
 ### Brain
@@ -131,7 +131,6 @@ The name is any word ending in -ficent: efficient, sufficient, proficient, magni
      └──── SPEC_GAP / reopen ◀──────────────┘           └─3 fails──▶ Lead asks the user
 /js:read ──▶ report.md (findings + patch instructions) ──▶ Brain turns it into a spec for /js:exec
 /js:install ──▶ skill adapted into Cupid's skill store
-/js:evo (private build) ──▶ proposals ──▶ GO / NO per proposal ──▶ patched via /js:exec
 ```
 
 ### 4.1 /js:think: plan
@@ -141,7 +140,7 @@ The name is any word ending in -ficent: efficient, sufficient, proficient, magni
 - **Idea tags:** every item under the spec's `## What` is tagged `core` (the user asked for it), `added` (Brain's idea, at most 3, never a change to a protection, none in a pure build or fix) or `optional` (built only if the user approves), and `guarded`, `build` or `creative`. `cupid lock spec` refuses a spec that breaks those rules or still holds an unapproved optional item.
 - Ends with one question: **Save for later, or execute now?** Both freeze the spec with a hash. "Execute now" is the user's yes to run it. Above the question Lead shows, in a few lines, the criteria (marking any only a person can check), the touch list, any new dependencies and the setup the user would still do by hand (`## Setup`, below), so the yes is informed.
 - A saved spec can be reopened in /js:think later.
-- **Who starts a mode (0.6.1, 0.7.1):** the user types `/js:think`, `/js:exec`, `/js:read` or `/js:doctor`, or Claude starts it right after the user says yes to planning, running, a review or a setup check. Claude never starts one on its own, and the spec lock is still the gate. A yes to start doctor is a yes to look: trust, installs, moving the home, skips and settings each keep their own ask, checked by the helper whoever started doctor. `/js:install` and `/js:evo` are typed only. On "execute now", Lead starts /js:exec itself. Lead suggests a new chat per run, and /js:exec straight away for a fix that's one small task.
+- **Who starts a mode (0.6.1, 0.7.1):** the user types `/js:think`, `/js:exec`, `/js:read` or `/js:doctor`, or Claude starts it right after the user says yes to planning, running, a review or a setup check. Claude never starts one on its own, and the spec lock is still the gate. A yes to start doctor is a yes to look: trust, installs, moving the home, skips and settings each keep their own ask, checked by the helper whoever started doctor. `/js:install` is typed only. On "execute now", Lead starts /js:exec itself. Lead suggests a new chat per run, and /js:exec straight away for a fix that's one small task.
 
 ### 4.2 /js:exec: execute
 Steps, in order:
@@ -173,7 +172,6 @@ Steps, in order:
 - **Cost:** with `## Setup` at `none`, there's no extra step and no extra question.
 8b. **Lessons:** ending the run writes `lessons.md` (what went wrong and why, read from the run's files) and adds it once to `.cupid/lessons.md`. Lead offers them as a short "fix it?" list; a yes becomes a new run.
 8c. **Finalize, report only:** after the merge, Codanna's index is refreshed and Brain writes a read-only architecture review (with `codebase-design` and `improve-codebase-architecture` if installed; their questions written down, not asked). `cupid state finalize` keeps it, appends proposals to `.cupid/backlog.md`, and refuses if any code changed since the merge. A proposal the user wants becomes a new run. `--skip` for quick runs, and when the user's own commit moved the code: it records that, and the summary says so (0.9.1).
-9. **Evo record** (private build).
 
 **Skipping a missing tool or skill:** if the user chooses to go on without Codanna, context-mode or one of the run's skills, Lead records it (`cupid state skip <item> --reason`, with the user's yes as `--approved` since 0.4.19, checked like every approval). Only that item is waived; state.md and the summary lead with "Degraded guarantees", naming what each skip removed. The spec, the locks, the checks and the verdicts can never be skipped.
 
@@ -206,15 +204,6 @@ A skill is adapted to Cupid, not the other way around, through an **adapter laye
 7. **Deliver and confirm:** Brain's planning step lists the installed skills and their roles (0.9.1: before, nothing told Brain, so no plan ever named one). Each role's step names the `SKILL.md` of the skills installed for that role, where it really is in the store (a skill for Test reaches Test, not Work), Work's report confirms with `skills read: ...`, and a skill whose method leaves an artifact declares `evidence: <key>` in its adapter, so Work's report must point to that file. The evidence run flags anything missing, so a chosen skill can't be silently ignored. Confirming a skill was read isn't proof it was applied; only evidence keys check that.
 8. **Remove (0.9.1):** `cupid lock skill <name> --remove --approved "<their reply>"`, after the user's yes, puts its folder in the trash and takes it out of the registry.
 
-### 4.5 /js:evo: self-improvement, private build only
-- **Record every run:** a hook writes a run record without any model call: verdicts, retries, BLOCKED reports, tokens per role where available, the user's corrections, the incident note.
-- **What counts as not clean (0.8.0):** a FAIL, a BLOCKED or SPEC_GAP from Test or Work, or a user correction. Before 0.8.0 only Work's BLOCKED counted, so a run Test blocked was recorded as clean.
-- **Tell the user when it's due (0.7.3):** while `evo/due.json` lists runs, `cupid state next` carries one line in its `note` saying an analysis is due and that the user can type /js:evo. `cupid state evo done [<run> ...]` clears the runs a finished analysis covered (logged in `evo/analysed.json`); `cupid state evo due` lists them. All of it is cut from the public build.
-- **Analyse** (cadence is D6): finds what worked, what didn't, what repeats.
-- **Propose, never apply:** each proposal in `evo/proposals/<NNN>.md` holds the problem, the evidence (run ids), the patch as a diff to Cupid.js itself, the risk, and whether it touches an invariant (red flag).
-- **GO or NO per proposal**, from the user. GO runs the patch through /js:exec on a branch of the Cupid.js repo, so Test verifies Cupid's own changes too.
-- **Evo may never loosen a guardrail or lower the bar** because something keeps failing; it has to find another allowed way.
-
 ---
 
 ### 4.6 /js:doctor: health and settings
@@ -231,7 +220,7 @@ The sections, in order:
 1. **Model picker:** `model:effort` per role (Brain, Work, Test, digger), or `auto`. Auto is a fixed table Cupid.js ships, not a model's judgment: Brain opus:high in /js:think, Work haiku:medium, Test haiku:medium, digger haiku:low, with the task tiers of 9.1 still applying (Work and Test go to sonnet:medium when a task is sized large). Lead is the main session, so its model is whatever the user picks with `/model`. Lead reads `cupid state models` before it starts a subagent and passes that model (choosing a model per subagent call was confirmed on a real install). The Agent tool takes `effort` per call as well as `model` (from the subagents docs; to confirm on a real install), so Lead passes both. With `auto`, Brain writing /js:exec's micro-spec uses haiku:medium (the lightest, and `cupid lock spec` checks the micro-spec the same way); /js:think keeps opus:high, because nothing has measured Haiku on open-ended planning yet.
 2. **Installed skills:** one line each: name, what it's for (from its own description), which roles load it, and "changed since approved" or "gone" when its fingerprint from `cupid lock skill` no longer matches.
 3. **Recommended tools:** Codanna, context-mode, Ponytail, and any tool a skill's adapter declares with `requires:`. Each shows installed or missing and its version where the tool reports one; "outdated" is shown only when a version can be compared, otherwise "version not checked". Installing one shows the exact command and runs it only with `--approved "<the user's words>"`, one item at a time.
-4. **Auto-Adapt:** learns how this user and project like things done, so Cupid.js grows with them. It is not self-improvement of Cupid.js (that is the private build's job). Off by default. When on, Lead may record a preference with `cupid state adapt add`, which writes one line with its source and date to one plain file (global, or the project's with `--project`); each new preference is announced to the user once; doctor lists them and any can be deleted. The helper refuses a preference that names a protection (a check, verdict, lock, skip, the touch list, approvals, an invariant), so a preference can shape how Lead talks and Brain plans but never loosens a rule. **How they reach the run (0.7.3):** with Auto-Adapt on, the project's and the global preferences, newest first, at most 10 and 800 characters, filtered again for protections, go to Lead in `cupid state init` (a `cupid preferences:` line) and in `cupid state next` (`preferences`), and to Brain as the run's `prefs.md`, which the Brain steps list in their paths. With it off, saved preferences stay on disk and reach nothing. Before 0.7.3 they were stored and never read. **0.8.0:** `prefs.md` is rewritten on every `cupid state next` and after every `cupid state adapt` change, so a preference added, removed or switched off mid-run reaches Brain as well as Lead. One preference is at most 200 characters (a longer one is refused; one made longer by hand is skipped, not every older one with it). In `cupid state next` the step's files come first: preferences are dropped, oldest first, before any path, and when none fit, a `preferences_file` pointer to `prefs.md` takes their place. **When Lead offers it, by a fixed rule the helper applies at `cupid state end`:** after the 3rd finished run, then at most once every 10 finished runs, never twice within 12 hours (the helper can't see session ids, so 12 hours stands in for a session), and never again after two declines.
+4. **Auto-Adapt:** learns how this user and project like things done, so Cupid.js grows with them. It never changes Cupid.js itself. Off by default. When on, Lead may record a preference with `cupid state adapt add`, which writes one line with its source and date to one plain file (global, or the project's with `--project`); each new preference is announced to the user once; doctor lists them and any can be deleted. The helper refuses a preference that names a protection (a check, verdict, lock, skip, the touch list, approvals, an invariant), so a preference can shape how Lead talks and Brain plans but never loosens a rule. **How they reach the run (0.7.3):** with Auto-Adapt on, the project's and the global preferences, newest first, at most 10 and 800 characters, filtered again for protections, go to Lead in `cupid state init` (a `cupid preferences:` line) and in `cupid state next` (`preferences`), and to Brain as the run's `prefs.md`, which the Brain steps list in their paths. With it off, saved preferences stay on disk and reach nothing. Before 0.7.3 they were stored and never read. **0.8.0:** `prefs.md` is rewritten on every `cupid state next` and after every `cupid state adapt` change, so a preference added, removed or switched off mid-run reaches Brain as well as Lead. One preference is at most 200 characters (a longer one is refused; one made longer by hand is skipped, not every older one with it). In `cupid state next` the step's files come first: preferences are dropped, oldest first, before any path, and when none fit, a `preferences_file` pointer to `prefs.md` takes their place. **When Lead offers it, by a fixed rule the helper applies at `cupid state end`:** after the 3rd finished run, then at most once every 10 finished runs, never twice within 12 hours (the helper can't see session ids, so 12 hours stands in for a session), and never again after two declines.
 5. **Trusted folders:** Cupid.js starts runs only inside folders the user approved. `cupid state init` in an untrusted folder stops with the exact command, and Lead asks the user once. Where nobody can answer (`claude -p`), it also prints the full helper path so the user can trust the folder from a terminal. Doctor lists, adds (`--approved`) and removes them; removing a folder never deletes its `.cupid/` data. This is separate from Claude Code's own folder trust.
 6. **Default home and default workspace:** the home holds global settings, preferences, logs, skills and caches (Claude Code's data folder for the plugin, `~/.claude/plugins/data/<name>-<marketplace>/`, unless moved: the helper derives it from where the plugin is installed, because the Bash tool doesn't get `CLAUDE_PLUGIN_DATA` while hooks do, and both must use the same folder; moving it copies the contents and leaves the old copy in place). The workspace is where Lead starts a new project when the user doesn't name a folder.
 
@@ -351,7 +340,7 @@ Rules that exist only as prose get skipped, so the hard rules are hooks or scrip
 | PreToolUse, every subagent, Cupid's or not | Edits to the seal and the record of the user's messages at any time; during a run, to anything in Cupid's data folder; a Cupid role never edits the data folder (0.4.16, after an outside review found other agents skipped this) | I3 |
 | PreToolUse, any role | Logs or reports written outside Cupid's folders | I7 |
 | SubagentStop | Records the subagent's tokens from its transcript, and Lead's own tokens so far from the session transcript (with a point on Lead's per-stage timeline); for Test, an invalid verdict sends Test back once to fix it (exit 2), then alerts Lead | I3, 9.2 |
-| SessionEnd | Records Lead's final tokens (best effort: SessionEnd hooks share a 1.5-second budget and were cancelled on a real `claude -p` run, so SubagentStop also records them; in the public build the launcher answers in bash, without starting Python, when the session is no run's Lead or the project has no `.cupid/`, so most sessions no longer show "Hook cancelled"); in the private build also writes the evo run record (the public build keeps the token part) | 9.2, evo |
+| SessionEnd | Records Lead's final tokens (best effort: SessionEnd hooks share a 1.5-second budget and were cancelled on a real `claude -p` run, so SubagentStop also records them; the launcher answers in bash, without starting Python, when the session is no run's Lead or the project has no `.cupid/`, so most sessions no longer show "Hook cancelled") | 9.2 |
 
 Hooks can block a tool call (exit code 2), and a subagent's tool calls carry an `agent_id` (verified). That the main session's calls carry none was confirmed on a real install. SubagentStop can keep a subagent working with exit 2 (verified); the `agent_transcript_path` and `stop_hook_active` fields it relies on are inference, to confirm in Stage 0.
 
@@ -403,18 +392,17 @@ So the repo root stays clean and the plugin itself lives in `src/`.
 cupid.js/
 ├── src/                     ← the plugin itself (what gets installed)
 │   ├── .claude-plugin/plugin.json      name "js", displayName "Cupid.js"
-│   ├── skills/  think/ exec/ read/ install/ doctor/ evo/* lead/ dig/ ficent/
+│   ├── skills/  think/ exec/ read/ install/ doctor/ lead/ dig/ ficent/
 │   ├── agents/  brain.md work.md test.md digger.md
 │   ├── hooks/   hooks.json (six hooks), doctor-pane.js (the /js:doctor pane, a mod)
 │   ├── server/  FastAPI service for the local model (tiny jobs only)
 │   └── bin/     cupid  (lock, verdict, state, tidy, local)
 ├── bin/                     ← recycle bin: junk and failed files to review, never on PATH
-├── tools/                   ← dev scripts: release build (strips evo), self-tests, validate
+├── tools/                   ← dev scripts: self-tests, validate
 ├── README.md
 ├── CLAUDE.md                ← for working ON Cupid.js, not loaded by the plugin
 └── AGENTS.md
-   (* evo/ exists only in the private build; one .claude-plugin/marketplace.json
-      at the root lets Claude Code install from the repo)
+   (one .claude-plugin/marketplace.json at the root lets Claude Code install src/ from the repo)
 ```
 
 **Inside each project it runs on** (D2)
@@ -434,7 +422,6 @@ project/.cupid/               ignores itself with its own .gitignore (Codanna's 
 ├── prompts/  the record of the user's messages (hash-chained) and the questions the helper asked
 ├── settings.json  global settings; data-id  this folder's random id; hooks-seen.json  for doctor
 ├── skills/   _incoming/  <skill>/ (original + adapter.md)  registry.json
-├── evo/      runs/  proposals/        (private build)
 ├── cache/    hash-keyed summaries (and Codanna answers keyed by commit)
 ├── logs/     local.log (which model answered each tiny job, every fallback)
 ├── config.json  local model switch and URL, stale_hours
@@ -468,7 +455,7 @@ Each agent file sets a default `model` and `effort` (verified fields), and Lead 
 - **Read only what's needed:** Work and Test start from the touch list and the codebase map, not by reading the repo.
 - **Short reports with a hard cap:** Work's facts report, Test's verdict and digger findings each have a line limit.
 - **Reuse sessions only where they save tokens:** Work and Brain are resumed; Test and /js:read start fresh, because a fresh judge is worth the re-read.
-- **One number decides:** tokens per passed task, logged per role per run, Lead included. /js:evo judges every change by this number, and a change that saves tokens but lowers the pass rate is rejected. The SubagentStop and SessionEnd hooks read each transcript and sum its token usage per API message (input, output, cache write, cache read) into `tokens.json`, with no model call.
+- **One number decides:** tokens per passed task, logged per role per run, Lead included. Every change to Cupid.js is judged by this number: one that saves tokens but lowers the pass rate is rejected. The SubagentStop and SessionEnd hooks read each transcript and sum its token usage per API message (input, output, cache write, cache read) into `tokens.json`, with no model call.
 - **Evidence costs no model tokens:** the helper runs the checks; Test reads exit codes and the last lines, and opens a raw `.out` file only for a failure.
 
 ### 9.3 Local model through a small FastAPI service
@@ -492,7 +479,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 **Cupid's own cache and compressor (built, 9.5):** Cupid.js has its own read cache and cut views of failing output (on by default), built into the existing `cupid state` helper rather than relying on an outside tool. context-mode still keeps other tools' big output out of context. Facts the design respects: Claude Code hooks can replace a tool's output before Claude sees it (verified: PostToolUse `updatedToolOutput` works for built-in tools such as Bash), and context-mode already uses that hook, so two compressors must never work on the same output; rewriting earlier turns of the conversation can't be done from a plugin's hooks (inference from the hooks reference); and evidence is never compressed (below).
 
 **Cupid's own part (thin glue, not a new tool)**
-- **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged so evo can see where Codanna wasn't enough.
+- **Read through Codanna first:** roles ask Codanna for the symbol, its callers and its impact, then open only the lines they need. A full file read is the fallback, and it gets logged, to show where Codanna wasn't enough.
 - **Evidence never goes through compression:** the helper writes check output to `evidence/` with exit codes and the last lines in JSON, so Test rarely needs more; when it does, it reads the raw `.out` file by line range, which context-mode leaves alone. A compressed log can hide the one failing line.
 - **Caps and pointers:** Work's facts report, digger findings and verdicts have line limits; roles pass paths and 5-line summaries (9.2).
 - **Small hand-off for Lead:** `state.md` is capped at 2 KB and ends with the exact next step; `cupid state next` prints that step and its paths (1 KB at most). A compacted or fresh Lead resumes from these alone. context-mode's `ctx_resume` is a second, advisory memory; Cupid's run files stay the truth.
@@ -504,7 +491,7 @@ Cupid owns the wiring and the rules about who uses what; the tools below do the 
 
 **One code reader:** Codanna is the only code index, so nothing is indexed twice and no two indexes can disagree.
 
-Whether each tool pays for itself is measured, not assumed. If one doesn't improve tokens per passed task for a role, evo proposes taking it off that role.
+Whether each tool pays for itself is measured, not assumed. If one doesn't improve tokens per passed task for a role, it comes off that role.
 
 ### 9.5 Cupid's own cache and cut views (rebuilt Dec 24, 2026: on by default)
 
@@ -555,11 +542,9 @@ Numbered so the code and the ledger can point to them.
 |---|---|---|
 | D1 | Plugin named `js`, so commands are `/js:think` and so on; the display name is Cupid.js | Claude Code prefixes every command with the plugin's name. Short to type. Risk: another plugin named `js` would clash |
 | D2 | A project's runs live in `.cupid/` in that project, gitignored | Specs stay next to the code they describe, and a spec can still be committed on purpose |
-| D3 | One Work per run, resumed, compacting at 300K, with the re-read guard | Keeps the thread across tasks; a fresh Work per group of tasks is the fallback if evo shows drift after compaction |
+| D3 | One Work per run, resumed, compacting at 300K, with the re-read guard | Keeps the thread across tasks; a fresh Work per group of tasks is the fallback if runs show drift after compaction |
 | D4 | Work writes in a git worktree, merged after the run verdict | Test judges a clean diff, and the user's tree is untouched until PASS |
-| D5 | 3 tries per task, then Lead asks | Simple; evo can tune it later |
-| D6 | Every run is recorded; evo analyses after any FAIL, BLOCKED or correction from the user, plus every 5th clean run | A full model review after every small run is costly and mostly noise |
-| D7 | Evo lives only in the private build; the release script strips it | The public build contains no evo code at all |
+| D5 | 3 tries per task, then Lead asks | Simple; can be tuned later |
 | D8 | `/js:exec` without a spec: Brain writes a 3-line micro-spec, one yes from the user | Small fixes stay quick but still get locked checks |
 | D9 | /js:read's root is Sonnet by default, Opus on `/js:read deep` | Depth costs only when asked for |
 | D10 | The local model is built but switched off until it matches Haiku on test jobs | A local option without trusting it blind |
@@ -593,7 +578,6 @@ Numbered so the code and the ledger can point to them.
 | 2 | /js:exec with lock, verdict and hooks | A planted fake test, a reverted fix, an empty evidence list and a made-up exit code all end as FAIL; a two-task run merges only through a run verdict (all covered by the self-tests). Live runs on a real Windows install have passed end to end: verified run verdicts and a clean merge on 0.4.3 to 0.4.7, with every role on Haiku from 0.4.5 (design-evolution.md, cycles 13 and 16). Everything after 0.4.7 is tested in CI only |
 | 3 | /js:read + dig | Every finding in a report has evidence; a planted bug is found; Haiku-only claims are labeled |
 | 4 | /js:install | Installing two clashing skills triggers exactly one question; the originals are unchanged |
-| 5 | /js:evo (private build) | A failed run produces a proposal with evidence; nothing changes until GO |
 | 6 | Read cache (9.5), built: self-tests cover it | A second read of an unchanged file returns "unchanged since step N"; a changed file is read normally; evidence is never served from the cache |
 | 7 | Cut views (9.5), on by default | Every test a runner marks as failing, and every error the rules know, survives output made to hide it (self-tested); the view says the cause can still be missing; full runs with a scripted model finish with it on and cost less than with it off (`tools/bench`). Still to do: the same on a real install with a real weak model |
 | 8 | /js:doctor (4.6) | Health lines match the machine; models, trust, Auto-Adapt and home settings round-trip per project over global; init refuses an untrusted folder; a guarded preference is refused; the offer fires on the 3rd run and not again inside 10; an unseen recap comes first in `cupid state next` |

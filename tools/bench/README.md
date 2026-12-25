@@ -3,8 +3,8 @@
 Runs whole Cupid.js runs through the real Claude Code with a scripted model on localhost, and prices every request. It answers one question: does a change make a finished run cheaper? No paid call, no sign-in, no real key.
 
 ```
-python3 tools/bench/matrix.py <new folder> old=<plugin folder> new=public/js "off=public/js|compress off"
-python3 tools/bench/bench.py run public/js <new folder> --tasks T1,T2 --fails T1:1 --size large --log 3000
+python3 tools/bench/matrix.py <new folder> old=<plugin folder> new=src "off=src|compress off"
+python3 tools/bench/bench.py run src <new folder> --tasks T1,T2 --fails T1:1 --size large --log 3000
 python3 tools/bench/bench.py report --kinds --models lead=opus <folder>
 ```
 

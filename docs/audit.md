@@ -52,7 +52,6 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | /js:install: quarantine, look, adopt | tested, not walked | Fixes061Tests, Stage5Tests | no |
 | /js:doctor: health, models, settings | tested directly | DoctorTests, DoctorLookTests | 0.5.1 (terminal) |
 | /js:doctor pane | tested directly, with a stand-in for Claude Code | DoctorPaneTests, tools/doctor_pane_test.mjs | drawn on 0.5.1; its buttons never seen on a real screen |
-| /js:evo (private build) | fixed in 0.7.3 (nothing said an analysis was due) and 0.8.0 (a run Test blocked counted as clean) | LearningReachesTheRunTests, features.py | no real analysis yet |
 
 ## The run's proof
 
@@ -85,7 +84,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | main-edit, role-scope, folders (edit tools) | tested directly | HookTests, AdversarialTests, Review4Tests |
 | Bash guard on the helper's files | tested directly (best effort; the threat model lists what gets through) | BashBypassTests, Review4Tests |
 | SubagentStop: verdict re-check, tokens | tested directly | HookTests, LiveRunFixTests, TokenAndSandboxTests |
-| SessionEnd: Lead's tokens (and evo in the private build) | tested directly | HookTests, LiveRunFixTests, EvoTidyReleaseTests |
+| SessionEnd: Lead's tokens | tested directly | HookTests, LiveRunFixTests, TidyTests |
 | UserPromptSubmit: keeps the user's messages | tested directly | ApprovalLifecycleTests |
 
 ## Planning and size
@@ -134,7 +133,7 @@ Every shipped feature, end to end. Asked for after win-picker failed twice and c
 | Trusted folders, home move, workspace | tested directly | HomeMoveTests, DoctorTests |
 | Auto-update setting | tested directly; a real update arriving never seen | AutoUpdateTests |
 | Claude Code sandbox (opt-in) | tested directly that it's required when on; never tried on WSL2 | TokenAndSandboxTests |
-| `cupid tidy` | tested directly | EvoTidyReleaseTests |
+| `cupid tidy` | tested directly | TidyTests |
 | `cupid state migrate` | tested directly | Round3Tests |
 
 ## Unfinished
@@ -184,7 +183,7 @@ Each lesson in the project's lessons file, checked against this release: **enfor
 | Test every loosening with an attack; don't trust an editable field; a missing seal isn't a new run; beware the easy fix; never write over a file you couldn't read | enforced | seal, sealed judging mode, `update_json` refusing unreadable files, `PYTHONPYCACHEPREFIX`; threat model |
 | Say what isn't covered | in the threat model | docs/threat-model.md |
 | Green on Linux isn't proof for the PC | enforced in part | CI on Windows and Linux; Git Bash, encoding and locks still only seen on the PC |
-| Test delivery, not storage | enforced for preferences and evo | LearningReachesTheRunTests, features.py |
+| Test delivery, not storage | enforced for preferences | LearningReachesTheRunTests, features.py |
 | Turn each real failure into a replay | process | replays folder |
 
 Not covered, ranked by how much each would hurt a run on a small model:
