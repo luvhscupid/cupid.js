@@ -260,7 +260,9 @@ YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm co
           "iya iyaa iyap yoi boleh setuju lanjut lanjutkan gas gass sip siap betul benar bener mantap acc 👍 ✅ 👌".split())
 DO_IT = set("go ship merge build start continue execute run ya jalan jalankan fine".split())  # a yes only as an order: "merge it", not "the merge"
 NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
-         "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
+         "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan "
+         "jgn jgnlah jngn jangn janganlah gk kagak kaga ogah gausah gajadi gakjadi nggakjadi gjd batalin batalkan dibatalin cancelin cancelled canceled hentikan berhenti stopin "
+         "tahan tunda tundain ditunda tunggu tungguin sabar abort halt nvm nevermind 👎 ❌ ✋".split())
 PLAIN = set("please just js lets let us oh well and it this that them all with me i am for so now then on up to do looks sounds look good great perfect nice cool "
             "ahead bangun both two three four points love happy anyway keep one more time again whole thing everything the a an plan app my your u you is are thanks thank thx "
             "its thats im ill right correct lol haha hehe sir can building want finish spend works work really awesome amazing excellent clean of course pls "
@@ -268,7 +270,7 @@ PLAIN = set("please just js lets let us oh well and it this that them all with m
 OTHER = set("back over undo redo restart retry revert change different use show see look think check first add remove rename replace drop leave explain "
             "make fix forget quit pause delete edit skip try move swap turn put should instead also "
             "why what how which when who read again nothing wrong broken bug bad mahal expensive ulang ubah ganti hapus bikin buat perbaiki lupakan kembali lihat pikir kenapa".split())
-LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
+LATER = set("later tomorrow tonight soon nanti nnti besok bsk lusa ntar entar bentar sebentar".split())
 
 
 def reads_as(text: str) -> str:
@@ -277,7 +279,7 @@ def reads_as(text: str) -> str:
     remark, "ok later", "go back" and "yes, make it blue" are not a yes."""
     body = re.sub(r"[\"'`“”‘’]", "", text.lower())
     if "?" in body:
-        return "unclear"
+        return "no" if re.search(r"\b(wait|dont|do not|not yet|stop|cancel|jangan|jgn|tunggu|batal\w*)\b", body) else "unclear"
     body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|(?:\bbut )?\bno (?:changes?|rush|problem)\b|\bdont change anything\b|[^,;.!\n]*\bcan change later\b"
                   "|\\b(?:tell|ping|text|let) me (?:know )?when\\b[^,;.!\n]*|[\U0001F3FB-\U0001F3FF]", " ", body)
     clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n–—()]|\s-+\s|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
@@ -292,11 +294,11 @@ def reads_as(text: str) -> str:
         if c[0] in ("the", "it", "this", "that", "so") or c[-1] in ("i", "the", "a", "an", "to", "so"):  # "the merge", "ok so"
             return False
         return c[0] in YES or c[0] in DO_IT or c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"], ["of", "course"]) or len(c) <= 3 and any(w in YES for w in c)
-    if any(w in NO for w in words):
-        return "no" if not any(map(agrees, clauses)) else "unclear"
+    if any(w in NO for w in words):  # also next to a yes, and it takes back one they gave before: "ya batalin aja"
+        return "no"
     for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"
         if any(w in LATER for w in c) and (agrees(c) or len(c) < 4):
-            return "unclear"
+            return "no"
     if re.search(r"\b(but|tapi)\b", body) and not any(w in LATER for w in clauses[-1]):
         return "unclear"  # "yes but rename it first" asks for something else
     said = next((n for n, c in enumerate(clauses) if agrees(c)), None)
@@ -308,13 +310,21 @@ def reads_as(text: str) -> str:
     return "yes"
 
 
-def user_said_yes(root: Path, asked_at: float) -> bool:
-    """The newest message since the question that says anything decisive is a yes, and nothing after it takes it back."""
-    verdict = ""
+def their_yes(root: Path, asked_at: float) -> str:
+    """The user's own yes since the question, or empty: a no after it takes it back. More than one: all of them, the newest first."""
+    yes: list[str] = []
     for text in said_since(root, asked_at):
         reading = reads_as(text)
-        if reading == "no" or (reading == "unclear" and re.search(r"\b(wait|don'?t|do not|not yet|jangan|tunggu)\b", text, re.I)):
-            verdict = "no"
-        elif reading == "yes":
-            verdict = "yes"
-    return verdict == "yes"
+        yes = [] if reading == "no" else [text, *yes] if reading == "yes" else yes
+    return "\n".join(yes)
+
+
+def user_said_yes(root: Path, asked_at: float) -> bool:
+    return bool(their_yes(root, asked_at))
+
+
+def limit_in(text: str) -> tuple[float, bool] | None:
+    """The limit in the user's words, "up to $3" or "stop at 3 dollars", and whether it's on top of what's used ("up to $2 more")."""
+    found = re.search(r"\b(?:up to|at most|max(?:imum|imal)?|limit|stop (?:at|when|after)|sampai|maks(?:imal)?)\W{0,3}(?:it'?s |to |at )?"
+                      r"(?:(?:usd|\$) ?(\d+(?:[.,]\d{1,2})?)|(\d+(?:[.,]\d{1,2})?) ?(?:\$|usd|dollars?|bucks))( more| lagi| extra)?", text, re.I)
+    return (float((found[1] or found[2]).replace(",", ".")), bool(found[3])) if found else None

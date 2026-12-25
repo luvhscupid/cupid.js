@@ -1,6 +1,7 @@
 """The locked checks: written by Test, held in memory by the program, run by the program, never by a role."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -124,8 +125,8 @@ class Checks:
                 compile(text, name, "exec") if name.endswith(".py") else None
             except SyntaxError as e:
                 bad.append(f"{name} isn't valid Python: {e}")
-        if core in self.ids and plan["kind"] != "library" and plan["start"] and not re.search(
-                r"drive\.(start|run)\(", self.files[f"{core}.py"].decode("utf-8", "replace")):
+        if core in self.ids and plan["kind"] != "library" and plan["start"] and not starts_the_app(
+                self.files[f"{core}.py"].decode("utf-8", "replace")):
             bad.append(f"{core} is the core use, so {core}.py has to use the app for real: drive.start() or drive.run()")
         return bad
 
@@ -180,6 +181,15 @@ class Checks:
         text = log.read_text(encoding="utf-8", errors="replace") + ("" if in_time else f"\nstopped after {SECONDS} s")
         return {"ok": in_time and p.returncode == 0, "log": str(log),
                 "tail": (f"(started {how}) " if how != "normal" else "") + "\n".join(text.strip().splitlines()[-60:])}
+
+
+def starts_the_app(code: str) -> bool:
+    """It really calls drive.start() or drive.run(). The words in a comment or a text start nothing."""
+    try:
+        calls = [n.func for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Call)]
+    except (SyntaxError, ValueError):
+        return False
+    return any(isinstance(f, ast.Attribute) and f.attr in ("start", "run") and isinstance(f.value, ast.Name) and f.value.id == "drive" for f in calls)
 
 
 def run_command(cmd: str, cwd: Path, log: Path, tick) -> dict:

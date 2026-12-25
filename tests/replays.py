@@ -382,6 +382,72 @@ def a_repair_that_breaks_things_doesnt_lose_the_good_version():
     p.landed()
 
 
+@covers()
+def a_review_may_name_files_by_their_full_path():
+    for way in ("back", "forward", "case", "bash"):
+        p = Project(1, "review_names_full_paths")
+        p.env["FAKE_READ"] = way
+        p.planned()
+        p.go()
+        p.landed()
+        assert len(p.calls("review")) == 1, f"the review was paid for twice: {way}"
+    for way in ("elsewhere", "made up"):
+        p = Project(1, "review_names_full_paths")
+        p.env["FAKE_READ"] = way
+        p.planned()
+        p.go()
+        p.not_landed("without reading")
+
+
+@covers()
+def the_core_check_really_starts_the_app():
+    p = Project(1, "the_core_check_only_names_the_start", kind="cli", start="python3 src/main.py")
+    p.planned()
+    assert "has to use the app for real" in p.out and len(p.calls("test")) == 2, "a start in a comment was enough"
+
+
+@covers()
+def a_limit_counts_from_the_yes_alone():
+    def limit(*said, cap="3.5"):
+        p = Project(1)
+        p.cupid("set", "cap_usd", cap)
+        p.planned()
+        for text in said:
+            p.says(text)
+        p.cupid("go")
+        p.landed()
+        return p.record()["limit"]
+    assert limit("I can't go up to $20", "yes, up to $3") == 3
+    assert limit("up to $20 would be too much for me", "yes") == 3.5
+    assert limit("ok, stop at $1") == 1
+    assert limit("yes, up to $3", "yes go") == 3, "a second yes forgot the amount in the first"
+    assert limit("yes, up to $3", "no wait", "yes") == 3.5
+    assert limit("yes, up to 5 dollars") == 5
+    p = Project(1, "claude_code_fails").planned()  # with --fix too
+    p.go()
+    p.env["FAKE_SLIP"] = "none"
+    p.go("--fix", yes="write it in small pieces, up to $5")
+    p.landed()
+    assert p.record()["limit"] == 5
+    p = Project(3)  # the question named an amount: a setting changed after it doesn't
+    p.cupid("set", "cap_usd", "0.25")
+    p.env["FAKE_COST"] = "0.1"
+    p.planned()
+    p.go()
+    assert "up to $0.25 more" in p.out, p.out
+    p.cupid("set", "cap_usd", "50")
+    p.go(yes="yes")
+    assert p.record()["limit"] == 0.5, p.record()["limit"]
+
+
+@covers()
+def a_plan_that_never_held_up_can_be_asked_for_again():
+    p = Project(1, "brain_never_gets_it_right")
+    assert "couldn't get a plan" in p.cupid("plan", stdin="make parts")
+    p.cupid("plan", "--change", stdin="and small ones")
+    assert "Your yes covers" in p.out, p.out
+
+
 @covers("review_without_reading")
 def a_review_has_to_read():
     p = Project(1, "review_reads_nothing").planned()
@@ -1201,6 +1267,13 @@ def what_counts_as_a_yes():
                  "yes, the button should be blue", "yes - make it blue", "yes (with a bigger font)", "yes and add dark mode", "yes, can you give it a dark theme",
                  "yes, only the first task", "make it blue, yes", "iya, bikin biru", "do it again", "so ok", "yes, start over", "go back"):
         assert reads_as(text) != "yes", f"read as a yes: {text}"
+    for text in ("ya batalin aja", "ya jgn dulu", "oke gajadi", "oke tunda dulu", "ok jgn", "iya tapi gk usah dulu", "bentar dulu", "nggak jadi", "wait, is that safe?",
+                 "ok later", "no wait, don't merge", "ya ga jadi deh", "nvm", "ok cancel"):
+        assert reads_as(text) == "no", f"doesn't take back a yes: {text}"
+        p = Project(1).planned()
+        p.says("yes, build it")
+        p.go(yes=text)
+        p.not_landed("hasn't said a plain yes")
     p = Project(1).planned()
     p.go(yes="yes, make it blue")
     p.not_landed("hasn't said a plain yes")

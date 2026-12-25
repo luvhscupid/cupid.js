@@ -14,7 +14,7 @@ import screen
 from checks import Checks
 from plan import LIST, START_FILE, TEXT, form, tracked_files
 from run import TRIES, Run, alive, listed, new_run
-from store import PLUGIN, WINDOWS, Stop, load_record, remove_tree, said_since, user_said_yes, write_json, write_text
+from store import PLUGIN, WINDOWS, Stop, cap, load_record, remove_tree, said_since, user_said_yes, write_json, write_text
 
 TRY_ANSWER = form({"criteria": {"type": "array", "items": form({"id": TEXT, "text": TEXT})}, "not_tested": LIST})
 LEFT_OUT = (".git", ".cupid", "__pycache__")
@@ -53,7 +53,7 @@ def cmd_try(root: Path, words: str, window: str, url: str, start: str, again: bo
             _write_checks(run, words)
         return _try(run)
     except Stop as s:
-        run.save(**({"out_of_money": time.time()} if s.kind == "money" and s.ask else {}))
+        run.save(**({"out_of_money": time.time(), "offer": cap(run.root)} if s.kind == "money" and s.ask else {}))
         raise
     except Exception as e:  # a fault in Cupid.js itself, said plainly
         write_text(run.folder / "crash.txt", traceback.format_exc())

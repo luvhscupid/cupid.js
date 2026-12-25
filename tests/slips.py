@@ -414,3 +414,29 @@ def brain_is_sloppy_then_brief(turn, prompt, cwd, plan, right):
     if turn["role"] == "brain":
         return {"summary": "makes the part, also from an empty file"}
     return test_finds_a_gap(turn, prompt, cwd, plan, right)
+
+
+def review_names_full_paths(turn, prompt, cwd, plan, right):
+    """As Claude Code's own Read tool wants them on Windows. FAKE_READ says how Test writes the path."""
+    if turn["role"] == "review":
+        full = str(cwd / "src" / "p1.py")
+        full = full if WINDOWS else "E:" + full
+        slash, drive = full.replace("\\", "/"), full[0].lower()
+        ways = {"back": slash.replace("/", "\\"), "forward": slash, "case": slash.replace("/", "\\").swapcase() + ":12-40",
+                "bash": f"/{drive}{slash[2:]}", "elsewhere": "E:\\somewhere else\\src\\p1.py", "made up": str(cwd / "src" / "nothing.py")}
+        return {"faults": [], "extra_code": [], "look": [], "not_tested": [], "read": [ways[os.environ["FAKE_READ"]]]}
+
+
+def the_core_check_only_names_the_start(turn, prompt, cwd, plan, right):
+    if turn["role"] == "test":
+        really = "" if turn["n"] == 1 else "drive.run()\n"
+        write_checks(cwd, plan, body=f"import drive\n# drive.start() would open it\nprint('drive.run() is not needed')\n{really}")
+        return {"status": "written", "gaps": []}
+
+
+def brain_never_gets_it_right(turn, prompt, cwd, plan, right):
+    if turn["role"] == "brain" and turn["n"] <= 3:
+        return {**plan, "files": []}
+    if turn["role"] == "brain":
+        assert "make parts" in prompt, "what the user wanted in the first place is gone"
+        return {"files": plan["files"]} if "only the parts" in prompt else None

@@ -21,8 +21,8 @@ import tools
 from checks import Checks, run_command
 from plan import PART, SCHEMA, allowed, has_code, machine, plan_hash, problems, show, skills_here, tidy, tracked_files
 from roles import CHECKS_ANSWER, REPAIR_ANSWER, REVIEW_ANSWER, WORK_ANSWER, Team
-from store import (PLUGIN, YES, WINDOWS, Stop, cap, cupid_dir, git, git_ok, head, identity, load_record, remove_tree, save_record,
-                   said_since, settings, user_said_yes, write_json, write_text)
+from store import (PLUGIN, YES, WINDOWS, Stop, cap, cupid_dir, git, git_ok, head, identity, load_record, reads_as, remove_tree, save_record,
+                   limit_in, said_since, settings, their_yes, user_said_yes, write_json, write_text)
 
 TRIES = 3   # per task, and rounds for the whole run
 CMD_START = ("The start file is a .cmd: begin with `@echo off` and `cd /d \"%~dp0\"`. Start a window app with `start \"\" pythonw app.py` (or "
@@ -117,9 +117,11 @@ class Run:
         if change:
             ask = f"{facts}\nThe current plan:\n{json.dumps(self.plan, indent=1)}\n\nWhat has to change, from Lead:\n{words}\n" \
                   "Give only the parts of the form that change, each one whole. What you leave out stays as it is."
+        if change and not self.plan:  # the first one never held up, so there's nothing to change
+            ask = f"{facts}\nWhat the user wants, from Lead:\n{self.rec.get('words', '')}\nAnd since then:\n{words}\n"
         session, tested, gaps = "", "", []
         for again in range(2):
-            session = self._brain(ask, session, change or again > 0)
+            session = self._brain(ask, session, bool(self.plan) and (change or again > 0))
             gaps, tested = self._write_checks(change or again > 0, tested)
             if not gaps:
                 break
@@ -535,6 +537,17 @@ class Run:
         changed = git(self.wt, "diff", "--name-only", self._base(commit), commit).splitlines()
         return [f for f in changed if f != ".gitignore" and not allowed(f, self.plan)]
 
+    def _really_read(self, said: list[str], tree: Path) -> bool:
+        """Whether Test names a file that's really there: by its path in the project or a full one, as this system or Git Bash
+        writes it (E:\\x\\a.py, /e/x/a.py), with or without a line. A full path has to lie in this run's folder."""
+        there = {f.lower() for f in tracked_files(tree)}
+        run = f"/.cupid/runs/{self.rec['run']}/".lower()
+        for name in said:
+            name = re.sub(r"(?:[:#]L?\d[\dL:,-]*|\s+\(.*\)|,?\s+lines?\b.*)+$", "", name.strip(" `\"'")).replace("\\", "/").lower()
+            if name.removeprefix("./") in there or run in name and (name.endswith("/out/change.diff") or any(name.endswith("/" + f) for f in there)):
+                return True
+        return False
+
     def _review(self, commit: str) -> dict:
         """A fresh Test looks for what the checks can't see, in a copy nothing is merged from."""
         code = git(self.wt, "rev-parse", f"{commit}^{{tree}}")  # the code itself: a reworded commit isn't new code
@@ -565,7 +578,7 @@ class Run:
                           "first look only what's still true now:\n- " + "\n- ".join(self._last_review()["not_tested"] or ["nothing"]))
             for again in range(2):
                 got, _ = self.team.ask("test", "review", ask, tree, REPAIR_ANSWER if earlier else REVIEW_ANSWER, "Read,Glob,Grep,Bash", commands=True)
-                if any((tree / f.split(":")[0]).is_file() for f in got["read"]):
+                if self._really_read(got["read"], tree):
                     break
                 ask += "\nName the files you really read, by their path."
             else:
@@ -726,11 +739,13 @@ def new_run(root: Path, words: str) -> dict:
     slug = "-".join(re.findall(r"[a-z0-9]+", words.lower())[:4]) or "run"
     (runs / f"{number:03d}-{slug}").mkdir()
     old = load_record(root)
-    rec = {"run": f"{number:03d}-{slug}", "root": str(root), "limit": cap(root), "spent": 0, "app": old.get("app"), "ever": old.get("ever", 0),
+    rec = {"run": f"{number:03d}-{slug}", "root": str(root), "words": words, "limit": cap(root), "offer": old.get("offer", 0), "spent": 0,
+           "app": old.get("app"), "ever": old.get("ever", 0),
            "open": old.get("open")}
     if old.get("run") and not (old.get("state") in ("done", "dropped") or old.get("state") == "tried" and old.get("passed")):
         # what's unfinished goes on under the same limit, also as a new plan or a new try
         rec.update(spent=old.get("spent", 0), sessions=old.get("sessions", {}), more=old.get("more", 0), out_of_money=old.get("out_of_money", 0))
+        rec["limit"] = round(cap(root) + rec["more"], 2)
         more_money(root, rec)
     return rec
 
@@ -738,8 +753,15 @@ def new_run(root: Path, words: str) -> dict:
 def more_money(root: Path, rec: dict) -> None:
     """Only the user's yes to that question raises the limit, once per question."""
     if rec.get("out_of_money") and user_said_yes(root, rec["out_of_money"]):
-        rec.update(more=round(rec.get("more", 0) + cap(root), 2), out_of_money=0)
-    rec["limit"] = round(cap(root) + rec.get("more", 0), 2)
+        offer = rec.get("offer") or cap(root)  # what the question named, whatever was set since
+        rec.update(more=round(rec.get("more", 0) + offer, 2), limit=round(rec["limit"] + offer, 2), out_of_money=0)
+
+
+def their_limit(root: Path, rec: dict, text: str) -> None:
+    """A limit in the user's own words counts, up or down. A setting alone never changes what they said yes to."""
+    if named := limit_in(text):
+        limit = round(named[0] + (rec.get("spent", 0) if named[1] else 0), 2)
+        rec.update(more=round(limit - cap(root), 2), limit=limit, out_of_money=0)
 
 
 def guarded(run: Run, work) -> str:
@@ -750,7 +772,7 @@ def guarded(run: Run, work) -> str:
         return work()
     except Stop as s:
         run.save(state="planned" if s.kind == "dirty" and not run.rec.get("locked") else "asking", kind=s.kind, question=s.ask, asked_at=time.time(), said=s.say,
-                 **({"out_of_money": time.time()} if s.kind == "money" and s.ask else {}))
+                 **({"out_of_money": time.time(), "offer": cap(run.root)} if s.kind == "money" and s.ask else {}))
         run.say(f"stopped: {s.say.splitlines()[0][:160]}")
         return s.say + (f"\nASK THE USER: {s.ask}" if s.ask else "")
     except Exception as e:  # a fault in Cupid.js itself: say so plainly, keep the details, leave the run where it can go on
@@ -773,7 +795,8 @@ def cmd_plan(root: Path, words: str, change: bool) -> str:
         if rec.get("state") == "asking" and rec.get("branch") and git(root, "rev-parse", "--verify", "-q", rec["branch"], check=False):
             print(f"(the unfinished run {rec['run']} is left alone; its code stays on the branch {rec['branch']})", flush=True)
         rec = new_run(root, words)
-    elif rec.get("out_of_money"):
+    else:
+        rec["limit"] = round(cap(root) + rec.get("more", 0), 2)  # the new plan names it, and waits for a yes of its own
         more_money(root, rec)
     run = Run(root, rec)
     text = guarded(run, lambda: run.make_plan(words, change))
@@ -800,32 +823,30 @@ def cmd_go(root: Path, fix: bool) -> str:
         if state != "asking" or not words:
             raise Stop("--fix sends the user's own answer to Work, and they haven't said anything since the question. Ask them first.")
         run.save(reply="\n".join(words))
-        # their yes to more work means new tries; the money cap stays
+        # their yes to more work means new tries; the money cap stays, unless they name another
+        their_limit(root, rec, next((w for w in reversed(words) if limit_in(w) and reads_as(w) != "no"), ""))
+        run.team.limit = rec["limit"]
         return guarded(run, lambda: run.build(fix="\n".join(words)))
     if state in ("planned", "asking") and not user_said_yes(root, rec["asked_at"]):
         said = said_since(root, rec["asked_at"])
-        if state == "asking" and said and re.findall(r"\w+", said[-1].lower())[:1] and re.findall(r"\w+", said[-1].lower())[0] in YES:
-            raise Stop("They began with a yes and asked for something more. Don't ask again: `cupid go --fix` hands all of it to Work. "
-                       "If it changes the plan itself: cupid plan --change.")
+        if state == "asking" and said and reads_as(said[-1]) != "no" and set(re.findall(r"\w+", said[-1].lower())[:1]) & YES:
+            raise Stop("They began with a yes and said something more. If they want to go on that way, don't ask again: `cupid go --fix` hands "
+                       "all of it to Work. If it changes the plan itself: cupid plan --change.")
         raise Stop("The user hasn't said a plain yes since the question"
                    + (f" \"{rec['question']}\"" if rec.get("question") else " about the plan") + ". Ask them, then run this again. "
                    "If they want something changed: cupid plan --change" + (" or cupid go --fix." if state == "asking" else "."))
+    if state == "asking" and rec["kind"] == "money":
+        more_money(root, rec)
     if state != "building":  # what stands next to a yes reaches Work too; a bare yes says nothing more
         rec["reply"] = "\n".join(w for w in said_since(root, rec["asked_at"]) if len(w.split()) > 3)
-    if state == "asking":  # a higher limit in the user's own yes counts; a setting alone never raises what they said yes to
-        most = max((float(n) for w in said_since(root, rec["asked_at"]) for n in re.findall(r"\bup to \$ ?(\d+(?:\.\d+)?)", w, re.I)), default=0)
-        if most > rec["limit"]:
-            rec["more"], rec["limit"], rec["out_of_money"] = round(most - cap(root), 2), most, 0
-            run.team.limit = most
+        their_limit(root, rec, their_yes(root, rec["asked_at"]))
+    run.team.limit = rec["limit"]
     if state == "asking" and rec["kind"] == "merge":
         rec["accepted"] = rec["points"]
     if state == "asking" and rec["kind"] == "strayed":
         run.put_aside()
     if state == "asking" and rec["kind"] == "tampered":
         return guarded(run, run.new_checks)
-    if state == "asking" and rec["kind"] == "money":
-        more_money(root, rec)
-        run.team.limit = rec["limit"]
     return guarded(run, run.build)
 
 
