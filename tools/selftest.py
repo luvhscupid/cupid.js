@@ -1307,7 +1307,7 @@ class BigRunTests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def test_which_searches_are_wide(self):
-        here = "E:\\Saint\\my proj"
+        here = "E:\\Work\\my proj"
         for cmd, wide in (
                 ("find /c/ -name 'python.exe' 2>/dev/null | head", ("C:\\", "python.exe")),
                 ("cd x && find /c/Users -iname \"*.ttf\"", ("C:\\Users", "*.ttf")),
@@ -1317,9 +1317,9 @@ class BigRunTests(unittest.TestCase):
                 ("where /r C:\\ node.exe", ("C:\\", "")),
                 ("powershell -c \"Get-ChildItem C:\\ -Recurse -Filter git.exe\"", ("C:\\", "git.exe")),
                 ("ls -R /d/games", ("D:\\games", "")),
-                ("find /e/Saint/ -name x.py", ("E:\\Saint", "x.py")),
+                ("find /e/Work/ -name x.py", ("E:\\Work", "x.py")),
                 ("find . -name '*.py'", None), ("find src -name x", None), ("ls /c/Users", None), ("dir C:\\", None),
-                ("find '/e/Saint/my proj/src' -name x", None), ("find /c/tools -maxdepth 2 -name x", None),
+                ("find '/e/Work/my proj/src' -name x", None), ("find /c/tools -maxdepth 2 -name x", None),
                 ("where python", None), ("where.exe python pythonw", None), ("echo find /c/", None), ("grep -rn find /c/x", None),
                 ("git log --format=%s | grep find", None), ("python find.py /c/x", None)):
             got = self.F.wide_search({"tool_name": "Bash", "tool_input": {"command": cmd}}, here)

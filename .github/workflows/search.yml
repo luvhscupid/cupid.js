@@ -2,10 +2,8 @@
 # needed. Only when something about them changes: building Codanna takes a few minutes.
 name: search
 on:
-  push:
-    branches: ["cupid/project-thread-5ih803"]
   pull_request:
-    paths: ["src/lib/cupid_big.py", "src/lib/cupid_find.py", "src/bin/cupid", "tools/search_check.py", ".github/workflows/search.yml"]
+    paths: ["src/lib/cupid_big.py", "src/lib/cupid_find.py", "src/lib/cupid_codanna.py", "src/bin/cupid", "tools/search_check.py", ".github/workflows/search.yml"]
 permissions:
   contents: read
 jobs:

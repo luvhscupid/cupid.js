@@ -903,7 +903,7 @@ Small repairs only, no new features: a much smaller Cupid.js is being designed a
 
 ## Cycle 47: big and long runs use their search tools by themselves (Dec 25, not released)
 **Trigger:** in big tasks and long runs Everything, Codanna and context-mode should be used without fail, so roles don't lose time on slow searches.
-- **What the runs showed.** In one real run 10 of 43 role reports said Codanna couldn't connect, while preflight said ok five times: it only looked for the program. (The connection itself was fixed in 0.8.3.) Lead's own file searches took seconds in all six sessions looked at; the roles' own steps aren't in those logs.
+- **What was wrong.** Preflight only looked for the program, so it said ok for a Codanna that couldn't connect, and the roles worked without it. (The connection itself was fixed in 0.8.3.)
 - **Ask, don't look.** Preflight asks Codanna a question and does an MCP handshake with context-mode. On a Node.js that's too old, context-mode starts and lists only its doctor, so the check is for `ctx_search`, not for an answer.
 - **The program answers, the role isn't told to.** A refusal with "use the other tool" costs a turn. The hook gives the answer with the refusal. context-mode refuses whole reads over 16 KB too, and of two refusals only one reason reaches the model, whichever hook ends first; `additionalContext` always arrives, so the map goes there.
 - **Rejected: Codanna in place of Grep.** On this repository its caller list missed 36 of 294 call sites (8 of 60 functions), and for a name its answer is longer than Grep's. Work would have changed a function and missed a caller. Roles are now told the opposite: Grep for the name too.
