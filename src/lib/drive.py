@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -74,11 +75,17 @@ def run(*args, input="", within=60):
     elif command and not Path(command[0]).is_absolute() and (TREE / command[0]).is_file():
         command[0] = str(TREE / command[0])
     try:
-        r = subprocess.run([*command, *map(str, args)], input=input.encode("utf-8"), capture_output=True, timeout=within)
+        # into files: something the tool leaves running would hold a pipe open, and a right tool would look as if it never ends
+        with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            given.write(input.encode("utf-8"))
+            given.seek(0)
+            code = subprocess.run([*command, *map(str, args)], stdin=given, stdout=out, stderr=err, timeout=within).returncode
+            out.seek(0), err.seek(0)
+            said, errors = out.read(), err.read()
     except FileNotFoundError:
         raise Wrong(f"{PLAN['start']} doesn't exist yet") from None
-    print(f"ran {PLAN['start']} {' '.join(map(str, args))}: exit {r.returncode}")
-    return SimpleNamespace(out=_text(r.stdout), err=_text(r.stderr), code=r.returncode)
+    print(f"ran {PLAN['start']} {' '.join(map(str, args))}: exit {code}")
+    return SimpleNamespace(out=_text(said), err=_text(errors), code=code)
 
 
 def start(within=15):

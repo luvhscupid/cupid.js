@@ -166,14 +166,17 @@ class Checks:
 
     def _one(self, c: str, how: str, tmp: Path, tree: Path, env: dict, out: Path, tick) -> dict:
         log, app = out / f"{c}{'' if how == 'normal' else '-' + how}.txt", uuid.uuid4().hex
+        fence = screen.Fence()
         with open(log, "wb") as f:
             p = subprocess.Popen([sys.executable, "-B", str(tmp / f"{c}.py")], cwd=tree, env={**env, "CUPID_START": how, "CUPID_APP": app},
                                  stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
+            fence.around(p)
             try:
                 in_time = wait_for(p, SECONDS, tick)
             finally:  # a check that's cut off can't close the app it started
                 left = out / f"{app}.pids"  # only on Windows
                 screen.kill(screen.processes_of(app, set(map(int, left.read_text().split())) if left.is_file() else set()))
+                fence.clear()
         text = log.read_text(encoding="utf-8", errors="replace") + ("" if in_time else f"\nstopped after {SECONDS} s")
         return {"ok": in_time and p.returncode == 0, "log": str(log),
                 "tail": (f"(started {how}) " if how != "normal" else "") + "\n".join(text.strip().splitlines()[-60:])}
@@ -191,9 +194,14 @@ def run_command(cmd: str, cwd: Path, log: Path, tick) -> dict:
         if not bash:
             raise Stop("I can't find Git Bash on this computer, and the plan's commands are run with it.")
         argv = [bash, "-c", cmd]
+    fence = screen.Fence()
     with open(log, "wb") as f:
         p = subprocess.Popen(argv, shell=isinstance(argv, str), cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
                              stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
-        in_time = wait_for(p, 900, tick)
+        fence.around(p)
+        try:
+            in_time = wait_for(p, 900, tick)
+        finally:
+            fence.clear()
     return {"ok": in_time and p.returncode == 0, "log": str(log),
             "tail": "\n".join(log.read_text(errors="replace").strip().splitlines()[-60:])}

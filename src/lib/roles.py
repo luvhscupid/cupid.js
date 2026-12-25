@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+import screen
 import tools
 from plan import LIST, TEXT, form, has_code
 from store import (FULL, LONGEST_ANSWER, PLUGIN, WINDOWS, Stop, cap, claude_home, held_back, model_for, one_answer, price)
@@ -45,7 +46,7 @@ def claude_binary() -> str:
 
 def environment() -> dict:
     """The user's own, minus an API key when they're signed in with their plan: `claude -p` would bill the key."""
-    env = {**os.environ, "CUPID_NESTED": "1", "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",
+    env = {**os.environ, "CUPID_NESTED": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",
            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(LONGEST_ANSWER), "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(FULL)}  # so one answer can't cost any amount
     if (claude_home() / ".credentials.json").is_file():
         env.pop("ANTHROPIC_API_KEY", None)
@@ -124,9 +125,11 @@ class Team:
             args[args.index("--max-budget-usd") + 1] = f"{budget:.3f}"
             self.rec["open"] = {"session": session or fresh, "model": model, "since": time.time(), "most": budget + one_answer(model)}
             self.save()  # if everything is killed now, the next command still counts this call
+            fence = screen.Fence()
             with open(out, "wb") as f, open(out.with_suffix(".err"), "wb") as err:
                 p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=f, stderr=err, env=environment(),
                                      start_new_session=not WINDOWS)
+                fence.around(p)
                 try:
                     p.stdin.write(prompt.encode("utf-8"))
                     p.stdin.close()
@@ -137,6 +140,8 @@ class Team:
                 except BaseException:
                     self._settle()
                     raise
+                finally:
+                    fence.clear()  # a server Work started to look at its app would answer the checks
             try:
                 got = json.loads(out.read_text(encoding="utf-8", errors="replace"))
             except ValueError:

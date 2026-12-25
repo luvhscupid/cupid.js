@@ -247,29 +247,34 @@ YES = set("yes y yep yeah yup yea ok okay oke okey sure approve approved lgtm co
 DO_IT = set("go ship merge build start continue execute run ya jalan jalankan fine".split())  # a yes only as an order: "merge it", not "the merge"
 NO = set("no nope nah not never stop wait cancel hold except instead unless without dont doesnt didnt isnt wont cant cannot "
          "shouldnt tidak tdk nggak ngga gak ga enggak engga jangan belum batal tunggu kecuali bukan 👎 ❌ ✋".split())
-BESIDES = set("ampun over button looks is the so hmm through me with explaining mahal".split())  # "ya ampun mahal", "go over it again", "start button in green"
+PLAIN = set("please just js lets let us oh well and it this that them all with me i am for so now then on up to do looks sounds look good great perfect nice cool "
+            "ahead bangun both two three four points love happy anyway keep one more time again whole thing everything the a an plan app my your u you is are thanks thank thx "
+            "aja saja deh dong sih kok kak bang bro man mate gapapa makasih usd dollar dollars $ + % : 🎉 🙏 🚀 😊 😀 🙂 ❤ 🔥 \ufe0f".split())
+OTHER = set("back over undo redo restart retry revert change different use show see look think check first add remove rename replace drop leave explain "
+            "why what how which when who read again nothing wrong broken bug bad mahal expensive ulang ubah ganti hapus kembali lihat pikir kenapa".split())
 LATER = set("later tomorrow tonight soon nanti besok lusa ntar entar".split())
 
 
 def reads_as(text: str) -> str:
     """'yes', 'no' or 'unclear' for one whole message. Careful on purpose: a wrong yes builds or merges something, a
     wrong 'unclear' costs one short question. "stop at $1" is a limit, not a no; "the hotkey can change later" is a
-    remark, "ok later" is not a yes."""
+    remark, "ok later" and "go back" are not a yes."""
     body = re.sub(r"[\"'`“”‘’]", "", text.lower())
     if "?" in body:
         return "unclear"
-    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|\bno (changes?|rush|problem)\b|\bdont change anything\b", " ", body)
+    body = re.sub(r"\bstop (at|when|if|after)\b|\bup to\b|\bno (changes?|rush|problem)\b|\bdont change anything\b|\bcan change later\b", " ", body)
     clauses = [re.findall(r"\w+|[^\w\s]", c) for c in re.split(r"[,;.!\n]|\b(?:and|then|but|tapi|lalu|terus)\b", body)]
     words = [w for c in clauses for w in c]
 
     def agrees(c: list[str]) -> bool:
-        """A yes stands at the start of what's said: "sure, go", not "I'm sure it's too expensive"."""
+        """A yes stands at the start of what's said, and nothing in the same breath asks for something else: "ok build it", not
+        "ok show me the plan", "go back" or "I'm sure it's too expensive". A word it doesn't know makes it no yes."""
         c = [w for w in c if w not in ("please", "just", "js", "lets", "oh", "well", "and")]
-        if c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"]):
-            return True
-        if len(c) > 2 and c[1] == "i" and not any(w in YES for w in c[2:]):  # "yes I saw it"
+        if not c or not all(w in YES or w in DO_IT or w in PLAIN or w.isdigit() for w in c) or "again" in c and any(w in DO_IT for w in c):
             return False
-        return bool(c) and ((c[0] in YES or c[0] in DO_IT) and (len(c) < 2 or c[1] not in BESIDES) or len(c) <= 3 and c[0] not in YES and any(w in YES for w in c))
+        if c[0] in ("the", "it", "this", "that", "what", "which") or c[-1] in ("i", "the", "a", "an", "to", "so"):  # "the merge", "ok so"
+            return False
+        return c[0] in YES or c[0] in DO_IT or c[:2] in (["looks", "good"], ["do", "it"], ["sounds", "good"]) or len(c) <= 3 and any(w in YES for w in c)
     if any(w in NO for w in words):
         return "no" if not any(map(agrees, clauses)) else "unclear"
     for c in clauses:  # the yes itself is put off: "ok later", or "yes" next to a bare "tomorrow"
@@ -277,6 +282,8 @@ def reads_as(text: str) -> str:
             return "unclear"
     if re.search(r"\b(but|tapi)\b", body) and not any(w in LATER for w in clauses[-1]):
         return "unclear"  # "yes but rename it first" asks for something else
+    if any(w in OTHER for c in clauses if not agrees(c) for w in c):
+        return "unclear"  # "yes, start over", "ok. let me think": a yes and something else
     return "yes" if any(map(agrees, clauses)) else "unclear"
 
 

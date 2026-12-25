@@ -864,6 +864,35 @@ def new_tries_dont_bring_new_money():
     assert len(p.calls()) == 4, p.out
 
 
+@covers("a_left_over_server_answers_for_new_code", "a_left_over_server_holds_the_check")
+def what_a_check_leaves_running_is_ended():
+    """Detached, with the output still open, and once without anything in its environment that could tell it's ours."""
+    port = 20000 + os.getpid() % 20000
+    server = f"""import http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self): self.send_response(200); self.end_headers(); self.wfile.write(open('says.txt', 'rb').read())
+    def log_message(self, *a): pass
+said = open('says.txt', 'rb').read()
+H.do_GET = lambda self: (self.send_response(200), self.end_headers(), self.wfile.write(said))
+http.server.HTTPServer(('127.0.0.1', {port}), H).serve_forever()
+"""
+    loose = "creationflags=8 | 512" if WINDOWS else "start_new_session=True"  # detached, in a group of its own
+    start = "import os, subprocess, sys\nsubprocess.Popen([sys.executable, 'server.py'], %s, env={k: v for k, v in os.environ.items() if k.upper() in " \
+            "('PATH', 'SYSTEMROOT')})\n" % loose
+    ask = f"""import urllib.request, time
+for _ in range(50):
+    try: got = urllib.request.urlopen('http://127.0.0.1:{port}').read(); break
+    except OSError: time.sleep(.2)
+print(got); assert got == b'right'
+"""
+    for tool, check in ((start + "print('up')", "import drive\ndrive.run(within=20)\n" + ask), ("print('up')", "import drive\n" + start + "drive.run()\n" + ask)):
+        p = tried({"count.py": tool, "server.py": server, "says.txt": "right"}, {"C1.py": check}, "--start", "python3 count.py")
+        assert "Tried by" in p.out, p.out
+        (p.root / "says.txt").write_text("broken")
+        p.cupid("try", "--again")
+        assert "isn't right yet" in p.out, "the old server answered for the new code"
+
+
 @covers("the_next_check_sees_the_last_ones_notes")
 def every_start_is_a_first_start():
     """The home folder, a folder the app made, one it deleted, and its temporary files."""
@@ -1064,6 +1093,7 @@ def a_remark_isnt_a_yes_and_lead_cant_write_one():
     p = Project(1).planned()
     for text in ("the start button should be green", "make the build button blue", "I'd like it to run on my phone", "the merge looks scary",
                  "please go over the second point again", "it has to start faster", "what I want is one that can execute macros", "start button in green please",
+                 "go back", "ok let me think", "yes, start over", "ok change the key", "run it again", "ok show me the plan", "retry",
                  "tampilannya jalan di hp juga", "ya ampun mahal", "I'm sure it's too expensive"):
         p.go(yes=text)
         assert "hasn't said a plain yes" in p.out, f"read as a yes: {text}"

@@ -24,6 +24,9 @@ if WINDOWS:
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.VkKeyScanW.restype = ctypes.c_short
@@ -330,6 +333,59 @@ def processes_of(app_id: str, known: set[int]) -> set[int]:
         before = len(known)
         known |= {pid for pid, parent in parents.items() if parent in known and pid}
     return known & set(parents)
+
+
+class Fence:
+    """Everything a command starts ends with it, also a server that cut itself loose. Otherwise yesterday's code goes on answering, and a
+    check passes for an app that's broken now. Windows: a job. Linux: what loses its parent is handed to us, so it's still below us."""
+
+    def __init__(self):
+        if WINDOWS:
+            self.job = kernel32.CreateJobObjectW(None, None)
+        else:
+            import ctypes
+            ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+            self.before = _below(os.getpid())
+
+    def around(self, p: subprocess.Popen) -> None:
+        if WINDOWS and self.job:
+            kernel32.AssignProcessToJobObject(self.job, int(p._handle))
+
+    def clear(self) -> None:
+        if WINDOWS:
+            if self.job:
+                kernel32.TerminateJobObject(self.job, 1)
+                kernel32.CloseHandle(self.job)
+                self.job = None
+            return
+        for _ in range(5):  # one that ends may have started another
+            left = _below(os.getpid()) - self.before
+            if not left:
+                return
+            kill(left)
+            for pid in left:
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except OSError:
+                    pass
+
+
+def _below(pid: int) -> set[int]:
+    """The living processes below this one (Linux)."""
+    children: dict[int, list[int]] = {}
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit():
+                state, parent = (p / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()[:2]
+                children.setdefault(int(parent), []).append(int(p.name) if state != "Z" else 0)
+        except (OSError, IndexError):
+            continue
+    found, todo = set(), [pid]
+    while todo:
+        new = [c for c in children.get(todo.pop(), []) if c]
+        found |= set(new)
+        todo += new
+    return found
 
 
 def born(pid: int) -> int:
