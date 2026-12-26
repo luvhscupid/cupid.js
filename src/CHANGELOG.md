@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (not released yet)
+## 1.1.0 (Dec 26, 2026)
 
 - Cupid checks your yes itself. It has to be something you typed after you saw that version of the plan; a yes Lead made up, an old one, or one inside an agent's report is refused.
 - After a restart, `cupid status` names the Work that was building, so the same one goes on.
@@ -9,7 +9,7 @@
 - `cupid stop --run <name>` closes any run, a read included.
 - Learned from CouncilFlow: a check that's stopped from outside cleans up after itself, Work looks for the same mistake in other places, and Test reads error messages, not only exit codes.
 
-## 1.0.0 (not released yet)
+## 1.0.0 (Dec 26, 2026)
 
 Cupid.js, written again from nothing. No code from 0.x is left.
 
