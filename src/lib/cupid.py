@@ -410,7 +410,7 @@ def check(run):
     for r in failed[:3]:
         print(f"--- {r['output']}\n{view(run.dir / r['output'], run.root, 900)}")
     print("; ".join(problems) if problems else "every check passed")
-    print(f"next: Test reviews the change (`git diff {run['base'][:10]}`), writes {run.rel}/reviews/"
+    print(f"next: Test reviews the change (`git diff {run['base_branch']}...HEAD`), writes {run.rel}/reviews/"
           f"{len(run['verdicts']) + 1}.md naming every criterion, then `cupid verdict pass` or `cupid verdict fail`")
 
 
