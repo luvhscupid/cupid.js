@@ -2,7 +2,7 @@
 
 For work on this repository. The plugin never loads this file.
 
-- `src/` is the plugin (name `js`). `src/skills/` holds the modes and abilities, `src/agents/` the roles, `src/lib/cupid.py` the helper, `src/hooks/hooks.json` the guard.
+- `src/` is the plugin (name `js`). `src/skills/` holds the modes and abilities, `src/agents/` the roles, `src/lib/cupid.py` the helper, `src/hooks/hooks.json` the three events the helper listens to: a tool call (the guard), the user's typing (the yes) and an agent starting (which Work is on the run).
 - It stands on four things, each with one job, so no two work on the same text: Codanna finds code (`src/lib/codanna.py`, over its command line), the compressor shortens commands a role runs through `cupid squeeze` and failed checks (`src/lib/squeeze.py`), context-mode takes the other output over 4 KB, and `src/skills/lean/` keeps the code small.
 - A squeezed view is never proof. Full outputs stay in the run folder, and verdicts use those.
 - Merging to `main` ships: the marketplace serves `src/` from there, and an install updates when `version` in `src/.claude-plugin/plugin.json` changes. Add the release to `src/CHANGELOG.md`.

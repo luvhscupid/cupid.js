@@ -49,10 +49,10 @@ Codanna is a separate program: follow [its install page](https://docs.codanna.sh
 
 ## Where things go
 
-Everything about a project's runs is in its `.cupid/` folder, which git ignores: one folder per run in `.cupid/log/`. The skill library is in `~/.cupid/`, shared by your projects. Nothing is written anywhere else, and removed skills go to `~/.cupid/bin/` instead of being deleted.
+Everything about a project's runs is in its `.cupid/` folder, which git ignores: one folder per run in `.cupid/log/`. The skill library is in `~/.cupid/`, shared by your projects. From the moment you're shown a plan until you say yes, Cupid also keeps what you type there, to check the yes against it; the same goes for later questions in that run, and it's removed after each yes and when the run ends. Nothing is written anywhere else, and removed skills go to `~/.cupid/bin/` instead of being deleted.
 
 ## What it can't promise
 
-The helper refuses a pass without recorded checks, a merge without a pass, and edits by the wrong role. It isn't a wall. An agent with a command line can still change files through it, and the helper records your yes as Lead quotes it, without being able to know you said it. Checks run on your computer as you, without a sandbox.
+The helper refuses a pass without recorded checks, a merge without a pass, and edits by the wrong role. It isn't a wall. An agent with a command line can still change files through it, and could forge a yes the same way: the helper checks Lead's quote against what you typed, which stops mistakes, not sabotage. Checks run on your computer as you, without a sandbox.
 
 “js” means “just”. [MIT licensed](LICENSE).

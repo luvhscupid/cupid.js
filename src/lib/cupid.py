@@ -26,6 +26,8 @@ BUILDING = ("building", "locked", "passed")  # code may change only in these sta
 TRIES = 3
 CHECK_TIMEOUT = int(os.environ.get("CUPID_CHECK_TIMEOUT", "300"))
 SQUEEZE_TIMEOUT = 570  # just under the longest a Bash call may take
+# How Claude Code opens a prompt that nobody typed: a helper's report, or another session's message
+NOT_THE_USER = ("task-notification", "cross-session-message", "agent-message", "teammate-message", "system-reminder")
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,48}")
 
 
@@ -54,6 +56,15 @@ def write_text(path, text):
 
 def write_json(path, data):
     write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def add_line(path, data):
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(data, ensure_ascii=False) + "\n")
+
+
+def read_lines(path):
+    return [json.loads(line) for line in read_text(path).splitlines()] if path.is_file() else []
 
 
 def sha(path):
@@ -110,6 +121,12 @@ def git_missing(root):
     return ""
 
 
+def ignored_files(root):
+    """What git ignores here, a whole ignored folder as one entry. Cupid's own folder and Python's caches don't count."""
+    out = git(root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    return [f for f in out.split("\0") if f and not f.startswith(".cupid/") and "__pycache__" not in f]
+
+
 def project_root():
     start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
     p = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True,
@@ -137,9 +154,11 @@ class Run:
         write_json(self.dir / "run.json", self.data)
         self.log(event)
 
-    def log(self, event):
-        with open(self.dir / "events.jsonl", "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps({"at": now(), "event": event, "stage": self["stage"]}, ensure_ascii=False) + "\n")
+    def log(self, event, **more):
+        add_line(self.dir / "events.jsonl", {"at": now(), "event": event, "stage": self["stage"], **more})
+
+    def events(self):
+        return read_lines(self.dir / "events.jsonl")
 
     @property
     def rel(self):
@@ -353,7 +372,7 @@ def lock_checks(run):
         if syntax.returncode:
             raise Refused(f"{name}.sh isn't valid bash: {syntax.stderr.strip()}")
     need_clean(run.root, "Commit or remove them first")
-    files, base = check_files(run), run["base"]
+    files, base, ignored = check_files(run), run["base"], ignored_files(run.root)
     moved = head(run.root) != base
     print("running the checks on the code as it was before this run:")
     if moved:
@@ -376,7 +395,7 @@ def lock_checks(run):
             problems.append(f"{name} is [keep], but it already fails before any work")
     if problems:
         raise Refused("the checks can't be locked:\n  - " + "\n  - ".join(problems))
-    run.save("checks locked", stage="locked", lock={"at": now(), "files": files})
+    run.save("checks locked", stage="locked", lock={"at": now(), "files": files, "ignored": ignored})
     print("locked. Read the outputs above once: each new check must fail because the feature is missing, "
           "not because the check is broken")
 
@@ -394,6 +413,7 @@ def check(run):
         raise Refused("nothing was committed since the run began")
     criteria, _, _ = load_plan(run)
     number = len(run["checks"]) + 1
+    ignored = [f for f in ignored_files(run.root) if f not in run["lock"].get("ignored", [])]
     results = run_checks(run, criteria, f"check-{number}")
     left = dirty(run.root)
     problems = [f"{n} failed" for n, r in results.items() if r["exit"] != 0]
@@ -403,13 +423,16 @@ def check(run):
         problems.append("the code was committed to while checking")
     run.lock_unchanged()
     record = {"number": number, "at": now(), "commit": commit, "lock": run["lock"]["at"], "results": results,
-              "problems": problems}
+              "problems": problems, "ignored": ignored}
     run.save(f"check {number}: " + ("; ".join(problems) or "all passed"), stage="locked",
              checks=run["checks"] + [record])
     failed = [r for r in results.values() if r["exit"] != 0]
     for r in failed[:3]:
         print(f"--- {r['output']}\n{view(run.dir / r['output'], run.root, 900)}")
     print("; ".join(problems) if problems else "every check passed")
+    if ignored:
+        print(f"new files git ignores, so they won't reach the user's branch: {', '.join(ignored[:8])}"
+              + (f" and {len(ignored) - 8} more" if len(ignored) > 8 else "") + ". Say in the review if a check needs one")
     print(f"next: Test reviews the change (`git diff {run['base_branch']}...HEAD`), writes {run.rel}/reviews/"
           f"{len(run['verdicts']) + 1}.md naming every criterion, then `cupid verdict pass` or `cupid verdict fail`")
 
@@ -522,8 +545,37 @@ def start(root, name, mode):
         print(f"before building, {git_missing(root)}. Settle this with the user when you show the plan")
 
 
+def said_file(run):
+    """What the user typed since they were shown this version of the plan, or since their last yes."""
+    return run.dir / "said.jsonl"
+
+
+def their_words(run, words):
+    """True when the user typed these words, False when that can't be known here. Refused when they didn't."""
+    def plain(text):  # only the words count, so a changed quote mark or line break doesn't matter
+        return f" {' '.join(re.findall(r'[^\W_]+', text.casefold())) or text.strip()} "
+    said = read_lines(said_file(run))
+    if any(plain(words) in plain(entry["text"]) for entry in said if "text" in entry):
+        return True
+    if any("from" in entry and entry["from"] not in NOT_THE_USER for entry in said):
+        return False
+    raise Refused(f"the user hasn't typed {words!r} since they were shown this. Ask them in a normal message, end your "
+                  "turn, and quote what they answer. An option picked on a question card doesn't count")
+
+
+def yes(run, words):
+    """The approvals with this one added. What was typed before it can't be used again."""
+    approval = {"at": now(), "words": words, "heard": their_words(run, words)}
+    said_file(run).unlink(missing_ok=True)
+    return run["approvals"] + [approval]
+
+
 def show_plan(run):
     criteria, tasks, skills = load_plan(run)
+    shown = sha(run.dir / "plan.md")
+    if run.data.get("shown") != shown:
+        said_file(run).unlink(missing_ok=True)
+        run.save("plan shown", shown=shown)
     print(f"the plan is complete: {len(criteria)} criteria, {len(tasks)} tasks")
     for name, info in criteria.items():
         print(f"  {name} [{info['kind']}] {info['text']}")
@@ -540,7 +592,10 @@ def show_plan(run):
 def approve(run, words):
     need_stage(run, "planning", "approved", *BUILDING)
     load_plan(run)
-    changes = {"plan_sha": sha(run.dir / "plan.md"), "approvals": run["approvals"] + [{"at": now(), "words": words}]}
+    plan = sha(run.dir / "plan.md")
+    if run.data.get("shown") != plan:
+        raise Refused("the user hasn't seen this version of the plan. Run `cupid plan`, show it to them and ask")
+    changes = {"plan_sha": plan, "approvals": yes(run, words)}
     if run["stage"] in BUILDING:  # a changed plan or check: everything is proven again
         changes.update(stage="building", lock=None, tries=run.fails() + TRIES)
     else:
@@ -594,6 +649,8 @@ def finish(run):
     set_active(root, "")
     print(f"done: every check passed and the work is on {base}. To undo: `git revert -m 1 {head(root)[:10]}`")
     criteria, _, _ = load_plan(run)
+    if not all(a.get("heard") for a in run["approvals"]):
+        print("tell the user: Cupid couldn't check here that they typed the yes themselves")
     for name, info in criteria.items():
         if info["kind"] == "manual":
             print(f"needs the user's own eyes: {name} {info['text']}")
@@ -601,24 +658,27 @@ def finish(run):
 
 
 def stop(run, why):
-    need_stage(run, "planning", "approved", *BUILDING)
+    need_stage(run, "reading", "planning", "approved", *BUILDING)
     was = run["stage"]
     if was in BUILDING:
         need_clean(run.root, "Work commits them first (`git commit -m wip`), so nothing is lost")
         run.on_branch()
         git(run.root, "checkout", "-q", run["base_branch"])
     run.save("stopped: " + why, stage="stopped", stopped_from=was)
-    set_active(run.root, "")
+    if active_id(run.root) == run.id:
+        set_active(run.root, "")
     print("stopped." + (f" The work so far is kept on {run['branch']}" if run["branch"] else ""))
     print(next_step(run))
     after_run(run)
 
 
 def resume(root, run_id):
-    current = active_id(root)
+    run, current = Run(root, run_id), active_id(root)
+    if run["mode"] == "read" and run["stage"] == "stopped":
+        run.save("resumed", stage="reading")
+        return print(next_step(run))
     if current and current != run_id and Run(root, current)["stage"] in BUILDING:
         raise Refused(f"{current} is still being built. Finish or stop it first")
-    run = Run(root, run_id)
     if run["stage"] in ("done", "reading"):
         raise Refused(f"{run_id} is {run['stage']}, there is nothing to resume")
     if run["stage"] == "stopped":
@@ -636,7 +696,7 @@ def more(run, words):
     if run.fails() < run["tries"]:
         raise Refused(f"{run['tries'] - run.fails()} tries are left")
     run.save("more tries: " + words, tries=run["tries"] + TRIES,
-             approvals=run["approvals"] + [{"at": now(), "words": words}])
+             approvals=yes(run, words))
     print(next_step(run))
 
 
@@ -646,6 +706,10 @@ def status(root):
         return
     run = active(root)
     print(f"{run.id}: {run['stage']}, {run.fails()} of {run['tries']} tries failed\nfolder: {run.rel}\n{next_step(run)}")
+    work = [e["agent"] for e in run.events() if e.get("role") == "work" and "agent" in e]
+    if work and run["stage"] in BUILDING:
+        print(f"Work is {work[-1]}: continue it with SendMessage. If it can't be reached, start one new js:work and give it "
+              "the run folder, the commits so far (`git log`) and the last review")
 
 
 def runs(root):
@@ -771,13 +835,19 @@ def evo(args):
 
 
 def after_run(run):
+    said_file(run).unlink(missing_ok=True)
+    notes = [e["event"] for e in run.events() if e["event"].startswith("note: ")]
+    if notes:
+        print("what went wrong along the way, for the user, each with what you suggest:")
+    for note in notes:
+        print(f"  {note[6:]}")
     if evo_on():
         print(f"evo: now load the js:evo skill for {run.rel}")
 
 
 # ---------------------------------------------------------------- the hook
 
-LEAD_ONLY = {"start", "approve", "go", "finish", "stop", "resume", "more"}
+LEAD_ONLY = {"start", "approve", "go", "finish", "stop", "resume", "more", "note"}
 TEST_ONLY = {"lock", "check", "verdict"}
 # `cupid <word>` where a command starts, or after a program that runs it: not in a sentence, such as a commit message
 PLACE = r"""(?:"[^"\n]*[/\\]|'[^'\n]*[/\\]|[^\s"']*[/\\]|["'])?"""
@@ -801,11 +871,14 @@ def strings(value):
     return [text for item in inner for text in strings(item)]
 
 
+def role_of(event):
+    agent = event.get("agent_type", "") if event.get("agent_id") else ""
+    return agent[3:] if agent.startswith("js:") else "other" if event.get("agent_id") else "lead"
+
+
 def judge_call(event, root):
     """Return why this tool call is refused, or None."""
-    tool, given = event.get("tool_name", ""), event.get("tool_input") or {}
-    agent = event.get("agent_type", "") if event.get("agent_id") else ""
-    role = agent[3:] if agent.startswith("js:") else ("other" if event.get("agent_id") else "lead")
+    tool, given, role = event.get("tool_name", ""), event.get("tool_input") or {}, role_of(event)
     if tool in ("Bash", "PowerShell") or "__ctx_" in tool:  # context-mode can run commands too
         said = "\n".join(strings(given))
         for word, what in CUPID_CALL.findall(said):
@@ -821,7 +894,7 @@ def judge_call(event, root):
     log = inside(path, root / ".cupid" / "log")
     parts = log.parts if log else ()
     if inside(path, root / ".cupid") is not None:
-        if parts[1:2] in (("run.json",), ("events.jsonl",), ("evidence",)) or path == root / ".cupid" / "active":
+        if parts[1:2] in (("run.json",), ("events.jsonl",), ("said.jsonl",), ("evidence",)) or path == root / ".cupid" / "active":
             return "only the cupid helper writes this file"
         if role == "work":
             return "Work writes the project's code, never Cupid's files. Put notes in your reply"
@@ -845,12 +918,34 @@ def judge_call(event, root):
     return None
 
 
+def hear(run, prompt):
+    """Keep what the user typed while a yes may follow, so `cupid approve` can check Lead's quote."""
+    if not run.data.get("shown"):
+        return
+    typed = re.sub(r"<pasted_content\b.*?</pasted_content[^>]*>", "", prompt, flags=re.S).strip()
+    tag = re.match(r"<([a-z][\w-]*)[\s>]", typed)  # not typed, or typed text that can't be told apart from it
+    if typed:
+        add_line(said_file(run), {"at": now(), **({"from": tag[1]} if tag else {"text": typed})})
+
+
 def hook():
+    """One door for every event in hooks.json. It prints only to refuse a tool call."""
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        why = judge_call(event, project_root())
+        kind, root = event.get("hook_event_name", "PreToolUse"), project_root()
+        why = judge_call(event, root) if kind == "PreToolUse" else None
     except (ValueError, OSError, Refused):
         return  # never block someone's editing because Cupid itself has a problem
+    try:
+        run = Run(root, active_id(root)) if active_id(root) else None
+        if run and kind == "UserPromptSubmit":
+            hear(run, event.get("prompt") or "")
+        elif run and kind == "SubagentStart":
+            run.log(f"{role_of(event)} started or continued", role=role_of(event), agent=event.get("agent_id"))
+        elif run and why:
+            run.log(f"refused {event.get('tool_name')}: {why}", role=role_of(event))
+    except (ValueError, OSError, Refused):
+        pass  # a lost line in the log must not undo the refusal
     if why:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": "Cupid: " + why}}))
@@ -883,7 +978,11 @@ def parser():
     add("verdict", "record the judgement (Test)").add_argument("result", choices=["pass", "fail"])
     add("more", f"allow {TRIES} more tries on the user's yes (Lead)").add_argument("words", type=words)
     add("finish", "bring passed work to the user's branch, or close a read (Lead)").add_argument("run", nargs="?")
-    add("stop", "stop the run and keep its work (Lead)").add_argument("words", type=words)
+    for name, text in (("stop", "stop a run and keep its work (Lead)"),
+                       ("note", "write down what went wrong, for the end of the run (Lead)")):
+        c = add(name, text)
+        c.add_argument("words", type=words)
+        c.add_argument("--run", help="a run that isn't the active one, such as a read")
     add("resume", "pick up a stopped or saved run (Lead)").add_argument("run")
     add("tools", "what Cupid stands on, and what is missing")
     add("codanna", "the code finder, started by Claude Code")
@@ -904,7 +1003,7 @@ def parser():
     e.add_argument("number", nargs="?", type=int)
     for flag in ("--title", "--why", "--fix"):
         e.add_argument(flag)
-    add("hook", "called by Claude Code before a tool runs")
+    add("hook", "called by Claude Code, for the events in hooks.json")
     return p
 
 
@@ -912,6 +1011,7 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     args = parser().parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a stopped check still cleans up after itself
     if args.command == "hook":
         return hook()
     if args.command == "evo":
@@ -937,7 +1037,7 @@ def main(argv=None):
         return runs(root)
     if args.command == "resume":
         return resume(root, args.run)
-    run = Run(root, args.run) if args.command == "finish" and args.run else active(root)
+    run = Run(root, args.run) if getattr(args, "run", None) else active(root)
     try:
         return act(run, args)
     except Refused as no:
@@ -946,6 +1046,8 @@ def main(argv=None):
 
 
 def act(run, args):
+    if args.command == "note":
+        return run.log("note: " + args.words)
     if args.command in ("approve", "more", "stop"):
         return {"approve": approve, "more": more, "stop": stop}[args.command](run, args.words)
     if args.command == "verdict":

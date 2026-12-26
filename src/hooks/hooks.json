@@ -1,5 +1,5 @@
 {
-  "description": "Keeps each role to its own files, and keeps Test's commands for Test.",
+  "description": "Keeps each role to its own files and commands, hears the user's yes, and remembers which Work is on the run.",
   "hooks": {
     "PreToolUse": [
       {
@@ -12,6 +12,17 @@
       },
       {
         "matcher": "PowerShell|mcp__.*__ctx_.*",
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "matcher": "^js:",
         "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
       }
     ]

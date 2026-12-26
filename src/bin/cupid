@@ -9,8 +9,9 @@ if command -v cygpath >/dev/null 2>&1; then
 fi
 for py in python3 python "py -3"; do
   # $py is unquoted on purpose: "py -3" is two words. The Windows Store's fake python3 fails this test.
-  if $py -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
-    exec $py "$here/../lib/cupid.py" "$@"
+  # -E: a PYTHONPATH meant for the user's project must not swap the helper's own modules. Checks still get it.
+  if $py -E -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+    exec $py -E "$here/../lib/cupid.py" "$@"
   fi
 done
 echo "cupid: Python 3.9 or newer is needed and wasn't found" >&2
