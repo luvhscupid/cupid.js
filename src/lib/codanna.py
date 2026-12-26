@@ -81,8 +81,8 @@ def ask(root, tool, given):
     return answer.stderr.strip()[-600:] or "nothing found", answer.returncode != 0
 
 
-def lines_with(root, name):
-    """Where the name stands in the project. Codanna doesn't index HTML, CSS or some JavaScript, and then says a function
+def lines_with(root, name, answer):
+    """Where the name stands in the project, apart from what the answer names already. Codanna doesn't index HTML, CSS or some JavaScript, and then says a function
     doesn't exist or has no callers."""
     word = re.split(r"\.|::|#", name.strip())[-1]
     if not word:
@@ -92,9 +92,10 @@ def lines_with(root, name):
                                stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace").stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired):
         return ""
+    found = [line for line in found if not re.search(re.escape(":".join(line.split(":", 2)[:2])) + r"\b", answer)]
     more = f"\n(and {len(found) - MOST} more: Grep for the rest)" if len(found) > MOST else ""
     shown = "\n".join(line[:200] for line in found[:MOST])
-    return f"\n\nEvery line with the word {word}, also where Codanna can't look:\n{shown}{more}" if found else ""
+    return f"\n\nThe other lines with the word {word}, also where Codanna can't look:\n{shown}{more}" if found else ""
 
 
 def reply(root, message):
@@ -112,7 +113,7 @@ def reply(root, message):
     if method == "tools/call" and params.get("name") in TOOLS:
         given = params.get("arguments") or {}
         text, failed = ask(root, params["name"], given)
-        lines = lines_with(root, str(given.get("name") or given.get("function_name") or given.get("symbol_name") or ""))
+        lines = lines_with(root, str(given.get("name") or given.get("function_name") or given.get("symbol_name") or ""), text)
         return {"content": [{"type": "text", "text": text + lines}], "isError": failed and not lines}
     return None
 

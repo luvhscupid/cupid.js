@@ -881,6 +881,11 @@ class CodannaTests(Case):
             self.assertNotIn("page.html:2:", answer["content"][0]["text"])
             self.assertFalse(answer["isError"])
         self.assertIn("and 10 more", many["content"][0]["text"])
+        (self.root / ".cupid/unknown").unlink()
+        self.write("add.py", "def a(): pass\ndef add(): pass\nadd()\n")
+        known = self.talk(about("find_callers", "function_name", "add"))[0]["result"]["content"][0]["text"]
+        self.assertIn("add.py:3:", known)
+        self.assertEqual(known.count("add.py:2"), 1)
         self.assertEqual(nowhere, {"content": [{"type": "text", "text": "not found"}], "isError": False})
 
     def test_it_waits_for_another_session(self):

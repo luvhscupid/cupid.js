@@ -4,7 +4,7 @@
 
 Two real builds never used Codanna or the compressor. The logs show why, and this fixes what they show.
 
-- Codanna said "not found" for functions that were there, because it doesn't index every kind of code. An answer about a name now also lists every line with that name.
+- Codanna said "not found" for functions that were there, because it doesn't index every kind of code. An answer about a name now also lists the other lines with that name.
 - Codanna tells every role itself when it's worth asking: not in a project of a few files, first in anything larger. Brain and Test ask it what else a changed function touches.
 - The compressor is for commands that print pages. The rules asked for it on every test run, most of which are short, and its view of a short output could be longer than the output.
 - Work loads its rules again after a compaction, which used to drop them.
