@@ -3,6 +3,7 @@
 Codanna's own server allows one session per project, so this asks its command line instead. The index lives in
 .cupid/codanna, is made on the first question, and is brought up to date on every question after that.
 """
+import hashlib
 import json
 import re
 import shutil
@@ -10,17 +11,13 @@ import subprocess
 import sys
 import time
 
+from squeeze import LIMIT, squeeze
+
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 WAITS = (0.5, 1, 2, 4, 8)  # Codanna lets one session write at a time; the others try again
 NAME = {"function_name": TEXT, "symbol_id": NUMBER}
 READY = {"anthropic/alwaysLoad": True}  # else Claude Code lists a tool by name only, and no role ever loaded one
 UPFRONT = ("semantic_search_with_context", "find_callers", "analyze_impact")
-# Claude Code shows this to every role
-GUIDE = ("Finds code in this project. With only a handful of code files, just read them. In anything larger, ask here before "
-         "you search or open whole files, then open only the lines it points to: semantic_search_with_context for where "
-         "something happens, find_callers for what uses a function, analyze_impact for what a change to it touches. "
-         "A search by meaning can miss, so check the lines. When several things share a name, ask again with the id it "
-         "lists. Grep is for exact text.")
 MOST = 20  # lines with the name itself that are added to an answer
 TOOLS = {  # name: (description, arguments, required)
     "semantic_search_with_context": ("Find code by what it does. Returns places, callers and what they call.",
@@ -98,12 +95,21 @@ def lines_with(root, name, answer):
     return f"\n\nThe other lines with the word {word}, also where Codanna can't look:\n{shown}{more}" if found else ""
 
 
+def fit(root, text):
+    """A long answer as a short view, with all of it in a file. context-mode would cut it to a line."""
+    from cupid import write_text
+    where = f".cupid/codanna/answers/{hashlib.sha256(text.encode()).hexdigest()[:12]}.txt"
+    short = squeeze(text, where) if len(text) > LIMIT else text
+    if short != text:
+        write_text(root / where, text)
+    return short
+
+
 def reply(root, message):
     method, params = message.get("method"), message.get("params") or {}
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                "serverInfo": {"name": "codanna", "version": "1"},
-                **({"instructions": GUIDE} if shutil.which("codanna") else {})}
+                "serverInfo": {"name": "codanna", "version": "1"}}
     if method == "ping":
         return {}
     if method == "tools/list":
@@ -115,7 +121,7 @@ def reply(root, message):
         text, failed = ask(root, params["name"], given)
         name = given.get("name") or given.get("function_name") or given.get("symbol_name") or ""
         lines = lines_with(root, str(name), text)
-        return {"content": [{"type": "text", "text": text + lines}], "isError": failed and not lines}
+        return {"content": [{"type": "text", "text": fit(root, text + lines)}], "isError": failed and not lines}
     return None
 
 

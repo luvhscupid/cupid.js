@@ -858,7 +858,6 @@ class CodannaTests(Case):
                          ["semantic_search_with_context", "find_callers", "analyze_impact"])
         self.assertEqual(first["result"], {"content": [{"type": "text", "text": "found add at add.py:2"}],
                                            "isError": False})
-        self.assertIn("Grep is for exact text", hello["result"]["instructions"])
         self.assertEqual(first["result"], second["result"])
         self.assertIn("error", unknown)
         calls = (self.root / ".cupid/calls").read_text().splitlines()
@@ -886,6 +885,12 @@ class CodannaTests(Case):
         known = self.talk(about("find_callers", "function_name", "add"))[0]["result"]["content"][0]["text"]
         self.assertIn("add.py:3:", known)
         self.assertEqual(known.count("add.py:2"), 1)
+        self.write("wide.txt", "".join(f"add {'x' * 180} {n}\n" for n in range(30)))
+        wide = self.talk(about("find_callers", "function_name", "add"))[0]["result"]["content"][0]["text"]
+        self.assertLess(len(wide), 4000)
+        full = (self.root / re.search(r"Everything is in (\S+):", wide)[1]).read_text(encoding="utf-8")
+        self.assertIn("found add at add.py:2", full)
+        self.assertIn("wide.txt:15:", full)
         self.assertEqual(nowhere, {"content": [{"type": "text", "text": "not found"}], "isError": False})
 
     def test_it_waits_for_another_session(self):

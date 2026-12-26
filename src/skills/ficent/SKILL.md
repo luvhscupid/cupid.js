@@ -8,7 +8,7 @@ user-invocable: false
 
 **Efficient.** Read what the job needs, once. Pass a path instead of pasting a file.
 - **Reading files:** use the Read tool, not `cat` or `sed`. Long command output can be cut, and then you read it twice. That goes for a diff too: `git diff --stat` first, then one file at a time.
-- **Finding code:** Codanna's tools say when to use them. Without them, use Grep.
+- **Finding code:** in a project of a few files, just read them. In anything larger your first search goes to Codanna, not Grep: `semantic_search_with_context` for where something happens, `find_callers` for what uses a function, `analyze_impact` for what a change to it touches. Then open only the lines it points to. When several things share a name, ask again with the id it lists. Grep is for exact text, and for when Codanna isn't there.
 - **Commands that can print pages** (a whole test suite, a build, an install): `cupid squeeze <command>`. A short script doesn't need it. You see a short view and the exit code; all of the output is in the file it names. Read the lines you need from there before you decide on something the view leaves out.
 - **Other big output** (pages, long files, data): context-mode's `ctx_` tools keep it out of your context.
 

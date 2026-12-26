@@ -5,9 +5,11 @@
 Two real builds never used Codanna or the compressor. The logs show why, and this fixes what they show.
 
 - Codanna said "not found" for functions that were there, because it doesn't index every kind of code. An answer about a name now also lists the other lines with that name.
-- Codanna tells every role itself when it's worth asking: not in a project of a few files, first in anything larger. Brain and Test ask it what else a changed function touches.
+- The rule says when Codanna is worth asking: not in a project of a few files, first in anything larger. Brain and Test ask it what else a changed function touches.
+- A long answer from Codanna goes through the compressor, with all of it in a file. It used to be cut to one line.
 - The compressor is for commands that print pages. The rules asked for it on every test run, most of which are short, and its view of a short output could be longer than the output.
 - Work loads its rules again after a compaction, which used to drop them.
+- Brain leaves the project's whole test suite to Test.
 - The roles read a long diff file by file, because in one piece it was cut and read twice.
 
 ## 1.2.0 (Dec 26, 2026)
