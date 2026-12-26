@@ -505,6 +505,11 @@ class SqueezeTests(Case):
 FAKE_CODANNA = """import sys, json, pathlib
 root = pathlib.Path.cwd()
 with open(root / '.cupid' / 'calls', 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')
+busy = root / '.cupid' / ('busy-index' if 'index' in sys.argv else 'busy-ask')
+if busy.exists():
+    busy.unlink()
+    print('reindex failed: Access is denied', file=sys.stderr)
+    sys.exit(1 if 'index' in sys.argv else 0)
 if 'index' not in sys.argv: print('found add at add.py:2')
 """
 
@@ -512,7 +517,11 @@ if 'index' not in sys.argv: print('found add at add.py:2')
 class CodannaTests(Case):
     def talk(self, *messages):
         lines = "".join(json.dumps({"jsonrpc": "2.0", "id": n, **m}) + "\n" for n, m in enumerate(messages))
-        return [json.loads(line) for line in self.cupid("codanna", stdin=lines).splitlines()]
+        # Not through bash: Git's puts ~/bin, and a real Codanna there, ahead of the stand-in
+        p = subprocess.run([PY, str(SRC / "lib" / "cupid.py"), "codanna"], cwd=self.root, env=self.env, input=lines,
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(p.stderr, "")
+        return [json.loads(line) for line in p.stdout.splitlines()]
 
     def install(self):
         folder = self.tmp / "tools"
@@ -539,6 +548,14 @@ class CodannaTests(Case):
         calls = (self.root / ".cupid/calls").read_text().splitlines()
         self.assertEqual(sum('"index"' in c for c in calls), 1)
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_it_waits_for_another_session(self):
+        self.install()
+        for name in ("busy-index", "busy-ask"):
+            self.write(f".cupid/{name}", "")
+        call = {"method": "tools/call", "params": {"name": "find_symbol", "arguments": {"name": "add"}}}
+        self.assertEqual(self.talk(call)[0]["result"]["content"][0]["text"], "found add at add.py:2")
+        self.assertEqual(len((self.root / ".cupid/calls").read_text().splitlines()), 4)
 
     def test_claude_code_can_start_it(self):
         server = json.loads((SRC / ".mcp.json").read_text())["mcpServers"]["codanna"]

@@ -7,8 +7,10 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
+WAITS = (0.5, 1, 2, 4, 8)  # Codanna lets one session write at a time; the others try again
 NAME = {"function_name": TEXT, "symbol_id": NUMBER}
 TOOLS = {  # name: (description, arguments, required)
     "semantic_search_with_context": ("Find code by what it does. Returns places, callers and what they call.",
@@ -36,20 +38,28 @@ def make_index(root):
     # json.dumps writes a quoted string that TOML reads the same way, backslashes included
     write_text(folder / "settings.toml", f"version = 1\nindex_path = {json.dumps(str(folder / 'index'))}\n"
                f"workspace_root = {json.dumps(str(root))}\n\n[indexing]\nindexed_paths = [{json.dumps(str(root))}]\n")
-    done = run(root, "index", str(root), "--no-progress", timeout=900)
-    if done.returncode:
-        (folder / "settings.toml").unlink()
-        raise OSError(f"Codanna couldn't index this project: {done.stderr.strip()[-600:]}")
+    for wait in (*WAITS, 0):
+        done = run(root, "index", str(root), "--no-progress", timeout=900)
+        if done.returncode == 0:
+            write_text(folder / "ready", "")
+        if (folder / "ready").is_file():  # made here, or by another session meanwhile
+            return
+        time.sleep(wait)
+    raise OSError(f"Codanna couldn't index this project: {done.stderr.strip()[-600:]}")
 
 
 def ask(root, tool, given):
     """One question. Return (answer, is it an error)."""
     try:
-        if not (root / ".cupid" / "codanna" / "settings.toml").is_file():
+        if not (root / ".cupid" / "codanna" / "ready").is_file():
             make_index(root)
         args = ["mcp", tool, "--args", json.dumps(given)]
-        answer = run(root, *args, "--watch", timeout=180)
-        if "reindex failed" in answer.stderr:  # another session is updating it: the index as it was will do
+        for wait in (*WAITS, 0):
+            answer = run(root, *args, "--watch", timeout=180)
+            if "reindex failed" not in answer.stderr:
+                break
+            time.sleep(wait)
+        else:
             answer = run(root, *args, timeout=180)
             answer.stdout += "\n(The newest edits may be missing: another session is updating the index.)"
     except subprocess.TimeoutExpired:
