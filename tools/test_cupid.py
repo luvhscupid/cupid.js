@@ -182,6 +182,11 @@ class RunTests(Case):
         self.built()
         self.cupid("check")
 
+    def test_the_same_name_twice_in_a_second(self):
+        for _ in range(3):
+            self.cupid("start", "again", "--mode", "read")
+        self.assertEqual(self.cupid("runs").count("again"), 3)
+
     def test_nothing_is_built_without_a_yes(self):
         self.planned()
         self.refused("go", says="planning")

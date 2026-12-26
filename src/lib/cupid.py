@@ -493,13 +493,18 @@ def keep_out_of_git(root):
 
 def start(root, name, mode):
     slug(name)
-    run_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{name}"
     if mode == "plan" and active_id(root):
         current = active(root)
         if current["stage"] in BUILDING:
             raise Refused(f"{current.id} is still being built. Finish it, or `cupid stop \"<why>\"`")
-    folder = Path(root) / ".cupid" / "log" / run_id
-    folder.mkdir(parents=True)
+    while True:
+        run_id = f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{name}"
+        folder = Path(root) / ".cupid" / "log" / run_id
+        try:
+            folder.mkdir(parents=True)
+            break
+        except FileExistsError:  # the same name in the same second
+            time.sleep(0.2)
     keep_out_of_git(root)
     write_json(folder / "run.json", {
         "id": run_id, "mode": mode, "stage": "planning" if mode == "plan" else "reading", "created": now(),
