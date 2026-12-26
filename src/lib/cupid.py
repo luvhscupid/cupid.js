@@ -28,6 +28,7 @@ FIRST_LINE = "Requires /js:exec"
 SECTIONS = ["Why", "Approach", "Criteria", "Tasks", "Skills", "Risks", "Later"]
 BUILDING = ("building", "locked", "passed")  # code may change only in these stages, and only by Work
 TRIES = 3
+SHORT = 25  # an answer of this many words is quoted whole
 CHECK_TIMEOUT = int(os.environ.get("CUPID_CHECK_TIMEOUT", "300"))
 SQUEEZE_TIMEOUT = 570  # just under the longest a Bash call may take
 # How Claude Code opens a prompt that nobody typed: a helper's report, or another session's message
@@ -173,15 +174,15 @@ class Run:
 
     def plan_unchanged(self):
         if sha(self.dir / "plan.md") != self["plan_sha"]:
-            raise Refused("plan.md changed after the user said yes. Show them the change, then "
-                          "`cupid approve \"<their words>\"`")
+            raise Refused("plan.md changed after the user said yes. Run `cupid plan`, show them the "
+                          "change, and on their yes `cupid approve \"<their words>\"`")
 
     def lock_unchanged(self):
         if not self["lock"]:
             raise Refused("the checks aren't locked yet: Test writes them, then runs `cupid lock`")
         if check_files(self) != self["lock"]["files"]:
-            raise Refused("the locked checks changed. Put them back, or tell the user why they must change and run "
-                          "`cupid approve \"<their words>\"`, then `cupid lock`")
+            raise Refused("the locked checks changed. Put them back, or `cupid ask` the user, say why they must "
+                          "change, and on their yes `cupid approve \"<their words>\"`, then `cupid lock`")
 
     def on_branch(self):
         if branch(self.root) != self["branch"]:
@@ -224,7 +225,8 @@ def next_step(run):
         return f"next: Test writes one check per criterion, {folder}/checks/C1.sh and so on, then `cupid lock`"
     if stage == "locked":
         if run.fails() >= run["tries"]:
-            return f"next: {run.fails()} tries failed. Give the user options; on their yes `cupid more \"<their words>\"`"
+            return (f"next: {run.fails()} tries failed. `cupid ask` the user and give them options; on their yes "
+                    "`cupid more \"<their words>\"`")
         verdicts = run["verdicts"]
         if verdicts and verdicts[-1]["result"] == "fail":
             return (f"next: the same Work session fixes what {folder}/{verdicts[-1]['review']} lists and commits, "
@@ -426,14 +428,18 @@ def check(run):
     if head(run.root) != commit:
         problems.append("the code was committed to while checking")
     run.lock_unchanged()
+    before = [c["results"] for c in run["checks"] if c["commit"] == commit and c["lock"] == run["lock"]["at"]]
+    unsteady = [n for n, r in results.items() if r["exit"] == 0 and any(b.get(n, r)["exit"] != 0 for b in before)]
     record = {"number": number, "at": now(), "commit": commit, "lock": run["lock"]["at"], "results": results,
-              "problems": problems, "ignored": ignored}
+              "problems": problems, "ignored": ignored, "unsteady": unsteady}
     run.save(f"check {number}: " + ("; ".join(problems) or "all passed"), stage="locked",
              checks=run["checks"] + [record])
     failed = [r for r in results.values() if r["exit"] != 0]
     for r in failed[:3]:
         print(f"--- {r['output']}\n{view(run.dir / r['output'], run.root, 900)}")
     print("; ".join(problems) if problems else "every check passed")
+    if unsteady:
+        print(f"unsteady: {', '.join(unsteady)} failed before on this same code. Find out why, and say it in the review")
     if ignored:
         print(f"new files git ignores, so they won't reach the user's branch: {', '.join(ignored[:8])}"
               + (f" and {len(ignored) - 8} more" if len(ignored) > 8 else "") + ". Say in the review if a check needs one")
@@ -550,37 +556,56 @@ def start(root, name, mode):
 
 
 def said_file(run):
-    """What the user typed since they were shown this version of the plan, or since their last yes."""
+    """What the user typed since Lead last asked them something. It exists only until their yes."""
     return run.dir / "said.jsonl"
 
 
+def ask(run, question):
+    """From here on, and only until the yes, what the user types is heard as an answer to this."""
+    need_stage(run, "planning", "approved", *BUILDING)
+    said_file(run).unlink(missing_ok=True)
+    run.save("asked: " + question, asked=question)
+
+
+def plain(text):
+    """Only the words, so a changed quote mark or line break in a quote doesn't matter."""
+    found = re.findall(r"[^\W_]+", text.casefold())
+    return f" {' '.join(found) or text.strip()} "
+
+
 def their_words(run, words):
-    """True when the user typed these words, False when that can't be known here. Refused when they didn't."""
-    def plain(text):  # only the words count, so a changed quote mark or line break doesn't matter
-        found = re.findall(r"[^\W_]+", text.casefold())
-        return f" {' '.join(found) or text.strip()} "
-    said = read_lines(said_file(run))
-    if any(plain(words) in plain(entry["text"]) for entry in said if "text" in entry):
-        return True
+    """The message these words quote, or None when that can't be known here. Refused when nobody typed them."""
+    said, quote = read_lines(said_file(run)), plain(words)
+    quoted = [entry["text"] for entry in said if "text" in entry and quote in plain(entry["text"])]
+    for typed in quoted:
+        whole = [typed] if len(plain(typed).split()) <= SHORT else re.split(r"[.!?\n\u3002\uff01\uff1f]+", typed)
+        if any(plain(part) in quote for part in whole if part.strip()):
+            return typed
+    if quoted:
+        raise Refused(f"that is only a piece of what they typed: {quoted[-1][:600]!r}. Read all of it. If it's a yes, quote the "
+                      "whole message, or whole sentences from a long one")
     if any("from" in entry and entry["from"] not in NOT_THE_USER for entry in said):
-        return False
-    raise Refused(f"the user hasn't typed {words!r} since they were shown this. Ask them in a normal message, end your "
-                  "turn, and quote what they answer. An option picked on a question card doesn't count")
+        return None
+    raise Refused(f"the user hasn't typed {words!r} since you asked. Ask in a normal message, end your turn, and quote what "
+                  "they answer. An option picked on a question card doesn't count")
 
 
 def yes(run, words):
-    """The approvals with this one added. What was typed before it can't be used again."""
-    approval = {"at": now(), "words": words, "heard": their_words(run, words)}
+    """What to save for this yes. It answers one question, so the next one has to be asked again."""
+    if not run.data.get("asked"):
+        raise Refused("nothing was asked, so this can't be the answer. Run `cupid ask \"<question>\"`, then ask the user")
+    typed = their_words(run, words)
     said_file(run).unlink(missing_ok=True)
-    return run["approvals"] + [approval]
+    return {"asked": None, "approvals": run["approvals"] + [
+        {"at": now(), "asked": run["asked"], "words": words, "typed": typed, "heard": typed is not None}]}
 
 
 def show_plan(run):
     criteria, tasks, skills = load_plan(run)
     shown = sha(run.dir / "plan.md")
-    if run.data.get("shown") != shown:
-        said_file(run).unlink(missing_ok=True)
-        run.save("plan shown", shown=shown)
+    if run.data.get("shown") != shown or (run["stage"] == "planning" and not run.data.get("asked")):
+        run.data["shown"] = shown
+        ask(run, "whether to build this plan")
     print(f"the plan is complete: {len(criteria)} criteria, {len(tasks)} tasks")
     for name, info in criteria.items():
         print(f"  {name} [{info['kind']}] {info['text']}")
@@ -600,7 +625,7 @@ def approve(run, words):
     plan = sha(run.dir / "plan.md")
     if run.data.get("shown") != plan:
         raise Refused("the user hasn't seen this version of the plan. Run `cupid plan`, show it to them and ask")
-    changes = {"plan_sha": plan, "approvals": yes(run, words)}
+    changes = {"plan_sha": plan, **yes(run, words)}
     if run["stage"] in BUILDING:  # a changed plan or check: everything is proven again
         changes.update(stage="building", lock=None, tries=run.fails() + TRIES)
     else:
@@ -654,6 +679,8 @@ def finish(run):
     set_active(root, "")
     print(f"done: every check passed and the work is on {base}. To undo: `git revert -m 1 {head(root)[:10]}`")
     criteria, _, _ = load_plan(run)
+    for name in sorted({n for c in run["checks"] for n in c.get("unsteady", [])}):
+        print(f"tell the user: {name} failed once and then passed on the same code, so it isn't steady")
     if not all(a.get("heard") for a in run["approvals"]):
         print("tell the user: Cupid couldn't check here that they typed the yes themselves")
     for name, info in criteria.items():
@@ -669,12 +696,12 @@ def stop(run, why):
         need_clean(run.root, "Work commits them first (`git commit -m wip`), so nothing is lost")
         run.on_branch()
         git(run.root, "checkout", "-q", run["base_branch"])
-    run.save("stopped: " + why, stage="stopped", stopped_from=was)
+    run.save("stopped: " + why, stage="stopped", stopped_from=was, asked=None)
     if active_id(run.root) == run.id:
         set_active(run.root, "")
     print("stopped." + (f" The work so far is kept on {run['branch']}" if run["branch"] else ""))
     print(next_step(run))
-    after_run(run)
+    after_run(run, look_back=was not in ("planning", "approved"))  # nothing ran yet: a plan saved for later
 
 
 def resume(root, run_id):
@@ -691,7 +718,10 @@ def resume(root, run_id):
         if stage in BUILDING:
             need_clean(root, "Commit or put them away first")
             git(root, "checkout", "-q", run["branch"])
-        run.save("resumed", stage=stage)
+        run.save("resumed", stage=stage, asked=None)
+    elif current != run_id:  # what was asked before the switch is asked again
+        said_file(run).unlink(missing_ok=True)
+        run.save("resumed", asked=None)
     set_active(root, run_id)
     status(root)
 
@@ -701,7 +731,7 @@ def more(run, words):
     if run.fails() < run["tries"]:
         raise Refused(f"{run['tries'] - run.fails()} tries are left")
     run.save("more tries: " + words, tries=run["tries"] + TRIES,
-             approvals=yes(run, words))
+             **yes(run, words))
     print(next_step(run))
 
 
@@ -839,20 +869,20 @@ def evo(args):
     write_json(home() / "evo" / "ideas.json", ideas)
 
 
-def after_run(run):
+def after_run(run, look_back=True):
     said_file(run).unlink(missing_ok=True)
     notes = [e["event"] for e in run.events() if e["event"].startswith("note: ")]
     if notes:
         print("what went wrong along the way, for the user, each with what you suggest:")
     for note in notes:
         print(f"  {note[6:]}")
-    if evo_on():
+    if look_back and evo_on():
         print(f"evo: now load the js:evo skill for {run.rel}")
 
 
 # ---------------------------------------------------------------- the hook
 
-LEAD_ONLY = {"start", "approve", "go", "finish", "stop", "resume", "more", "note"}
+LEAD_ONLY = {"start", "ask", "approve", "go", "finish", "stop", "resume", "more", "note"}
 TEST_ONLY = {"lock", "check", "verdict"}
 # `cupid <word>` where a command starts, or after a program that runs it: not in a sentence, such as a commit message
 PLACE = r"""(?:"[^"\n]*[/\\]|'[^'\n]*[/\\]|[^\s"']*[/\\]|["'])?"""
@@ -924,8 +954,8 @@ def judge_call(event, root):
 
 
 def hear(run, prompt):
-    """Keep what the user typed while a yes may follow, so `cupid approve` can check Lead's quote."""
-    if not run.data.get("shown"):
+    """Keep what the user typed while a question is open, so `cupid approve` can check Lead's quote."""
+    if not run.data.get("asked"):
         return
     typed = re.sub(r"<pasted_content\b.*?</pasted_content[^>]*>", "", prompt, flags=re.S).strip()
     tag = re.match(r"<([a-z][\w-]*)[\s>]", typed)  # not typed, or typed text that can't be told apart from it
@@ -976,6 +1006,7 @@ def parser():
     add("status", "where the run is, and the one next step")
     add("runs", "list this project's runs")
     add("plan", "check that plan.md is complete, and show it")
+    add("ask", "open a question to the user, right before you ask it (Lead)").add_argument("words", type=words)
     add("approve", "freeze the plan on the user's yes (Lead)").add_argument("words", type=words)
     add("go", "start building an approved plan, on its own branch (Lead, in /js:exec)")
     add("lock", "prove the checks fail on the old code, then lock them (Test)")
@@ -1052,6 +1083,9 @@ def main(argv=None):
 
 
 def act(run, args):
+    if args.command == "ask":
+        ask(run, args.words)
+        return print("now ask the user this in a normal message, and end your turn")
     if args.command == "note":
         return run.log("note: " + args.words)
     if args.command in ("approve", "more", "stop"):

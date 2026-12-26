@@ -51,6 +51,7 @@ Requires /js:exec
 Write `none` in a section with nothing to say. Under Criteria and Tasks put only the `- C1` and `- T1` lines; anything they share goes in Approach.
 
 - A criterion is behaviour someone could check from outside: "`add 2 3` prints 5", never "code is clean". Give the exact command, function or page, so Test can write its check before the code exists.
+- `[keep]` must be true today, word for word. If it mentions anything this plan adds, split it: the old part is `[keep]`, the new part `[new]`.
 - Use `[manual]` only when no command can tell.
 - Include what happens on bad input and on failure when users can meet it.
 - Something the user will open or run has a criterion that really starts it and uses it once.

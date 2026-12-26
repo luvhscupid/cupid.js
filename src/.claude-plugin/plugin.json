@@ -1,7 +1,7 @@
 {
   "name": "js",
   "displayName": "Cupid.js",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "A small team for Claude Code. Lead talks to you, Brain plans, Work builds, Test proves it.",
   "author": { "name": "luvhscupid" },
   "repository": "https://github.com/luvhscupid/cupid.js",
