@@ -14,7 +14,9 @@ Load `js:lead` first. What to read: $ARGUMENTS
 4. If they want fixes, that's a new run: `/js:think` with the report as input. An `evo:` line in the output is yours to follow.
 
 ## For Test: the report
-Read for real: open the files, run the project's own tests if that changes nothing, follow the paths a user takes. Use `dig` for breadth and confirm each quote yourself. Try to prove yourself wrong before you call something a bug.
+Start by counting what there is to read. Over dig's limit, your first move is `dig`: one digger per part, together covering every file you were asked about, each looking for what could go wrong there. Then you go deep where they point.
+
+Read for real: open the files, run the project's own tests if that changes nothing, follow the paths a user takes. Try to prove yourself wrong before you call something a bug.
 
 ```
 # <what was read>
@@ -32,7 +34,7 @@ Read for real: open the files, run the project's own tests if that changes nothi
 ## Could be better
 <worth doing, not wrong>
 ## Not covered
-<what you didn't read or couldn't run>
+<what nobody read, or couldn't run; and which parts only diggers read>
 ```
 
 Critical: loses data, leaks something, or the main use doesn't work. Major: a real user hits it. Minor: the rest. Order by that. If there are no problems, say so; don't invent any.

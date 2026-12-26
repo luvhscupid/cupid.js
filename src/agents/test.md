@@ -37,4 +37,4 @@ Work's report is a claim, not proof. A locked check that turns out to be wrong i
 Inspect what Lead names, against its plan if there is one, and write `report.md`. The `js:read` instructions Lead sends give the layout.
 
 ## Reply
-At most 10 lines: the result, the file you wrote, and the problem that matters most.
+First stop anything you left running in the background. Then at most 10 lines: the result, the file you wrote, and the problem that matters most.
