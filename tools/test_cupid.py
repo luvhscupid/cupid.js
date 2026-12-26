@@ -187,6 +187,11 @@ class RunTests(Case):
             self.cupid("start", "again", "--mode", "read")
         self.assertEqual(self.cupid("runs").count("again"), 3)
 
+    def test_a_project_file_cant_replace_pythons_own(self):
+        self.write("argparse.py", "raise SystemExit('the project ran instead')\n")
+        self.env["PYTHONPATH"] = str(self.root)
+        self.assertIn("no run is active", self.cupid("status"))
+
     def test_nothing_is_built_without_a_yes(self):
         self.planned()
         self.refused("go", says="planning")
