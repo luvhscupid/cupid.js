@@ -47,12 +47,13 @@ Requires /js:exec
 <good ideas left out of this run>
 ```
 
-Write `none` in a section with nothing to say.
+Write `none` in a section with nothing to say. Under Criteria and Tasks put only the `- C1` and `- T1` lines; anything they share goes in Approach.
 
 - A criterion is behaviour someone could check from outside: "`add 2 3` prints 5", never "code is clean". Give the exact command, function or page, so Test can write its check before the code exists.
 - Use `[manual]` only when no command can tell.
 - Include what happens on bad input and on failure when users can meet it.
 - Something the user will open or run has a criterion that really starts it and uses it once.
+- Say in the Approach where the project's own tests for this go, so Work can add them.
 - Plan the smallest thing that does what they asked. The rest goes under Later.
 - Name skills only when they help this task. Lead gives you the library's list.
 - Work starts with no memory of this chat. If the plan doesn't say it, Work doesn't know it.

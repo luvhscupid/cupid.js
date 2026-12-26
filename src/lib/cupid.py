@@ -94,6 +94,18 @@ def need_clean(root, who):
         raise Refused(f"uncommitted files: {', '.join(files[:8])}. {who}")
 
 
+def git_missing(root):
+    """What git still needs before a run can be built here, or an empty string."""
+    if git(root, "rev-parse", "--git-dir", ok=False).returncode:
+        return "this folder isn't in git: run `git init`, then commit what is there"
+    if git(root, "var", "GIT_AUTHOR_IDENT", ok=False).returncode:
+        return ("git doesn't know who commits: ask the user for a name and email, then `git config user.name` and "
+                "`git config user.email` in this project")
+    if git(root, "rev-parse", "--verify", "HEAD", ok=False).returncode:
+        return "nothing is committed yet: commit what is there (`git commit --allow-empty -m start` if nothing is)"
+    return ""
+
+
 def project_root():
     start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
     p = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start, capture_output=True, text=True,
@@ -119,6 +131,9 @@ class Run:
     def save(self, event, **changes):
         self.data.update(changes)
         write_json(self.dir / "run.json", self.data)
+        self.log(event)
+
+    def log(self, event):
         with open(self.dir / "events.jsonl", "a", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps({"at": now(), "event": event, "stage": self["stage"]}, ensure_ascii=False) + "\n")
 
@@ -345,7 +360,6 @@ def lock_checks(run):
         if criteria[name]["kind"] == "keep" and result["exit"] != 0:
             problems.append(f"{name} is [keep], but it already fails before any work")
     if problems:
-        run.save("lock refused: " + "; ".join(problems))
         raise Refused("the checks can't be locked:\n  - " + "\n  - ".join(problems))
     run.save("checks locked", stage="locked", lock={"at": now(), "files": files})
     print("locked. Read the outputs above once: each new check must fail because the feature is missing, "
@@ -436,9 +450,8 @@ def start(root, name, mode):
     if mode == "plan":
         set_active(root, run_id)
     print(f"{run_id}\nfolder: {run.rel}\nLead fills brief.md first, with the user's own words\n{next_step(run)}")
-    if mode == "plan" and git(root, "rev-parse", "--verify", "HEAD", ok=False).returncode:
-        print("note: this folder has no git history, and building needs one. When you show the plan, ask if you may "
-              "run `git init` and commit what is there as the first version")
+    if mode == "plan" and git_missing(root):
+        print(f"before building, {git_missing(root)}. Settle this with the user when you show the plan")
 
 
 def show_plan(run):
@@ -468,9 +481,8 @@ def go(run):
     need_stage(run, "approved")
     run.plan_unchanged()
     root = run.root
-    if git(root, "rev-parse", "--verify", "HEAD", ok=False).returncode:
-        raise Refused("this folder has no git history yet. Run `git init`, commit what is there "
-                      "(`git commit --allow-empty -m start` if nothing is), then `cupid go`")
+    if git_missing(root):
+        raise Refused(f"{git_missing(root)}. Then `cupid go`")
     base_branch = branch(root)
     if not base_branch:
         raise Refused("git isn't on a branch: `git checkout <branch>` first")
@@ -821,6 +833,14 @@ def main(argv=None):
     if args.command == "resume":
         return resume(root, args.run)
     run = Run(root, args.run) if args.command == "finish" and args.run else active(root)
+    try:
+        return act(run, args)
+    except Refused as no:
+        run.log(f"refused {args.command}: {no}")
+        raise
+
+
+def act(run, args):
     if args.command in ("approve", "more", "stop"):
         return {"approve": approve, "more": more, "stop": stop}[args.command](run, args.words)
     if args.command == "verdict":
