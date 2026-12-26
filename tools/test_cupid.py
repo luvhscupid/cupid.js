@@ -603,6 +603,7 @@ class HookTests(Case):
         self.assertIn("never", self.ask("js:brain", file_path="a.py"))
 
     def test_nobody_grades_their_own_work(self):
+        self.planned()
         for command in ("cupid verdict pass", "cd x && cupid check", "X=1; cupid lock"):
             for role, may in (("lead", False), ("js:work", False), ("js:test", True)):
                 self.assertEqual(self.ask(role, "Bash", command=command) == "", may, f"{role} {command}")
@@ -620,6 +621,7 @@ class HookTests(Case):
         self.assertEqual(self.ask("js:work", "Bash", command="cupid status"), "")
 
     def test_test_may_use_the_temporary_folder(self):
+        self.planned()
         self.assertTrue(self.writes("js:test", self.tmp / "try.js"))
         self.assertFalse(self.writes("js:brain", self.tmp / "try.js"))
         self.assertFalse(self.writes("js:test", "try.js"))
@@ -642,7 +644,28 @@ class HookTests(Case):
         self.assertIn("Work is w2: continue it", self.cupid("status"))
 
     def test_broken_input_never_blocks_anyone(self):
+        self.planned()
         self.assertEqual(self.cupid("hook", stdin="not json").strip(), "")
+
+    def test_the_hooks_start_python_only_when_a_run_needs_them(self):
+        fake = self.tmp / "bin"  # Git's bash on Windows puts ~/bin first, whatever PATH says
+        fake.mkdir()
+        (fake / "python3").write_text("#!/bin/sh\necho Python ran\n", newline="\n")
+        (fake / "python3").chmod(0o755)
+        (self.root / "sub").mkdir()
+        real = dict(self.env)
+
+        def started():
+            self.env.update(HOME=str(self.tmp), PATH=str(fake) + os.pathsep + real["PATH"],
+                            CLAUDE_PROJECT_DIR=str(self.root / "sub"))
+            answers = ["Python ran" in self.cupid(*args, stdin="{}") for args in (["hook"], ["hook", "run"])]
+            self.env = dict(real)
+            return answers
+        self.assertEqual(started(), [False, False], "no run was ever started here")
+        self.planned()
+        self.assertEqual(started(), [True, True], "a run is active")
+        self.cupid("stop", "enough")
+        self.assertEqual(started(), [True, False], "only finished runs")
 
 
 class SkillTests(Case):
@@ -760,6 +783,8 @@ class CodannaTests(Case):
                                                          {"method": "tools/list"}, call, call, {"method": "x"})
         self.assertEqual(hello["result"]["serverInfo"]["name"], "codanna")
         self.assertEqual(len(tools["result"]["tools"]), 6)
+        self.assertEqual([t["name"] for t in tools["result"]["tools"] if t.get("_meta", {}).get("anthropic/alwaysLoad")],
+                         ["semantic_search_with_context", "find_callers"])
         self.assertEqual(first["result"], {"content": [{"type": "text", "text": "found add at add.py:2"}],
                                            "isError": False})
         self.assertEqual(first["result"], second["result"])

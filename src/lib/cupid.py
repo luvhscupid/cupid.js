@@ -3,6 +3,11 @@
 It keeps each run's state, runs the locked checks itself, and refuses a PASS or a merge without proof.
 Standard library only. Python 3.9+. Everything it writes is in <project>/.cupid or ~/.cupid.
 """
+import sys
+
+if sys.version_info < (3, 9):
+    sys.exit("cupid: Python 3.9 or newer is needed, and the first one found is " + sys.version.split()[0])
+
 import argparse
 import hashlib
 import json
@@ -12,7 +17,6 @@ import shlex
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -1004,7 +1008,8 @@ def parser():
     e.add_argument("number", nargs="?", type=int)
     for flag in ("--title", "--why", "--fix"):
         e.add_argument(flag)
-    add("hook", "called by Claude Code, for the events in hooks.json")
+    add("hook", "called by Claude Code, for the events in hooks.json").add_argument(
+        "needs", nargs="?", choices=["run"], help="the launcher answers by itself when no run is active")
     return p
 
 

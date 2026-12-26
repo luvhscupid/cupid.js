@@ -16,7 +16,7 @@ Load `js:lead` first. What to read: $ARGUMENTS
 ## For Test: the report
 Start by counting what there is to read. Over dig's limit, your first move is `dig`: one digger per part, together covering every file you were asked about, each looking for what could go wrong there. Then you go deep where they point.
 
-Read for real: open the files, run the project's own tests if that changes nothing, follow the paths a user takes. Try to prove yourself wrong before you call something a bug.
+Read for real: open the files, run the project's own tests if that changes nothing, follow the paths a user takes. Try to prove yourself wrong before you call something a bug. Save `report.md` as soon as you have findings, and update it as you go; anything slow, like a long test suite, comes after that.
 
 ```
 # <what was read>
