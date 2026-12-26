@@ -159,6 +159,7 @@ class RunTests(Case):
             os.chmod(path, 0o700)
             func(path)
         shutil.rmtree(self.root / ".git", onerror=writable)
+        self.assertIn("no git history", self.cupid("start", "early"))
         self.planned()
         self.cupid("approve", "yes")
         self.refused("go", says="git init")
@@ -403,8 +404,16 @@ class HookTests(Case):
         for command in ("cupid verdict pass", "cd x && cupid check", "X=1; cupid lock"):
             for role, may in (("lead", False), ("js:work", False), ("js:test", True)):
                 self.assertEqual(self.ask(role, "Bash", command=command) == "", may, f"{role} {command}")
+        for command in ('& "C:/Git/bin/bash.exe" cupid verdict pass', 'python "C:/x/cupid.py" check'):
+            self.assertIn("only Test", self.ask("js:work", "PowerShell", command=command))
         self.assertIn("only Lead", self.ask("js:work", "Bash", command="cupid approve 'yes'"))
         self.assertEqual(self.ask("js:work", "Bash", command="cupid status"), "")
+
+    def test_test_may_use_the_temporary_folder(self):
+        self.assertTrue(self.writes("js:test", self.tmp / "try.js"))
+        self.assertFalse(self.writes("js:brain", self.tmp / "try.js"))
+        self.assertFalse(self.writes("js:test", "try.js"))
+        self.assertFalse(self.writes("js:test", Path.home() / "try.js"))
 
     def test_broken_input_never_blocks_anyone(self):
         self.assertEqual(self.cupid("hook", stdin="not json").strip(), "")

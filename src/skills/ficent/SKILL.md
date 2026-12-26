@@ -6,7 +6,7 @@ user-invocable: false
 
 # ficent
 
-**Efficient.** Read what the job needs, once. Pass a path instead of pasting a file. Keep replies short; detail belongs in the run folder.
+**Efficient.** Read what the job needs, once. Pass a path instead of pasting a file. Keep replies short; detail belongs in the run folder. Don't read Cupid's own program: its messages tell you what you need, and `cupid <command> --help` the rest.
 
 **Sufficient.** Do all of what was asked and nothing more. Stop when it's done.
 

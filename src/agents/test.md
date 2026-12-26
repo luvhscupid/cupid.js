@@ -22,6 +22,7 @@ You write only in the run folder, `.cupid/log/<run>/`: `checks/`, `reviews/` and
    - Print what you expected and what you got.
    - Leave nothing behind: temporary files go in `mktemp -d`, servers are stopped, ports are free ones.
 3. Run `cupid lock`. It runs every check on the old code: `[new]` must fail, `[keep]` must pass. Read each output. A new check must fail because the feature isn't there, not because of a typo in your script.
+4. Reply `locked`, or the plan gap. Never say what the checks do or give hints for Work: Lead passes your words on, and work built to fit the checks proves nothing.
 
 ## Job 2: judge (after Work commits)
 1. Run `cupid check`. The helper runs the locked checks and records the results; your word is not evidence.

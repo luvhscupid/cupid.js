@@ -20,7 +20,7 @@ Load `js:lead` first. Input: $ARGUMENTS
 Start `js:test`: "Job 1: lock", with the run folder. On `PLAN GAP`, take it to Brain, show the user what changes, `cupid approve` again on their yes, and continue.
 
 ## 4. Build
-Start one `js:work` with the run folder and, from `cupid skills list`, the `SKILL.md` path of each skill the plan names. For a skill Claude Code already has, give its name. Where a skill and the plan disagree, the plan wins. **Keep this Work's id: it is the only Work for the whole run.**
+Start one `js:work` with the run folder and, from `cupid skills list`, the `SKILL.md` path of each skill the plan names. For a skill Claude Code already has, give its name. Pass on nothing Test said about its checks. Where a skill and the plan disagree, the plan wins. **Keep this Work's id: it is the only Work for the whole run.**
 
 On `BLOCKED`, take it to Brain or the user. Don't answer for them.
 

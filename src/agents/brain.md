@@ -3,7 +3,7 @@ name: brain
 description: Cupid.js Brain, the thinker. Explores ideas, sharpens the user's request and writes the plan that /js:exec builds. Lead starts it in /js:think and continues the same one with SendMessage. Never writes project code.
 model: opus
 effort: high
-disallowedTools: Bash, NotebookEdit
+disallowedTools: Bash, PowerShell, NotebookEdit
 skills:
   - js:ficent
   - js:dig

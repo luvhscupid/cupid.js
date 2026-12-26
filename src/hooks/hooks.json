@@ -9,6 +9,10 @@
       {
         "matcher": "Bash",
         "hooks": [{ "type": "command", "if": "Bash(cupid *)", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
       }
     ]
   }

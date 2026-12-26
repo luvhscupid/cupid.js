@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -435,6 +436,9 @@ def start(root, name, mode):
     if mode == "plan":
         set_active(root, run_id)
     print(f"{run_id}\nfolder: {run.rel}\nLead fills brief.md first, with the user's own words\n{next_step(run)}")
+    if mode == "plan" and git(root, "rev-parse", "--verify", "HEAD", ok=False).returncode:
+        print("note: this folder has no git history, and building needs one. When you show the plan, ask if you may "
+              "run `git init` and commit what is there as the first version")
 
 
 def show_plan(run):
@@ -613,7 +617,7 @@ def skills_add(args):
 def skills_list():
     found = all_skills()
     for s in found:
-        print(f"{s['kind']}/{s['name']}: {s['use_when']}\n  {s['path']}")
+        print(f"{s['name']} (kind: {s['kind']}): {s['use_when']}\n  {s['path']}")
         for word, names in (("wins over", s["beats"]), ("gives way to", s["yields_to"])):
             if names:
                 print(f"  {word} {', '.join(names)}")
@@ -700,8 +704,8 @@ def judge_call(event, root):
     tool, given = event.get("tool_name", ""), event.get("tool_input") or {}
     agent = event.get("agent_type", "") if event.get("agent_id") else ""
     role = agent[3:] if agent.startswith("js:") else ("other" if event.get("agent_id") else "lead")
-    if tool == "Bash":
-        for word in re.findall(r"(?:^|[;&|\n(`])\s*(?:\S*/)?cupid[ \t]+([a-z]+)", given.get("command", "")):
+    if tool in ("Bash", "PowerShell"):
+        for word in re.findall(r"\bcupid(?:\.py)?[\"']?[ \t]+([a-z]+)", given.get("command", "")):
             if word in LEAD_ONLY and role != "lead":
                 return f"only Lead runs `cupid {word}`"
             if word in TEST_ONLY and role != "test":
@@ -725,6 +729,9 @@ def judge_call(event, root):
         if role == "brain" and len(parts) < 2:
             return "Brain writes only in the run folder under .cupid/log/"
         return None
+    if role == "test" and inside(path, root) is None and any(
+            inside(path, os.path.realpath(d)) is not None for d in (tempfile.gettempdir(), event.get("scratchpad_dir")) if d):
+        return None  # Test may use temporary files while it tries things
     if role in ("brain", "test"):
         return f"{role.capitalize()} never changes the project. Write in the run folder under .cupid/log/"
     if role != "work" and inside(path, root) is not None:

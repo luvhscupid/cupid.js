@@ -8,7 +8,7 @@ argument-hint: "<your idea>"
 
 Load `js:lead` first. The idea: $ARGUMENTS
 
-1. **Open.** `cupid start <short-name>`. Put the user's words, unchanged, in `brief.md`, with the why and any limits they gave. If you don't know why they want it, ask that one thing first.
+1. **Open.** `cupid start <short-name>`. Fill in `brief.md` under its headings: the user's words unchanged, the why, and any limits they gave. If you don't know why they want it, ask that one thing first.
 2. **Explore.** Start `js:brain` with the run folder. Tell the user what it found in your own words: the ways to do it, its recommendation, what could go wrong, and its questions. Send their answers back to the same Brain. Repeat for as long as they want to think.
 3. **Ask for a plan.** When the direction is clear, ask whether they want it written as a plan. Until they do, stay in step 2.
 4. **Plan.** Run `cupid skills list` and give Brain the names that could help. Brain writes `plan.md`. Run `cupid plan`; if it lists problems, send them to Brain.
