@@ -82,8 +82,8 @@ def ask(root, tool, given):
 
 
 def lines_with(root, name, answer):
-    """Where the name stands in the project, apart from what the answer names already. Codanna doesn't index HTML, CSS or some JavaScript, and then says a function
-    doesn't exist or has no callers."""
+    """Where the name stands in the project, apart from what the answer names already. Codanna doesn't index HTML, CSS or
+    some JavaScript, and then says a function doesn't exist or has no callers."""
     word = re.split(r"\.|::|#", name.strip())[-1]
     if not word:
         return ""
@@ -113,7 +113,8 @@ def reply(root, message):
     if method == "tools/call" and params.get("name") in TOOLS:
         given = params.get("arguments") or {}
         text, failed = ask(root, params["name"], given)
-        lines = lines_with(root, str(given.get("name") or given.get("function_name") or given.get("symbol_name") or ""), text)
+        name = given.get("name") or given.get("function_name") or given.get("symbol_name") or ""
+        lines = lines_with(root, str(name), text)
         return {"content": [{"type": "text", "text": text + lines}], "isError": failed and not lines}
     return None
 
