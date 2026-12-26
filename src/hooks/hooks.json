@@ -11,7 +11,7 @@
         "hooks": [{ "type": "command", "if": "Bash(cupid *)", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
       },
       {
-        "matcher": "PowerShell",
+        "matcher": "PowerShell|mcp__.*__ctx_.*",
         "hooks": [{ "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/cupid\" hook", "timeout": 15 }]
       }
     ]

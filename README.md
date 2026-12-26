@@ -27,6 +27,13 @@ A small team for [Claude Code](https://claude.com/claude-code). You talk to one 
 4. A fail goes back to the same Work with the details. After three fails, you decide what happens.
 5. A pass brings the work to your branch, and Lead explains what you got and what still needs your eyes.
 
+## What it stands on
+
+- **[Codanna](https://github.com/bartolli/codanna)** finds code by what it does, so the team reads a few lines instead of whole files.
+- **[context-mode](https://github.com/mksglu/context-mode)** keeps big tool output out of the conversation.
+- **Lean rules**, Cupid's own: use what's already there, and write the least code that gives the same result. Safety is never cut.
+- **A compressor**, Cupid's own: long test and build output becomes a short view, and the full text stays on disk.
+
 ## Install
 
 You need Claude Code 2.1.296 or newer, git, and Python 3.9 or newer. On Windows, Git Bash too.
@@ -34,7 +41,11 @@ You need Claude Code 2.1.296 or newer, git, and Python 3.9 or newer. On Windows,
 ```
 /plugin marketplace add luvhscupid/cupid.js
 /plugin install js@cupid
+/plugin marketplace add mksglu/context-mode
+/plugin install context-mode@context-mode
 ```
+
+Codanna is a separate program: follow [its install page](https://docs.codanna.sh/installation). Cupid works without Codanna or context-mode too, but uses more. `cupid tools` says what is missing.
 
 ## Where things go
 

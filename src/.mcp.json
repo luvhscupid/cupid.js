@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "codanna": { "command": "${CLAUDE_PLUGIN_ROOT}/bin/cupid", "args": ["codanna"] }
+  }
+}

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -17,11 +18,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from squeeze import squeeze
+
 FIRST_LINE = "Requires /js:exec"
 SECTIONS = ["Why", "Approach", "Criteria", "Tasks", "Skills", "Risks", "Later"]
 BUILDING = ("building", "locked", "passed")  # code may change only in these stages, and only by Work
 TRIES = 3
 CHECK_TIMEOUT = int(os.environ.get("CUPID_CHECK_TIMEOUT", "300"))
+SQUEEZE_TIMEOUT = 570  # just under the longest a Bash call may take
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,48}")
 
 
@@ -297,20 +301,29 @@ def stop_tree(proc):
     proc.wait()
 
 
-def run_check(run, name, out):
-    """Run checks/<name>.sh from the project folder. Output goes to a file, so a stray child can't hold it open."""
-    env = dict(os.environ, CUPID_CHECKS=(run.dir / "checks").as_posix(), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+def run_bash(args, cwd, out, timeout, env=None):
+    """Run bash with its output going to a file, so a stray child can't hold it open. Return the exit code."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    began = time.monotonic()
     with open(out, "wb") as f:
-        proc = subprocess.Popen([find_bash(), f"{run.rel}/checks/{name}.sh"], cwd=run.root, env=env, stdout=f,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=os.name != "nt")
+        proc = subprocess.Popen([find_bash(), *args], cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=os.name != "nt")
         try:
-            code = proc.wait(CHECK_TIMEOUT)
+            return proc.wait(timeout)
         except subprocess.TimeoutExpired:
-            code = "timeout"
+            return "timeout"
         finally:
             stop_tree(proc)
+
+
+def view(path, root, limit=3500):
+    return squeeze(Path(path).read_bytes().decode("utf-8", "replace"), path.relative_to(root).as_posix(), limit)
+
+
+def run_check(run, name, out):
+    """Run checks/<name>.sh from the project folder."""
+    env = dict(os.environ, CUPID_CHECKS=(run.dir / "checks").as_posix(), PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+    began = time.monotonic()
+    code = run_bash([f"{run.rel}/checks/{name}.sh"], run.root, out, CHECK_TIMEOUT, env)
     return {"exit": code, "seconds": round(time.monotonic() - began, 1), "output": out.relative_to(run.dir).as_posix(),
             "output_sha": sha(out)}
 
@@ -391,6 +404,9 @@ def check(run):
               "problems": problems}
     run.save(f"check {number}: " + ("; ".join(problems) or "all passed"), stage="locked",
              checks=run["checks"] + [record])
+    failed = [r for r in results.values() if r["exit"] != 0]
+    for r in failed[:3]:
+        print(f"--- {r['output']}\n{view(run.dir / r['output'], run.root, 900)}")
     print("; ".join(problems) if problems else "every check passed")
     print(f"next: Test reviews the change (`git diff {run['base'][:10]}`), writes {run.rel}/reviews/"
           f"{len(run['verdicts']) + 1}.md naming every criterion, then `cupid verdict pass` or `cupid verdict fail`")
@@ -426,7 +442,52 @@ def verdict(run, result):
     print(f"recorded: {result}\n{next_step(run)}")
 
 
+# ---------------------------------------------------------------- the infrastructure
+
+def squeeze_command(root, command):
+    """Run a noisy command, keep all of its output in the run's folder, and print the short view."""
+    log = Path(root) / ".cupid" / "log"
+    folder = (log / active_id(root) if active_id(root) else log) / "output"
+    keep_out_of_git(root)
+    out = folder / f"{datetime.now().strftime('%H%M%S-%f')}.txt"
+    code = run_bash(["-c", command[0] if len(command) == 1 else shlex.join(command)], root, out, SQUEEZE_TIMEOUT)
+    print(view(out, root))
+    print(f"exit {code}")
+    sys.stdout.flush()
+    sys.exit(124 if code == "timeout" else code if 0 <= code < 256 else 1)
+
+
+def tools():
+    """What Cupid stands on and isn't here: (name, what it's for, how to get it)."""
+    missing = []
+    if not shutil.which("codanna"):
+        missing.append(("Codanna", "finds code without reading whole files",
+                        "https://docs.codanna.sh/installation, then restart Claude Code"))
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        found = "context-mode@" in read_text(config / "plugins" / "installed_plugins.json")
+    except OSError:
+        found = False
+    if not found:
+        missing.append(("context-mode", "keeps big tool output out of the conversation",
+                        "/plugin marketplace add mksglu/context-mode, then /plugin install context-mode@context-mode"))
+    return missing
+
+
+def show_tools():
+    for name, why, how in tools():
+        print(f"missing: {name} ({why}). To add it: {how}")
+    if not tools():
+        print("Codanna and context-mode are both here")
+
+
 # ---------------------------------------------------------------- run commands
+
+def keep_out_of_git(root):
+    ignore = Path(root) / ".cupid" / ".gitignore"
+    if not ignore.exists():
+        write_text(ignore, "*\n")  # nothing of Cupid's ever reaches the user's repository
+
 
 def start(root, name, mode):
     slug(name)
@@ -437,9 +498,7 @@ def start(root, name, mode):
             raise Refused(f"{current.id} is still being built. Finish it, or `cupid stop \"<why>\"`")
     folder = Path(root) / ".cupid" / "log" / run_id
     folder.mkdir(parents=True)
-    ignore = Path(root) / ".cupid" / ".gitignore"
-    if not ignore.exists():
-        write_text(ignore, "*\n")  # nothing of Cupid's ever reaches the user's repository
+    keep_out_of_git(root)
     write_json(folder / "run.json", {
         "id": run_id, "mode": mode, "stage": "planning" if mode == "plan" else "reading", "created": now(),
         "plan_sha": None, "approvals": [], "base": None, "base_branch": None, "branch": None, "lock": None,
@@ -450,6 +509,8 @@ def start(root, name, mode):
     if mode == "plan":
         set_active(root, run_id)
     print(f"{run_id}\nfolder: {run.rel}\nLead fills brief.md first, with the user's own words\n{next_step(run)}")
+    for name, why, how in tools():
+        print(f"missing: {name} ({why}). Tell the user once, and offer to go on without it. To add it: {how}")
     if mode == "plan" and git_missing(root):
         print(f"before building, {git_missing(root)}. Settle this with the user when you show the plan")
 
@@ -711,13 +772,22 @@ def inside(path, folder):
         return None
 
 
+def strings(value):
+    """Every piece of text in a tool's input, however deep."""
+    if isinstance(value, str):
+        return [value]
+    inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    return [text for item in inner for text in strings(item)]
+
+
 def judge_call(event, root):
     """Return why this tool call is refused, or None."""
     tool, given = event.get("tool_name", ""), event.get("tool_input") or {}
     agent = event.get("agent_type", "") if event.get("agent_id") else ""
     role = agent[3:] if agent.startswith("js:") else ("other" if event.get("agent_id") else "lead")
-    if tool in ("Bash", "PowerShell"):
-        for word in re.findall(r"\bcupid(?:\.py)?[\"']?[ \t]+([a-z]+)", given.get("command", "")):
+    if tool in ("Bash", "PowerShell") or "__ctx_" in tool:  # context-mode can run commands too
+        said = "\n".join(strings(given))
+        for word in re.findall(r"\bcupid(?:\.py)?[\"']?[ \t]+([a-z]+)", said):
             if word in LEAD_ONLY and role != "lead":
                 return f"only Lead runs `cupid {word}`"
             if word in TEST_ONLY and role != "test":
@@ -794,6 +864,10 @@ def parser():
     add("finish", "bring passed work to the user's branch, or close a read (Lead)").add_argument("run", nargs="?")
     add("stop", "stop the run and keep its work (Lead)").add_argument("words", type=words)
     add("resume", "pick up a stopped or saved run (Lead)").add_argument("run")
+    add("tools", "what Cupid stands on, and what is missing")
+    add("codanna", "the code finder, started by Claude Code")
+    add("squeeze", "run a command, keep all its output, print a short view").add_argument(
+        "words", nargs=argparse.REMAINDER, metavar="command")
     s = add("skills", "Cupid's own skill library").add_subparsers(dest="what", required=True)
     s.add_parser("list")
     s.add_parser("remove").add_argument("name")
@@ -823,7 +897,17 @@ def main(argv=None):
         return evo(args)
     if args.command == "skills":
         return {"list": skills_list, "remove": lambda: skills_remove(args.name), "add": lambda: skills_add(args)}[args.what]()
+    if args.command == "tools":
+        return show_tools()
     root = project_root()
+    if args.command == "codanna":
+        import codanna
+        return codanna.serve(root)
+    if args.command == "squeeze":
+        given = args.words[1:] if args.words[:1] == ["--"] else args.words
+        if not given:
+            raise Refused("say which command: `cupid squeeze npm test`")
+        return squeeze_command(root, given)
     if args.command == "start":
         return start(root, args.name, args.mode)
     if args.command == "status":

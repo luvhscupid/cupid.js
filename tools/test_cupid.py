@@ -413,6 +413,8 @@ class HookTests(Case):
                 self.assertEqual(self.ask(role, "Bash", command=command) == "", may, f"{role} {command}")
         for command in ('& "C:/Git/bin/bash.exe" cupid verdict pass', 'python "C:/x/cupid.py" check'):
             self.assertIn("only Test", self.ask("js:work", "PowerShell", command=command))
+        self.assertIn("only Test", self.ask("js:work", "mcp__plugin_context-mode_context-mode__ctx_batch_execute",
+                                            commands=[{"command": "ls\ncupid verdict pass"}]))
         self.assertIn("only Lead", self.ask("js:work", "Bash", command="cupid approve 'yes'"))
         self.assertEqual(self.ask("js:work", "Bash", command="cupid status"), "")
 
@@ -451,6 +453,105 @@ class SkillTests(Case):
         self.write("in/x/SKILL.md", "# x\n")
         self.refused("skills", "add", "in/x", "--name", "../../x", "--kind", "a", "--use-when", "b", "--source", "c",
                      says="small letters")
+
+
+class SqueezeTests(Case):
+    def view(self, script):
+        self.write("noisy.py", script)
+        p = subprocess.run([BASH, (SRC / "bin" / "cupid").as_posix(), "squeeze", PY, "noisy.py"], cwd=self.root,
+                           env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertNotIn("Traceback (most recent call last):\n  File \"" + str(SRC), p.stdout + p.stderr)
+        return p.returncode, p.stdout
+
+    def test_a_failure_in_the_middle_is_kept(self):
+        code, out = self.view("for n in range(4000):\n print('ok test', n, 'passed in 0.1s')\n if n == 2345: "
+                              "print('FAILED test_money: expected 5, got 6')\nprint('1 failed')\nraise SystemExit(3)")
+        self.assertEqual(code, 3)
+        self.assertLess(len(out.encode()), 4000)
+        for kept in ("expected 5, got 6", "1 failed", "left out]", "exit 3", "ok test 0"):
+            self.assertIn(kept, out)
+        full = self.root / re.search(r"Everything is in (\S+):", out)[1]
+        self.assertEqual(len(full.read_text().splitlines()), 4002)
+        gap = re.search(r"\[lines (\d+)-(\d+) left out\]", out)
+        self.assertGreater(int(gap[2]), int(gap[1]))
+
+    def test_short_output_is_left_alone(self):
+        self.assertEqual(self.view("print('hi')"), (0, "hi\nexit 0\n"))
+
+    def test_many_errors_and_long_lines_still_fit(self):
+        for script in ("for n in range(3000): print('error', chr(97 + n % 26) * 9, n)", "print('x' * 90000)",
+                       "for n in range(9): print('é' * 2000)"):
+            self.assertLess(len(self.view(script)[1]), 4000)
+
+    def test_a_json_list_keeps_the_odd_one(self):
+        _, out = self.view("import json\nprint(json.dumps([{'id': n, 'state': 'error: disk full' if n == 700 else "
+                           "'fine'} for n in range(1000)]))")
+        for kept in ("disk full", "a JSON list of 1000", "fields id, state", "[0]", "[999]"):
+            self.assertIn(kept, out)
+
+    def test_progress_bars_and_colours_go(self):
+        self.assertIn("100%\nred", self.view(r"print('1%\r50%\r100%\n\x1b[31mred\x1b[0m')")[1])
+
+    def test_shell_syntax_works_and_nothing_reaches_git(self):
+        self.assertIn("2", self.cupid("squeeze", "echo 1 | sed s/1/2/"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_failed_check_shows_why(self):
+        self.locked()
+        self.built("print(6)\n")
+        self.assertIn("expected 5, got 6", self.cupid("check"))
+
+
+FAKE_CODANNA = """import sys, json, pathlib
+root = pathlib.Path.cwd()
+with open(root / '.cupid' / 'calls', 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')
+if 'index' not in sys.argv: print('found add at add.py:2')
+"""
+
+
+class CodannaTests(Case):
+    def talk(self, *messages):
+        lines = "".join(json.dumps({"jsonrpc": "2.0", "id": n, **m}) + "\n" for n, m in enumerate(messages))
+        return [json.loads(line) for line in self.cupid("codanna", stdin=lines).splitlines()]
+
+    def install(self):
+        folder = self.tmp / "tools"
+        folder.mkdir()
+        (folder / "fake.py").write_text(FAKE_CODANNA)
+        if os.name == "nt":
+            (folder / "codanna.cmd").write_text(f'@"{sys.executable}" "{folder / "fake.py"}" %*\n')
+        else:
+            (folder / "codanna").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{folder / "fake.py"}" "$@"\n')
+            (folder / "codanna").chmod(0o755)
+        self.env["PATH"] = str(folder) + os.pathsep + self.env["PATH"]
+
+    def test_it_indexes_once_and_answers(self):
+        self.install()
+        call = {"method": "tools/call", "params": {"name": "find_symbol", "arguments": {"name": "add"}}}
+        hello, tools, first, second, unknown = self.talk({"method": "initialize", "params": {}},
+                                                         {"method": "tools/list"}, call, call, {"method": "x"})
+        self.assertEqual(hello["result"]["serverInfo"]["name"], "codanna")
+        self.assertEqual(len(tools["result"]["tools"]), 6)
+        self.assertEqual(first["result"], {"content": [{"type": "text", "text": "found add at add.py:2"}],
+                                           "isError": False})
+        self.assertEqual(first["result"], second["result"])
+        self.assertIn("error", unknown)
+        calls = (self.root / ".cupid/calls").read_text().splitlines()
+        self.assertEqual(sum('"index"' in c for c in calls), 1)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_claude_code_can_start_it(self):
+        server = json.loads((SRC / ".mcp.json").read_text())["mcpServers"]["codanna"]
+        command = server["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(SRC)) + (".cmd" if os.name == "nt" else "")
+        p = subprocess.run([command, *server["args"]], cwd=self.root, env=self.env, text=True, capture_output=True,
+                           input='{"jsonrpc": "2.0", "id": 1, "method": "ping"}\n')
+        self.assertEqual(json.loads(p.stdout)["result"], {}, p.stderr)
+
+    @unittest.skipIf(shutil.which("codanna"), "Codanna is installed here")
+    def test_without_codanna_the_roles_see_no_tools(self):
+        self.assertEqual(self.talk({"method": "tools/list"})[0]["result"], {"tools": []})
+        self.assertIn("missing: Codanna", self.cupid("tools"))
+        self.assertIn("missing: Codanna", self.cupid("start", "x"))
 
 
 class EvoTests(Case):

@@ -6,7 +6,12 @@ user-invocable: false
 
 # ficent
 
-**Efficient.** Read what the job needs, once. Pass a path instead of pasting a file. Keep replies short; detail belongs in the run folder. Don't read Cupid's own program: its messages tell you what you need, and `cupid <command> --help` the rest.
+**Efficient.** Read what the job needs, once. Pass a path instead of pasting a file.
+- **Finding code:** ask Codanna (`semantic_search_with_context`, `find_symbol`, `find_callers`, `analyze_impact`), then open only the lines it points to. Grep is for exact text, and for when Codanna isn't there.
+- **Noisy commands** (tests, builds, installs): `cupid squeeze <command>`. You see a short view and the exit code; all of the output is in the file it names. Read the lines you need from there before you decide on something the view leaves out.
+- **Other big output** (pages, long files, data): context-mode's `ctx_` tools keep it out of your context.
+
+ Keep replies short; detail belongs in the run folder. Don't read Cupid's own program: its messages tell you what you need, and `cupid <command> --help` the rest.
 
 **Sufficient.** Do all of what was asked and nothing more. Stop when it's done.
 

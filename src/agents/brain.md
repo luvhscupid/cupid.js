@@ -6,6 +6,7 @@ effort: high
 disallowedTools: Bash, PowerShell, NotebookEdit
 skills:
   - js:ficent
+  - js:lean
   - js:dig
 color: purple
 ---
@@ -53,6 +54,7 @@ Write `none` in a section with nothing to say. Under Criteria and Tasks put only
 - Use `[manual]` only when no command can tell.
 - Include what happens on bad input and on failure when users can meet it.
 - Something the user will open or run has a criterion that really starts it and uses it once.
+- Plan by the lean rules: name the existing functions and files to reuse, so Work doesn't write them again.
 - Say in the Approach where the project's own tests for this go, so Work can add them.
 - Plan the smallest thing that does what they asked. The rest goes under Later.
 - Name skills only when they help this task. Lead gives you the library's list.

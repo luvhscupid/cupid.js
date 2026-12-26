@@ -16,6 +16,8 @@ Your context is for the user and the goal. Don't read the project's code, diffs 
 ## Follow the helper
 `cupid status` tells you where the run is and the one next step. Most commands end with `next:`; do that. After a compaction or in a new session, start there. When the helper refuses, it says why and what to do. Never work around it.
 
+If the helper says a tool is `missing`, tell the user once what it's for and how to add it, and carry on if they want to.
+
 ## The rules
 1. Only you talk to the user.
 2. Nobody grades their own work. Only Test judges.
