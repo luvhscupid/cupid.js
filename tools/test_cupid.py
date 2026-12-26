@@ -199,6 +199,11 @@ class RunTests(Case):
             self.cupid("start", "again", "--mode", "read")
         self.assertEqual(self.cupid("runs").count("again"), 3)
 
+    def test_a_project_file_cant_replace_pythons_own(self):
+        self.write("argparse.py", "raise SystemExit('the project ran instead')\n")
+        self.env["PYTHONPATH"] = str(self.root)
+        self.assertIn("no run is active", self.cupid("status"))
+
     def test_nothing_is_built_without_a_yes(self):
         self.planned()
         self.refused("go", says="planning")
@@ -417,12 +422,10 @@ class RunTests(Case):
         self.cupid("note", "Work: the plan named a file that isn't there")
         self.assertIn("  Work: the plan named a file", self.cupid("finish"))
 
-    def test_the_projects_python_files_dont_break_the_helper(self):
-        self.write("argparse.py", "raise SystemExit('wrong module')\n")
-        self.commit("a file named like Python's own")
+    def test_a_check_still_sees_the_users_pythonpath(self):
         self.env["PYTHONPATH"] = str(self.root)
         self.building()
-        self.write(self.rel("checks/C2.sh"), '[ -n "$PYTHONPATH" ]\n')  # a check still sees the user's setting
+        self.write(self.rel("checks/C2.sh"), '[ -n "$PYTHONPATH" ]\n')
         self.cupid("lock")
 
     @unittest.skipIf(os.name == "nt", "Windows ends a program without telling it")
