@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (not released yet)
+## 1.2.0 (Dec 26, 2026)
 
 - Your yes answers one question. Cupid listens only from the moment Lead asks until you say yes, an older message doesn't count, and Lead has to quote your whole message, not a piece of it.
 - Saving a plan for later puts it away: Cupid stops keeping what you type.
