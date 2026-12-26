@@ -12,6 +12,8 @@ import time
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 WAITS = (0.5, 1, 2, 4, 8)  # Codanna lets one session write at a time; the others try again
 NAME = {"function_name": TEXT, "symbol_id": NUMBER}
+READY = {"anthropic/alwaysLoad": True}  # else Claude Code lists a tool by name only, and no role ever loaded one
+UPFRONT = ("semantic_search_with_context", "find_callers")
 TOOLS = {  # name: (description, arguments, required)
     "semantic_search_with_context": ("Find code by what it does. Returns places, callers and what they call.",
                                      {"query": TEXT, "limit": NUMBER}, ["query"]),
@@ -80,7 +82,7 @@ def reply(root, message):
         return {}
     if method == "tools/list":
         return {"tools": [{"name": name, "description": about, "annotations": {"readOnlyHint": True}, "inputSchema": {
-            "type": "object", "properties": arguments, "required": required}}
+            "type": "object", "properties": arguments, "required": required}, **({"_meta": READY} if name in UPFRONT else {})}
             for name, (about, arguments, required) in TOOLS.items()] if shutil.which("codanna") else []}
     if method == "tools/call" and params.get("name") in TOOLS:
         text, failed = ask(root, params["name"], params.get("arguments") or {})

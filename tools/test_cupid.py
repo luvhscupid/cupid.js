@@ -648,7 +648,7 @@ class HookTests(Case):
         self.assertEqual(self.cupid("hook", stdin="not json").strip(), "")
 
     def test_the_hooks_start_python_only_when_a_run_needs_them(self):
-        fake = self.tmp / "fake"
+        fake = self.tmp / "bin"  # Git's bash on Windows puts ~/bin first, whatever PATH says
         fake.mkdir()
         (fake / "python3").write_text("#!/bin/sh\necho Python ran\n", newline="\n")
         (fake / "python3").chmod(0o755)
@@ -656,7 +656,8 @@ class HookTests(Case):
         real = dict(self.env)
 
         def started():
-            self.env.update(PATH=str(fake) + os.pathsep + real["PATH"], CLAUDE_PROJECT_DIR=str(self.root / "sub"))
+            self.env.update(HOME=str(self.tmp), PATH=str(fake) + os.pathsep + real["PATH"],
+                            CLAUDE_PROJECT_DIR=str(self.root / "sub"))
             answers = ["Python ran" in self.cupid(*args, stdin="{}") for args in (["hook"], ["hook", "run"])]
             self.env = dict(real)
             return answers
@@ -782,6 +783,8 @@ class CodannaTests(Case):
                                                          {"method": "tools/list"}, call, call, {"method": "x"})
         self.assertEqual(hello["result"]["serverInfo"]["name"], "codanna")
         self.assertEqual(len(tools["result"]["tools"]), 6)
+        self.assertEqual([t["name"] for t in tools["result"]["tools"] if t.get("_meta", {}).get("anthropic/alwaysLoad")],
+                         ["semantic_search_with_context", "find_callers"])
         self.assertEqual(first["result"], {"content": [{"type": "text", "text": "found add at add.py:2"}],
                                            "isError": False})
         self.assertEqual(first["result"], second["result"])
