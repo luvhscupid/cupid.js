@@ -99,6 +99,5 @@ def squeeze(text, where, limit=LIMIT):
         except ValueError:
             pass
     body, about = view or squeeze_lines(text, room)
-    if len(body) >= len(text):
-        return text
-    return f"{body}\n[short view of {about}. Everything is in {where}: read the lines you need from there]"
+    short = f"{body}\n[short view of {about}. Everything is in {where}: read the lines you need from there]"
+    return short if len(short) < len(text) else text
