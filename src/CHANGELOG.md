@@ -4,6 +4,7 @@
 
 - Faster: Cupid's hooks no longer start Python when no run needs them. On a Windows PC that took 2 to 4 seconds on every message, in every project.
 - The roles are told to load Codanna's tools first. In a real run none of them had used it.
+- `/js:read` saves its report early, so a run that's cut off still leaves one.
 
 ## 1.1.0 (Dec 26, 2026)
 
