@@ -135,9 +135,52 @@ class RunTests(Case):
 
     def test_the_printed_undo_works(self):
         self.passed()
-        undo = re.search(r"git (revert \S+)`", self.cupid("finish"))[1]
-        self.git(*undo.split(), "--no-edit")
+        self.undo(self.cupid("finish"))
         self.assertFalse((self.root / "add.py").exists())
+
+    def undo(self, out):
+        self.git(*re.search(r"git (revert [^`]+)`", out)[1].split(), "--no-edit")
+
+    def test_the_undo_leaves_the_users_own_commits(self):
+        self.locked()
+        self.built("print(6)\n")
+        self.git("checkout", "-q", "main")
+        self.write("mine.txt", "mine\n")
+        self.commit("the user's own")
+        self.git("checkout", "-q", "-")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.built()
+        self.cupid("check")
+        self.review(1)
+        self.cupid("verdict", "pass")
+        self.undo(self.cupid("finish"))
+        self.assertTrue((self.root / "mine.txt").exists())
+        self.assertFalse((self.root / "add.py").exists())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_a_refused_merge_can_be_tried_again(self):
+        self.passed()
+        hook = self.root / ".git" / "hooks" / "pre-merge-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n", newline="\n")
+        hook.chmod(0o755)
+        self.cupid("finish", ok=False)
+        self.assertTrue(self.git("branch", "--show-current").startswith("cupid/"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        hook.unlink()
+        self.cupid("finish")
+
+    def test_a_yes_to_a_changed_plan_brings_new_tries(self):
+        self.locked()
+        for number in (1, 2, 3):
+            self.built(f"print({number + 5})\n")
+            self.cupid("check")
+            self.review(number)
+            self.cupid("verdict", "fail")
+        self.cupid("approve", "yes, change it")
+        self.cupid("lock")
+        self.built()
+        self.cupid("check")
 
     def test_nothing_is_built_without_a_yes(self):
         self.planned()
@@ -340,7 +383,7 @@ class RunTests(Case):
         self.env["CUPID_CHECK_TIMEOUT"] = "1"
         self.building()
         self.write(self.rel("checks/C1.sh"), "sleep 60\n")
-        self.assertIn("exit timeout", self.cupid("lock"))
+        self.refused("lock", says="C1 never finished")
 
 
 class PlanTests(Case):
@@ -415,6 +458,12 @@ class HookTests(Case):
             self.assertIn("only Test", self.ask("js:work", "PowerShell", command=command))
         self.assertIn("only Test", self.ask("js:work", "mcp__plugin_context-mode_context-mode__ctx_batch_execute",
                                             commands=[{"command": "ls\ncupid verdict pass"}]))
+        for role, command in (("js:brain", "cupid evo yes 1"), ("js:work", "cd x; cupid skills remove y"),
+                              ("js:work", '& "C:/x/bin/cupid" go'), ("js:work", "FOO=1 cupid stop x"),
+                              ("js:work", "bash -c 'cupid finish'")):
+            self.assertIn("only Lead", self.ask(role, "PowerShell", command=command) or "", command)
+        for command in ('git commit -m "make cupid check faster"', "cupid evo list", "cupid skills list"):
+            self.assertFalse(self.ask("js:work", "PowerShell", command=command), command)
         self.assertIn("only Lead", self.ask("js:work", "Bash", command="cupid approve 'yes'"))
         self.assertEqual(self.ask("js:work", "Bash", command="cupid status"), "")
 
@@ -440,6 +489,8 @@ class SkillTests(Case):
         self.assertIn("compare it with tabs", self.add("spaces", ok=False))
         self.add("spaces", "--beats", "tabs")
         self.assertIn("wins over tabs", self.cupid("skills", "list"))
+        self.planned(re.sub(r"## Skills\n[^#]*", "## Skills\n- spaces\n- tabs\n\n", PLAN))
+        self.assertIn("the user's choice: spaces wins over tabs", self.cupid("plan"))
 
     def test_replacing_and_removing_keep_the_old_copy(self):
         self.add("tabs")

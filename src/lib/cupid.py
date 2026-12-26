@@ -368,6 +368,8 @@ def lock_checks(run):
     if check_files(run) != files:
         problems.append("a check changed the check files")
     for name, result in results.items():
+        if criteria[name]["kind"] == "new" and result["exit"] == "timeout":
+            problems.append(f"{name} never finished, which doesn't show that the feature is missing")
         if criteria[name]["kind"] == "new" and result["exit"] == 0:
             problems.append(f"{name} already passes before any work, so it proves nothing")
         if criteria[name]["kind"] == "keep" and result["exit"] != 0:
@@ -524,6 +526,10 @@ def show_plan(run):
     for name in skills:
         print(f"  skill {name}: " + (known[name]["path"] if name in known else
                                     "not in Cupid's library. Use it if Claude Code has it, or offer /js:install"))
+        for word, names in (("wins over", known[name]["beats"]), ("gives way to", known[name]["yields_to"])) \
+                if name in known else ():
+            for other in set(names) & set(skills):
+                print(f"  the user's choice: {name} {word} {other}")
 
 
 def approve(run, words):
@@ -531,7 +537,7 @@ def approve(run, words):
     load_plan(run)
     changes = {"plan_sha": sha(run.dir / "plan.md"), "approvals": run["approvals"] + [{"at": now(), "words": words}]}
     if run["stage"] in BUILDING:  # a changed plan or check: everything is proven again
-        changes.update(stage="building", lock=None)
+        changes.update(stage="building", lock=None, tries=run.fails() + TRIES)
     else:
         changes["stage"] = "approved"
     run.save("approved: " + words, **changes)
@@ -572,11 +578,16 @@ def finish(run):
     if git(root, "merge-base", "--is-ancestor", base, "HEAD", ok=False).returncode:
         raise Refused(f"{base} moved on during the run. Work runs `git merge {base}`, then Test checks again")
     git(root, "checkout", "-q", base)
-    git(root, "merge", "-q", "--ff-only", run["branch"])
+    try:  # one merge commit, so one command undoes the run and nothing else
+        git(root, "merge", "-q", "--no-ff", "-m", f"Merge {run['branch']}", run["branch"])
+    except Refused:
+        git(root, "merge", "--abort", ok=False)
+        git(root, "checkout", "-q", run["branch"])
+        raise
     git(root, "branch", "-q", "-d", run["branch"])
     run.save("finished", stage="done")
     set_active(root, "")
-    print(f"done: every check passed and the work is on {base}. To undo: `git revert {run['base'][:10]}..{last['commit'][:10]}`")
+    print(f"done: every check passed and the work is on {base}. To undo: `git revert -m 1 {head(root)[:10]}`")
     criteria, _, _ = load_plan(run)
     for name, info in criteria.items():
         if info["kind"] == "manual":
@@ -763,6 +774,11 @@ def after_run(run):
 
 LEAD_ONLY = {"start", "approve", "go", "finish", "stop", "resume", "more"}
 TEST_ONLY = {"lock", "check", "verdict"}
+# `cupid <word>` where a command starts, or after a program that runs it: not in a sentence, such as a commit message
+PLACE = r"""(?:"[^"\n]*[/\\]|'[^'\n]*[/\\]|[^\s"']*[/\\]|["'])?"""
+RUNNER = rf"""(?:{PLACE}(?:bash|sh|py|python3?|pwsh|powershell|cmd|env|exec|command|time|if|then|do)(?:\.exe)?["']?[ \t]+)"""
+CUPID_CALL = re.compile(rf"""(?:^|[;&|({{`])[ \t]*(?:{RUNNER}|\w+=\S*[ \t]+|[-/]\w+[ \t]+)*"""
+                        rf"""{PLACE}cupid(?:\.py|\.cmd)?["']?[ \t]+([a-z]+)(?:[ \t]+(\w+))?""", re.M)
 
 
 def inside(path, folder):
@@ -787,8 +803,8 @@ def judge_call(event, root):
     role = agent[3:] if agent.startswith("js:") else ("other" if event.get("agent_id") else "lead")
     if tool in ("Bash", "PowerShell") or "__ctx_" in tool:  # context-mode can run commands too
         said = "\n".join(strings(given))
-        for word in re.findall(r"\bcupid(?:\.py)?[\"']?[ \t]+([a-z]+)", said):
-            if word in LEAD_ONLY and role != "lead":
+        for word, what in CUPID_CALL.findall(said):
+            if role != "lead" and (word in LEAD_ONLY or (word in ("evo", "skills") and what != "list")):
                 return f"only Lead runs `cupid {word}`"
             if word in TEST_ONLY and role != "test":
                 return f"only Test runs `cupid {word}`: nobody grades their own work. Start js:test"
