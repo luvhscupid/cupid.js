@@ -1,16 +1,10 @@
 {
   "name": "js",
   "displayName": "Cupid.js",
-  "version": "0.9.1",
-  "description": "Cupid.js (\"js\" means just): one Lead you talk to, a Brain that plans, Work that builds and Test that proves it with evidence. Modes: /js:think, /js:exec, /js:read, /js:install, /js:doctor.",
-  "author": {
-    "name": "luvhscupid"
-  },
+  "version": "1.0.0",
+  "description": "A small team for Claude Code. Lead talks to you, Brain plans, Work builds, Test proves it.",
+  "author": { "name": "luvhscupid" },
   "repository": "https://github.com/luvhscupid/cupid.js",
   "license": "MIT",
-  "keywords": [
-    "agents",
-    "orchestration",
-    "verification"
-  ]
+  "keywords": ["agents", "planning", "testing"]
 }

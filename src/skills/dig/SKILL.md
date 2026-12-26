@@ -1,14 +1,16 @@
 ---
 name: dig
-description: Cupid.js dig ability. Launch 3 to 6 Haiku diggers on narrow slices of a codebase or question, then confirm every finding yourself before it counts. Used by Test in /js:read and by Brain when researching.
+description: Cupid.js dig, a small swarm of Haiku readers for questions that span many files or pages. Brain and Test use it.
 user-invocable: false
 ---
 
-# dig: Haiku swarm
+# dig
 
-1. Split the question into 3 to 6 narrow slices (a folder, a file set, one question each).
-2. Launch one `js:digger` per slice with the Agent tool, in parallel. Each returns at most 40 lines, every finding as `file:line | "quote" | what it shows`.
-3. **Confirm every finding:** put the diggers' lines in one file and run `cupid state confirm <file>`. It checks each quote is really at that `file:line` and writes `<file>.confirmed.md`, marking the rest `unconfirmed (haiku only)`. Use only confirmed findings as facts. Diggers are fast readers, not judges.
-4. Write the confirmed findings to a file in the run or read folder and pass on the path plus a 5-line summary.
+Count first: `git ls-files <place>`, or the pages you'd open. **More than 15 files or 3,000 lines to read: dig, before you read on your own.** Haiku reads for a small part of your price, so a tight budget is a reason to dig, not to skip it. Under that, just read.
 
-Fallback: if you can't launch subagents (some environments allow only one layer), say so in your reply; Lead launches the diggers and passes you the findings.
+1. Split the question into 2 to 6 slices that don't overlap: a folder each, or a question each.
+2. Start one `js:digger` per slice with the Agent tool, all in one message so they run together. Give each its question, its place, and what doesn't count.
+3. Diggers are quick, not careful. Open every quote you mean to rely on and check it yourself before it becomes a finding.
+4. Say which slices came back empty or weren't covered.
+
+If you can't start agents here, read the slices yourself, one after another.

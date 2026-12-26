@@ -1,15 +1,40 @@
 ---
 name: read
-description: A fresh Cupid.js Test reviews code like a dedicated engineer and writes a report with findings rated major to minor, each with evidence, plus patch instructions in spec format; "/js:read deep" uses Opus. Start it when the user types /js:read, or right after they say yes to your offer of a Cupid.js code review. Never start it on your own for ordinary chat, questions or code help.
-argument-hint: "[path or question] [deep]"
+description: Have Test inspect existing code or a finished run against its plan, and write a report with ranked problems and exact fixes. Changes nothing. Use when the user types /js:read or asks Cupid to review something.
+argument-hint: "[files, a folder, a run, or nothing for the whole project]"
 ---
 
 # /js:read
 
-Load the `js:lead` skill first and follow it. Input: $ARGUMENTS
+Load `js:lead` first. What to read: $ARGUMENTS
 
-1. `cupid state read` creates `.cupid/reads/<NNN>/` and prints its path.
-2. Start a **fresh** Test (`js:test`), never one from an exec run, in read mode. Root model: Sonnet by default, Opus when the input says `deep` (D9).
-3. Big codebase: Test uses `dig` (Haiku diggers on narrow slices). If Test can't launch diggers, you launch them and pass the findings to Test.
-4. Test writes `report.md` in spec format: first line `Requires /js:exec`, findings rated major to minor, each with `file:line` and a quote, what the spec left out, and patch instructions. Repro commands are written down, never run (I6). Digger claims Test couldn't confirm are labeled `unconfirmed (haiku only)`.
-5. Read never edits or runs code. Tell the user the top findings and that /js:exec can take the report: Brain turns it into a spec there, so Test never judges a spec Test wrote.
+1. `cupid start <short-name> --mode read`. Put the user's words and what they worry about in `brief.md`. This doesn't touch a run that's being built.
+2. Start a fresh `js:test`: "Job 3: read", with the run folder, what to read, the plan it should match if there is one (`.cupid/log/<run>/plan.md`), and the section below.
+3. `cupid finish <run>`. Tell the user the verdict, the problems worth fixing in order, and your recommendation. Attach the report's path.
+4. If they want fixes, that's a new run: `/js:think` with the report as input. An `evo:` line in the output is yours to follow.
+
+## For Test: the report
+Start by counting what there is to read. Over dig's limit, your first move is `dig`: one digger per part, together covering every file you were asked about, each looking for what could go wrong there. Then you go deep where they point.
+
+Read for real: open the files, run the project's own tests if that changes nothing, follow the paths a user takes. Try to prove yourself wrong before you call something a bug.
+
+```
+# <what was read>
+## Verdict
+<two or three sentences: is it sound, and what matters most>
+## Problems
+### 1. <what goes wrong> (critical | major | minor)
+- Where: file:line
+- What happens: <the input or steps, and the result>
+- Seen or reasoned: <the command and its output, or "read only, not run">
+- Fix: <the change, exact enough to apply without asking: file, what to replace, with what>
+- Check: <how to know it's fixed>
+## Missing from the plan
+<each criterion or task that isn't there, or `no plan to compare`>
+## Could be better
+<worth doing, not wrong>
+## Not covered
+<what nobody read, or couldn't run; and which parts only diggers read>
+```
+
+Critical: loses data, leaks something, or the main use doesn't work. Major: a real user hits it. Minor: the rest. Order by that. If there are no problems, say so; don't invent any.
