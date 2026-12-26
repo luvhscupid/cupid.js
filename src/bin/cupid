@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 # Starts the helper (../lib/cupid.py) with the first Python 3.9+ it finds.
 set -u
+# The hooks run on every message and edit, and Python takes seconds to start on some PCs. So without a run there is
+# nothing to ask it: `hook` needs a .cupid/log here or in a folder above, `hook run` also a run that's active.
+if [ "${1:-}" = hook ] && cd -P -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null; then
+  dir="$PWD"
+  while [ -n "$dir" ] && [ ! -d "$dir/.cupid/log" ]; do dir="${dir%/*}"; done
+  run=""
+  if [ -n "$dir" ] && [ -f "$dir/.cupid/active" ]; then read -r run <"$dir/.cupid/active"; fi
+  if [ -z "$dir" ] || { [ "${2:-}" = run ] && [ -z "$run" ]; }; then
+    cat >/dev/null
+    exit 0
+  fi
+  cd - >/dev/null
+fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Windows has a second, unrelated bash (WSL). Hand the helper this one, so checks run where you do.
 if command -v cygpath >/dev/null 2>&1; then
@@ -8,11 +21,13 @@ if command -v cygpath >/dev/null 2>&1; then
   here="$(cygpath -m "$here")"
 fi
 for py in python3 python "py -3"; do
-  # $py is unquoted on purpose: "py -3" is two words. The Windows Store's fake python3 fails this test.
+  # $py is unquoted on purpose: "py -3" is two words.
   # -E: a PYTHONPATH meant for the user's project must not swap the helper's own modules. Checks still get it.
-  if $py -E -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
-    exec $py -E "$here/../lib/cupid.py" "$@"
-  fi
+  case "$(command -v ${py% *})" in
+    "") continue ;;
+    */WindowsApps/*) $py -E -c '' >/dev/null 2>&1 || continue ;; # the Store's fake python3 only prints an advert
+  esac
+  exec $py -E "$here/../lib/cupid.py" "$@"
 done
 echo "cupid: Python 3.9 or newer is needed and wasn't found" >&2
 exit 1
