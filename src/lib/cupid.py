@@ -553,7 +553,8 @@ def said_file(run):
 def their_words(run, words):
     """True when the user typed these words, False when that can't be known here. Refused when they didn't."""
     def plain(text):  # only the words count, so a changed quote mark or line break doesn't matter
-        return f" {' '.join(re.findall(r'[^\W_]+', text.casefold())) or text.strip()} "
+        found = re.findall(r"[^\W_]+", text.casefold())
+        return f" {' '.join(found) or text.strip()} "
     said = read_lines(said_file(run))
     if any(plain(words) in plain(entry["text"]) for entry in said if "text" in entry):
         return True
