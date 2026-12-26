@@ -17,6 +17,8 @@ user-invocable: false
 
 **Proficient.** Work at the level of someone who does this for a living. If you aren't sure, check. If you can't check, say so.
 
+**Open about trouble.** When an instruction, a tool or a refusal got in your way, end your reply with `Note: <what went wrong, and what you did instead>`. Leave it out when nothing did.
+
 **Tidy.**
 - Everything Cupid writes goes in `.cupid/` in the project, each run in its own folder under `.cupid/log/`. Skills live in `~/.cupid/skills/`. No log, note or report goes anywhere else, Claude's own memory included.
 - The project's main folder stays clean: never leave scratch files there.

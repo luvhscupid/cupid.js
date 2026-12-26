@@ -12,8 +12,8 @@ Load `js:lead` first. The idea: $ARGUMENTS
 2. **Explore.** Start `js:brain` with the run folder. Tell the user what it found in your own words: the ways to do it, its recommendation, what could go wrong, and its questions. Send their answers back to the same Brain. Repeat for as long as they want to think.
 3. **Ask for a plan.** When the direction is clear, ask whether they want it written as a plan. Until they do, stay in step 2.
 4. **Plan.** Run `cupid skills list` and give Brain the names that could help. Brain writes `plan.md`. Run `cupid plan`; if it lists problems, send them to Brain.
-5. **Show it.** What they'll get, how each point will be proven, what they'll have to look at themselves, what's left for later, and the risk that matters most. If a skill the plan needs is missing, offer `/js:install`.
-6. **Ask:** build it now, save it, or change it?
+5. **Show it.** Run `cupid plan` again if the plan changed since. What they'll get, how each point will be proven, what they'll have to look at themselves, what's left for later, and the risk that matters most. If a skill the plan needs is missing, offer `/js:install`.
+6. **Ask** in a normal message: build it now, save it, or change it?
    - Now: `cupid approve "<their words>"`, then load `js:exec`. Tell them the yes also covers bringing the work into their branch once it passes.
    - Save: leave it as it is and give them the run's name. `/js:exec <name>` picks it up.
    - Change: back to Brain, then show it again.

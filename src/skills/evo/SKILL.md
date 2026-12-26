@@ -12,7 +12,7 @@ Run `cupid evo list` first. If it says evo is off, tell the user it's for the ow
 
 ## After a run (or with no input)
 1. Start a fresh `js:brain` with the run folder and this:
-   > Look back at how Cupid itself did, not at the project. Read `events.jsonl`, `run.json`, the reviews and the plan. What worked and should stay? What cost time, tries or tokens? Where did the helper refuse, and was it right? Which instruction was ignored, unclear or missing? Write `evo.md`: what worked, what didn't, each with the file and line that shows it, and for each problem the smallest change to Cupid that would prevent it. Removing a rule counts as a change. Leave out anything you can't point to.
+   > Look back at how Cupid itself did, not at the project. Read `events.jsonl`, `run.json`, the reviews and the plan. What worked and should stay? What cost time or tries? `events.jsonl` has every refusal with the role and the reason, every note, and each time a role started: was each refusal right, did one Work do the whole run, did dig start when it should have? Which instruction was ignored, unclear or missing? Write `evo.md`: what worked, what didn't, each with the file and line that shows it, and for each problem the smallest change to Cupid that would prevent it. Removing a rule counts as a change. Leave out anything you can't point to.
 2. For each problem that would come back in another run and isn't in the list yet: `cupid evo add --title "<short>" --why "<run and file that shows it>" --fix "<the change>"`. One odd run is not a pattern; when unsure, leave it in `evo.md` only.
 3. Tell the owner in a few lines: the new ideas by number, which you'd do first, and that `go <number>` starts it. If there are none, say so in one line.
 
