@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 (not released yet)
+
+- Your yes answers one question. Cupid listens only from the moment Lead asks until you say yes, an older message doesn't count, and Lead has to quote your whole message, not a piece of it.
+- Saving a plan for later puts it away: Cupid stops keeping what you type.
+- A check that fails and then passes on the same code is reported to Test and to you.
+- Ordinary edits no longer wait for Cupid in a project where no run is active.
+- From a real build: Brain splits a check that mixes old and new behaviour, Lead doesn't wait for agents that are gone after a restart, the roles open files with the Read tool, and evo may read Cupid's own files.
+
 ## 1.1.1 (Dec 26, 2026)
 
 - Faster: Cupid's hooks no longer start Python when no run needs them. On a Windows PC that took 2 to 4 seconds on every message, in every project.

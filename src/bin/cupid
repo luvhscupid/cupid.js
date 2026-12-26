@@ -2,7 +2,8 @@
 # Starts the helper (../lib/cupid.py) with the first Python 3.9+ it finds.
 set -u
 # The hooks run on every message and edit, and Python takes seconds to start on some PCs. So without a run there is
-# nothing to ask it: `hook` needs a .cupid/log here or in a folder above, `hook run` also a run that's active.
+# nothing to ask it: `hook` needs a .cupid/log here or in a folder above, and an active run, one of Cupid's agents or a
+# file of Cupid's. `hook run` always needs the active run.
 if [ "${1:-}" = hook ] && cd -P -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null; then
   dir="$PWD"
   while [ -n "$dir" ] && [ ! -d "$dir/.cupid/log" ]; do dir="${dir%/*}"; done
@@ -11,6 +12,10 @@ if [ "${1:-}" = hook ] && cd -P -- "${CLAUDE_PROJECT_DIR:-.}" 2>/dev/null; then
   if [ -z "$dir" ] || { [ "${2:-}" = run ] && [ -z "$run" ]; }; then
     cat >/dev/null
     exit 0
+  fi
+  if [ -z "$run" ]; then
+    given="$(cat)"
+    case "$given" in *'"js:'* | *.cupid*) exec <<<"$given" ;; *) exit 0 ;; esac
   fi
   cd - >/dev/null
 fi

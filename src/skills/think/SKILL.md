@@ -15,5 +15,5 @@ Load `js:lead` first. The idea: $ARGUMENTS
 5. **Show it.** Run `cupid plan` again if the plan changed since. What they'll get, how each point will be proven, what they'll have to look at themselves, what's left for later, and the risk that matters most. If a skill the plan needs is missing, offer `/js:install`.
 6. **Ask** in a normal message: build it now, save it, or change it?
    - Now: `cupid approve "<their words>"`, then load `js:exec`. Tell them the yes also covers bringing the work into their branch once it passes.
-   - Save: leave it as it is and give them the run's name. `/js:exec <name>` picks it up.
+   - Save: `cupid stop "saved for later"`, and give them the run's name. `/js:exec <name>` picks it up and asks again.
    - Change: back to Brain, then show it again.

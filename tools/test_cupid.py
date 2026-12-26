@@ -101,8 +101,13 @@ class Case(unittest.TestCase):
 
     def approve(self, words):
         self.cupid("plan")
+        if self.stage() not in ("planning", "approved"):
+            self.cupid("ask", "is this change fine?")
         self.say(words)
         self.cupid("approve", words)
+
+    def stage(self):
+        return json.loads((self.run_dir / "run.json").read_text(encoding="utf-8"))["stage"]
 
     def building(self):
         self.planned()
@@ -327,6 +332,9 @@ class RunTests(Case):
             self.cupid("verdict", "fail")
         self.built()
         self.refused("check", says="3 tries failed")
+        self.say("yes, try again")
+        self.refused("more", "yes, try again", says="nothing was asked")
+        self.cupid("ask", "three more tries?")
         self.refused("more", "yes, try again", says="hasn't typed")
         self.say("yes, try again")
         self.cupid("more", "yes, try again")
@@ -417,6 +425,16 @@ class RunTests(Case):
         self.assertNotIn("old.env", out)
         self.assertIn("every check passed", out)
 
+    def test_an_unsteady_check_is_reported(self):
+        self.locked()
+        self.built(f"from pathlib import Path\nseen = Path({str(self.tmp / 'seen')!r})\n"
+                   "print(5 if seen.exists() else 6)\nseen.touch()\n")
+        self.write(self.rel("reviews/1.md"), "C1 C2 C3")
+        self.assertNotIn("unsteady", self.cupid("check"))
+        self.assertIn("unsteady: C1", self.cupid("check"))
+        self.cupid("verdict", "pass")
+        self.assertIn("C1 failed once", self.cupid("finish"))
+
     def test_what_went_wrong_reaches_the_user(self):
         self.passed()
         self.cupid("note", "Work: the plan named a file that isn't there")
@@ -499,7 +517,7 @@ class YesTests(Case):
 
     def test_a_yes_counts_once(self):
         self.building()
-        self.no("yes build it")
+        self.no("yes build it", says="nothing was asked")
 
     def test_a_real_yes_however_its_quoted(self):
         self.planned()
@@ -507,8 +525,47 @@ class YesTests(Case):
         self.cupid("plan")  # looking again changes nothing
         self.say("Looks good \u2014 yes,\nlet\u2019s build it!")
         self.cupid("plan")
-        self.cupid("approve", "yes, let's build it")
+        self.cupid("approve", "looks good, yes, let's build it")
         self.assertFalse((self.run_dir / "said.jsonl").exists())
+
+    def test_a_piece_of_an_answer_isnt_a_yes(self):
+        self.planned()
+        self.cupid("plan")
+        self.say("I don't want to build it yet")
+        self.no("build it", says="I don't want to build it yet")
+        self.say("build it")
+        self.cupid("approve", "build it")
+
+    def test_whole_sentences_of_a_long_answer_are_enough(self):
+        self.planned()
+        self.cupid("plan")
+        self.say("I read all of it twice and showed it to a friend, who liked the idea but wondered about the name of the "
+                 "file. Keep the name as it is. Yes, build it. I'll be back tonight.")
+        self.no("build it", says="only a piece")
+        self.cupid("approve", "Yes, build it.")
+        answer = json.loads((self.run_dir / "run.json").read_text(encoding="utf-8"))["approvals"][0]
+        self.assertIn("a friend", answer["typed"])
+        self.assertIn("build this plan", answer["asked"])
+
+    def test_an_older_message_doesnt_answer_a_newer_question(self):
+        self.locked()
+        self.say("ok, keep going")
+        self.assertFalse((self.run_dir / "said.jsonl").exists())
+        self.no("ok, keep going", says="nothing was asked")
+        self.cupid("ask", "may Test change the check?")
+        self.no("ok, keep going")
+
+    def test_a_saved_plan_stops_listening_and_asks_again(self):
+        self.planned()
+        folder = self.run_dir
+        self.cupid("plan")
+        self.say("yes, but save it for later")
+        self.cupid("stop", "saved for later")
+        self.say("something else")
+        self.assertFalse((folder / "said.jsonl").exists())
+        self.cupid("resume", folder.name)
+        self.no("yes, but save it for later", says="nothing was asked")
+        self.approve("build it now")
 
     def test_where_typing_cant_be_told_apart_the_user_is_told(self):
         self.planned()
@@ -647,6 +704,10 @@ class HookTests(Case):
         self.planned()
         self.assertEqual(self.cupid("hook", stdin="not json").strip(), "")
 
+    def test_a_read_is_guarded_without_an_active_run(self):
+        self.cupid("start", "look", "--mode", "read")
+        self.assertIn("never changes the project", self.ask("js:test", file_path=str(self.root / "é.py")))
+
     def test_the_hooks_start_python_only_when_a_run_needs_them(self):
         fake = self.tmp / "bin"  # Git's bash on Windows puts ~/bin first, whatever PATH says
         fake.mkdir()
@@ -658,14 +719,16 @@ class HookTests(Case):
         def started():
             self.env.update(HOME=str(self.tmp), PATH=str(fake) + os.pathsep + real["PATH"],
                             CLAUDE_PROJECT_DIR=str(self.root / "sub"))
-            answers = ["Python ran" in self.cupid(*args, stdin="{}") for args in (["hook"], ["hook", "run"])]
+            answers = ["Python ran" in self.cupid(*args, stdin=given) for args, given in (
+                (["hook"], '{"file_path": "a.py"}'), (["hook"], '{"agent_type": "js:test"}'),
+                (["hook"], r'{"file_path": "C:\\x\\.cupid\\active"}'), (["hook", "run"], "{}"))]
             self.env = dict(real)
             return answers
-        self.assertEqual(started(), [False, False], "no run was ever started here")
+        self.assertEqual(started(), [False] * 4, "no run was ever started here")
         self.planned()
-        self.assertEqual(started(), [True, True], "a run is active")
+        self.assertEqual(started(), [True] * 4, "a run is active")
         self.cupid("stop", "enough")
-        self.assertEqual(started(), [True, False], "only finished runs")
+        self.assertEqual(started(), [False, True, True, False], "only finished runs")
 
 
 class SkillTests(Case):
@@ -834,6 +897,8 @@ class EvoTests(Case):
         self.passed()
         self.assertIn("evo: now load the js:evo skill", self.cupid("finish"))
         self.planned()
+        self.assertNotIn("evo:", self.cupid("stop", "saved for later"))
+        self.building()
         self.assertIn("evo:", self.cupid("stop", "changed my mind"))
 
 

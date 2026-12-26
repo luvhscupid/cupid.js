@@ -49,7 +49,7 @@ Codanna is a separate program: follow [its install page](https://docs.codanna.sh
 
 ## Where things go
 
-Everything about a project's runs is in its `.cupid/` folder, which git ignores: one folder per run in `.cupid/log/`. The skill library is in `~/.cupid/`, shared by your projects. From the moment you're shown a plan until you say yes, Cupid also keeps what you type there, to check the yes against it; the same goes for later questions in that run, and it's removed after each yes and when the run ends. Nothing is written anywhere else, and removed skills go to `~/.cupid/bin/` instead of being deleted.
+Everything about a project's runs is in its `.cupid/` folder, which git ignores: one folder per run in `.cupid/log/`. The skill library is in `~/.cupid/`, shared by your projects. When Lead asks you for a yes, Cupid keeps what you type there until you give it, so it can check Lead's quote. After that it keeps only the question and the message with your yes. Saving a plan for later ends this too. Nothing is written anywhere else, and removed skills go to `~/.cupid/bin/` instead of being deleted.
 
 ## What it can't promise
 

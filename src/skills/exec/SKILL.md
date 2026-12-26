@@ -27,14 +27,14 @@ On `BLOCKED`, take it to Brain or the user. Don't answer for them.
 ## 5. Judge
 Start a **fresh** `js:test`: "Job 2: judge", with the run folder and the name of the user's branch. Don't pass on Work's opinion of its own work.
 - **Fail:** send the review's path to the same Work with SendMessage, then a fresh Test again.
-- **Three fails:** the helper stops you. Tell the user what keeps failing and why, with choices: more tries, a changed plan, or stop.
-- **`CHECK WRONG`:** explain it to the user. On their yes `cupid approve "<their words>"`, then Test corrects the check and locks again.
+- **Three fails:** the helper stops you. `cupid ask "<question>"`, then tell the user what keeps failing and why, with choices: more tries, a changed plan, or stop.
+- **`CHECK WRONG`:** `cupid ask "<question>"`, then explain it to the user. On their yes `cupid approve "<their words>"`, then Test corrects the check and locks again.
 
 ## 6. Hand over
 `cupid finish`. Then tell the user, against why they wanted it:
 - what they have now and how to use it
 - what was proven, and what still needs their own eyes
-- choices Work made for them, what Test couldn't prove, and anything left for later
+- choices Work made for them, what Test couldn't prove, any check the helper calls unsteady, and anything left for later
 - what went wrong along the way, if the helper lists notes
 - how to undo it
 
