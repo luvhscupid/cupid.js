@@ -51,6 +51,7 @@ def squeeze_lines(text, limit):
     # In order of worth. Each is added while it fits: the end and the first of each kind of trouble matter most.
     wishes = [[n] for n in range(total, max(total - 8, 0), -1)] + [[n] for n in range(1, min(4, total) + 1)]
     wishes += [[n] for n in new_trouble]
+    wishes += [[n] for n, line in enumerate(lines, 1) if re.match(r"\s?\d+[.)] \S", line)]  # what a numbered list lists
     wishes += [[m for m in range(n - 2, n + 4) if 1 <= m <= total] for n in new_trouble]
     wishes += [[n] for n in trouble] + [[n] for n in new_shape]
     keep, misses = set(), 0
@@ -99,6 +100,5 @@ def squeeze(text, where, limit=LIMIT):
         except ValueError:
             pass
     body, about = view or squeeze_lines(text, room)
-    if len(body) >= len(text):
-        return text
-    return f"{body}\n[short view of {about}. Everything is in {where}: read the lines you need from there]"
+    short = f"{body}\n[short view of {about}. Everything is in {where}: read the lines you need from there]"
+    return short if len(short) < len(text) else text

@@ -783,6 +783,23 @@ class SqueezeTests(Case):
     def test_short_output_is_left_alone(self):
         self.assertEqual(self.view("print('hi')"), (0, "hi\nexit 0\n"))
 
+    def test_every_item_of_a_numbered_list_is_named(self):
+        sys.path.insert(0, str(SRC / "lib"))
+        from squeeze import squeeze
+        words = [f"{chr(103 + a)}{chr(103 + b)}" for a in range(19) for b in range(19)]
+        text = "\n".join(f"{n}. result_{n} at a.py:{n}\n" + "\n".join(f"   -> calls {w} {'x' * 60}" for w in words[n * 20:n * 20 + 20])
+                         for n in range(1, 6))
+        view = squeeze(text, "out.txt")
+        for n in range(1, 6):
+            self.assertIn(f"result_{n} at", view)
+
+    def test_a_view_is_never_longer_than_the_output(self):
+        sys.path.insert(0, str(SRC / "lib"))
+        from squeeze import squeeze
+        for width in range(250, 700, 5):
+            text = "\n".join([*(chr(103 + n) * 99 for n in range(19)), "z" * width])
+            self.assertLessEqual(len(squeeze(text, "out.txt")), len(text))
+
     def test_many_errors_and_long_lines_still_fit(self):
         for script in ("for n in range(3000): print('error', chr(97 + n % 26) * 9, n)", "print('x' * 90000)",
                        "for n in range(9): print('é' * 2000)"):
@@ -815,6 +832,7 @@ if busy.exists():
     busy.unlink()
     print('reindex failed: Access is denied', file=sys.stderr)
     sys.exit(1 if 'index' in sys.argv else 0)
+if 'index' not in sys.argv and (root / '.cupid' / 'unknown').exists(): sys.exit(print('not found') or 1)
 if 'index' not in sys.argv: print('found add at add.py:2')
 """
 
@@ -841,13 +859,13 @@ class CodannaTests(Case):
 
     def test_it_indexes_once_and_answers(self):
         self.install()
-        call = {"method": "tools/call", "params": {"name": "find_symbol", "arguments": {"name": "add"}}}
+        call = {"method": "tools/call", "params": {"name": "search_symbols", "arguments": {"query": "adds"}}}
         hello, tools, first, second, unknown = self.talk({"method": "initialize", "params": {}},
                                                          {"method": "tools/list"}, call, call, {"method": "x"})
         self.assertEqual(hello["result"]["serverInfo"]["name"], "codanna")
         self.assertEqual(len(tools["result"]["tools"]), 6)
         self.assertEqual([t["name"] for t in tools["result"]["tools"] if t.get("_meta", {}).get("anthropic/alwaysLoad")],
-                         ["semantic_search_with_context", "find_callers"])
+                         ["semantic_search_with_context", "find_callers", "analyze_impact"])
         self.assertEqual(first["result"], {"content": [{"type": "text", "text": "found add at add.py:2"}],
                                            "isError": False})
         self.assertEqual(first["result"], second["result"])
@@ -856,11 +874,40 @@ class CodannaTests(Case):
         self.assertEqual(sum('"index"' in c for c in calls), 1)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_a_name_codanna_doesnt_know_is_still_found(self):
+        self.install()
+        self.write(".cupid/unknown", "")
+        self.write("page.html", '<b onclick="statusAt(1)">\n<i class="statusAtNight">')
+        self.write("many.txt", "often\n" * 30)
+
+        def about(tool, key, name):
+            return {"method": "tools/call", "params": {"name": tool, "arguments": {key: name}}}
+        html, method, many, nowhere = (a["result"] for a in self.talk(
+            about("find_callers", "function_name", "statusAt"), about("analyze_impact", "symbol_name", "Market.statusAt"),
+            about("find_symbol", "name", "often"), about("find_callers", "function_name", "-nowhere")))
+        for answer in (html, method):
+            self.assertIn("page.html:1:", answer["content"][0]["text"])
+            self.assertNotIn("page.html:2:", answer["content"][0]["text"])
+            self.assertFalse(answer["isError"])
+        self.assertIn("and 10 more", many["content"][0]["text"])
+        (self.root / ".cupid/unknown").unlink()
+        self.write("add.py", "def a(): pass\ndef add(): pass\nadd()\n")
+        known = self.talk(about("find_callers", "function_name", "add"))[0]["result"]["content"][0]["text"]
+        self.assertIn("add.py:3:", known)
+        self.assertEqual(known.count("add.py:2"), 1)
+        self.write("wide.txt", "".join(f"add {'x' * 180} {n}\n" for n in range(30)))
+        wide = self.talk(about("find_callers", "function_name", "add"))[0]["result"]["content"][0]["text"]
+        self.assertLess(len(wide), 4000)
+        full = (self.root / re.search(r"Everything is in (\S+):", wide)[1]).read_text(encoding="utf-8")
+        self.assertIn("found add at add.py:2", full)
+        self.assertIn("wide.txt:15:", full)
+        self.assertEqual(nowhere, {"content": [{"type": "text", "text": "not found"}], "isError": False})
+
     def test_it_waits_for_another_session(self):
         self.install()
         for name in ("busy-index", "busy-ask"):
             self.write(f".cupid/{name}", "")
-        call = {"method": "tools/call", "params": {"name": "find_symbol", "arguments": {"name": "add"}}}
+        call = {"method": "tools/call", "params": {"name": "search_symbols", "arguments": {"query": "adds"}}}
         self.assertEqual(self.talk(call)[0]["result"]["content"][0]["text"], "found add at add.py:2")
         self.assertEqual(len((self.root / ".cupid/calls").read_text().splitlines()), 4)
 

@@ -29,7 +29,7 @@ A small team for [Claude Code](https://claude.com/claude-code). You talk to one 
 
 ## What it stands on
 
-- **[Codanna](https://github.com/bartolli/codanna)** finds code by what it does, so the team reads a few lines instead of whole files.
+- **[Codanna](https://github.com/bartolli/codanna)** shows what uses a function and what a change to it touches, so the team doesn't break something it didn't look at.
 - **[context-mode](https://github.com/mksglu/context-mode)** keeps big tool output out of the conversation.
 - **Lean rules**, Cupid's own: use what's already there, and write the least code that gives the same result. Safety is never cut.
 - **A compressor**, Cupid's own: long test and build output becomes a short view, and the full text stays on disk.

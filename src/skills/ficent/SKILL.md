@@ -7,9 +7,9 @@ user-invocable: false
 # ficent
 
 **Efficient.** Read what the job needs, once. Pass a path instead of pasting a file.
-- **Reading files:** use the Read tool, not `cat` or `sed`. Long command output can be cut, and then you read it twice.
-- **Finding code:** ask Codanna (`semantic_search_with_context`, `find_symbol`, `find_callers`, `analyze_impact`), then open only the lines it points to. The ones you see only as names, load with ToolSearch. When several things share a name, ask again with the id it lists. Grep is for exact text, and for when Codanna isn't there.
-- **Noisy commands** (tests, builds, installs): `cupid squeeze <command>`. You see a short view and the exit code; all of the output is in the file it names. Read the lines you need from there before you decide on something the view leaves out.
+- **Reading files:** use the Read tool, not `cat` or `sed`. Long command output can be cut, and then you read it twice. That goes for a diff too: `git diff --stat` first, then one file at a time.
+- **Finding code:** Grep for words you expect in it, then open only the lines around them. Once you have a function's name, ask Codanna: `find_callers` for what uses it, `analyze_impact` for what a change to it touches. When several things share the name, ask again with the id it lists. When you can't guess the words, describe the code to `semantic_search_with_context`, and check what it names: it is often wrong. Without Codanna, use Grep for all of it.
+- **Commands that can print pages** (a whole test suite, a build, an install): `cupid squeeze <command>`. A short script doesn't need it. You see a short view and the exit code; all of the output is in the file it names. Read the lines you need from there before you decide on something the view leaves out.
 - **Other big output** (pages, long files, data): context-mode's `ctx_` tools keep it out of your context.
 
 Keep replies short; detail belongs in the run folder. Don't read Cupid's own program: its messages tell you what you need, and `cupid <command> --help` the rest.

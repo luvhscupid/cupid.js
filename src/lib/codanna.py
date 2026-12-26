@@ -3,17 +3,22 @@
 Codanna's own server allows one session per project, so this asks its command line instead. The index lives in
 .cupid/codanna, is made on the first question, and is brought up to date on every question after that.
 """
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 import time
 
+from squeeze import LIMIT, squeeze
+
 TEXT, NUMBER = {"type": "string"}, {"type": "integer"}
 WAITS = (0.5, 1, 2, 4, 8)  # Codanna lets one session write at a time; the others try again
 NAME = {"function_name": TEXT, "symbol_id": NUMBER}
 READY = {"anthropic/alwaysLoad": True}  # else Claude Code lists a tool by name only, and no role ever loaded one
-UPFRONT = ("semantic_search_with_context", "find_callers")
+UPFRONT = ("semantic_search_with_context", "find_callers", "analyze_impact")
+MOST = 20  # lines with the name itself that are added to an answer
 TOOLS = {  # name: (description, arguments, required)
     "semantic_search_with_context": ("Find code by what it does. Returns places, callers and what they call.",
                                      {"query": TEXT, "limit": NUMBER}, ["query"]),
@@ -73,6 +78,33 @@ def ask(root, tool, given):
     return answer.stderr.strip()[-600:] or "nothing found", answer.returncode != 0
 
 
+def lines_with(root, name, answer):
+    """Where the name stands in the project, apart from what the answer names already. Codanna doesn't index HTML, CSS or
+    some JavaScript, and then says a function doesn't exist or has no callers."""
+    word = re.split(r"\.|::|#", name.strip())[-1]
+    if not word:
+        return ""
+    try:
+        found = subprocess.run(["git", "grep", "-nwIF", "--untracked", "-e", word], cwd=root, capture_output=True, timeout=30,
+                               stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace").stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    found = [line for line in found if not re.search(re.escape(":".join(line.split(":", 2)[:2])) + r"\b", answer)]
+    more = f"\n(and {len(found) - MOST} more: Grep for the rest)" if len(found) > MOST else ""
+    shown = "\n".join(line[:200] for line in found[:MOST])
+    return f"\n\nThe other lines with the word {word}, also where Codanna can't look:\n{shown}{more}" if found else ""
+
+
+def fit(root, text):
+    """A long answer as a short view, with all of it in a file. context-mode would cut it to a line."""
+    from cupid import write_text
+    where = f".cupid/codanna/answers/{hashlib.sha256(text.encode()).hexdigest()[:12]}.txt"
+    short = squeeze(text, where) if len(text) > LIMIT else text
+    if short != text:
+        write_text(root / where, text)
+    return short
+
+
 def reply(root, message):
     method, params = message.get("method"), message.get("params") or {}
     if method == "initialize":
@@ -85,8 +117,11 @@ def reply(root, message):
             "type": "object", "properties": arguments, "required": required}, **({"_meta": READY} if name in UPFRONT else {})}
             for name, (about, arguments, required) in TOOLS.items()] if shutil.which("codanna") else []}
     if method == "tools/call" and params.get("name") in TOOLS:
-        text, failed = ask(root, params["name"], params.get("arguments") or {})
-        return {"content": [{"type": "text", "text": text}], "isError": failed}
+        given = params.get("arguments") or {}
+        text, failed = ask(root, params["name"], given)
+        name = given.get("name") or given.get("function_name") or given.get("symbol_name") or ""
+        lines = lines_with(root, str(name), text)
+        return {"content": [{"type": "text", "text": fit(root, text + lines)}], "isError": failed and not lines}
     return None
 
 
