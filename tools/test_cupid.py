@@ -1,0 +1,518 @@
+"""Tests for the cupid helper and the plugin's files. Each test drives the real command in a throwaway project."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SRC = REPO / "src"
+BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else shutil.which("bash")
+PLAN = """Requires /js:exec
+
+# Adder
+## Why
+I want to add numbers
+## Approach
+One script, add.py
+## Criteria
+- C1 [new] `python add.py 2 3` prints 5
+- C2 [keep] hello.txt says hello
+- C3 [manual] the output is easy to read
+## Tasks
+- T1 (C1, C3) write add.py
+## Skills
+none
+## Risks
+none
+## Later
+none
+"""
+PY = Path(sys.executable).as_posix()
+CHECK_1 = f'got=$("{PY}" add.py 2 3)\necho "expected 5, got $got"\n[ "${{got%$\'\\r\'}}" = 5 ]\n'
+GOOD = "import sys\nprint(int(sys.argv[1]) + int(sys.argv[2]))\n"
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cupid test "))  # a space in the path, on purpose
+        self.root = self.tmp / "project"
+        self.root.mkdir()
+        self.env = dict(os.environ, CUPID_HOME=str(self.tmp / "home"), CUPID_CHECK_TIMEOUT="20",
+                        GIT_CONFIG_GLOBAL=str(self.tmp / "gitconfig"), GIT_CONFIG_NOSYSTEM="1")
+        for name in ("CLAUDE_PROJECT_DIR", "CUPID_BASH"):
+            self.env.pop(name, None)
+        (self.tmp / "gitconfig").write_text("[user]\nname = t\nemail = t@example.com\n[init]\ndefaultBranch = main\n")
+        self.git("init", "-q")
+        self.write("hello.txt", "hello\n")
+        self.commit("start")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, env=self.env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def write(self, path, text):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def cupid(self, *args, ok=True, stdin=None):
+        p = subprocess.run([BASH, (SRC / "bin" / "cupid").as_posix(), *args], cwd=self.root, env=self.env,
+                           input=stdin, capture_output=True, text=True, encoding="utf-8")
+        out = p.stdout + p.stderr
+        self.assertNotIn("Traceback", out)
+        if ok is not None:
+            self.assertEqual(p.returncode == 0, ok, out)
+        return out
+
+    def refused(self, *args, says):
+        self.assertIn(says, self.cupid(*args, ok=False))
+
+    @property
+    def run_dir(self):
+        return self.root / ".cupid" / "log" / (self.root / ".cupid" / "active").read_text().strip()
+
+    def rel(self, name):
+        return (self.run_dir / name).relative_to(self.root)
+
+    def planned(self, plan=PLAN):
+        self.cupid("start", "adder")
+        self.write(self.rel("plan.md"), plan)
+
+    def building(self):
+        self.planned()
+        self.cupid("approve", "yes build it")
+        self.cupid("go")
+        self.write(self.rel("checks/C1.sh"), CHECK_1)
+        self.write(self.rel("checks/C2.sh"), "grep -q hello hello.txt\n")
+
+    def locked(self):
+        self.building()
+        self.cupid("lock")
+
+    def review(self, number, text="C1 fine, C2 fine, C3 look at it"):
+        self.write(self.rel(f"reviews/{number}.md"), text)
+
+    def built(self, code=GOOD):
+        self.write("add.py", code)
+        self.commit("add")
+
+    def passed(self):
+        self.locked()
+        self.built()
+        self.cupid("check")
+        self.review(1)
+        self.cupid("verdict", "pass")
+
+
+class RunTests(Case):
+    def test_a_whole_run(self):
+        self.passed()
+        self.assertFalse(self.git("ls-tree", "main", "add.py"), "main moved before finish")
+        folder = self.run_dir
+        out = self.cupid("finish")
+        self.assertIn("needs the user's own eyes: C3", out)
+        self.assertNotIn("evo:", out)
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertTrue((self.root / "add.py").is_file())
+        self.assertEqual(self.git("status", "--porcelain"), "", "Cupid left something in the user's repository")
+        self.assertEqual(self.git("branch", "--list", "cupid/*"), "")
+        self.assertEqual(json.loads((folder / "run.json").read_text())["stage"], "done")
+        self.assertIn("no run is active", self.cupid("status"))
+
+    def test_the_printed_undo_works(self):
+        self.passed()
+        undo = re.search(r"git (revert \S+)`", self.cupid("finish"))[1]
+        self.git(*undo.split(), "--no-edit")
+        self.assertFalse((self.root / "add.py").exists())
+
+    def test_nothing_is_built_without_a_yes(self):
+        self.planned()
+        self.refused("go", says="planning")
+        self.cupid("approve", " ", ok=False)
+        self.cupid("approve", "yes")
+        self.write(self.rel("plan.md"), PLAN + "more\n")
+        self.refused("go", says="changed after the user said yes")
+
+    def test_the_users_uncommitted_files_are_left_alone(self):
+        self.planned()
+        self.cupid("approve", "yes")
+        self.write("hello.txt", "hello, mine\n")
+        self.refused("go", says="hello.txt")
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+
+    def test_a_folder_without_git_is_told_what_to_do(self):
+        def writable(func, path, _):
+            os.chmod(path, 0o700)
+            func(path)
+        shutil.rmtree(self.root / ".git", onerror=writable)
+        self.planned()
+        self.cupid("approve", "yes")
+        self.refused("go", says="git init")
+        self.git("init", "-q")
+        self.commit("start")
+        self.cupid("go")
+
+    def test_a_check_that_passes_on_old_code_is_refused(self):
+        self.building()
+        self.write(self.rel("checks/C1.sh"), "true\n")
+        self.refused("lock", says="C1 already passes before any work")
+
+    def test_a_keep_check_that_fails_on_old_code_is_refused(self):
+        self.building()
+        self.write(self.rel("checks/C2.sh"), "false\n")
+        self.refused("lock", says="C2 is [keep]")
+
+    def test_missing_and_broken_checks_are_refused(self):
+        self.building()
+        self.write(self.rel("checks/C1.sh"), "if then\n")
+        self.refused("lock", says="isn't valid bash")
+        (self.run_dir / "checks/C1.sh").unlink()
+        self.refused("lock", says="C1.sh is missing")
+
+    def test_a_check_that_leaves_files_is_refused(self):
+        self.building()
+        self.write(self.rel("checks/C1.sh"), "touch junk; false\n")
+        self.refused("lock", says="junk")
+
+    def test_changed_checks_never_count(self):
+        self.locked()
+        self.built("print(6)\n")
+        self.write(self.rel("checks/C1.sh"), "true\n")
+        self.refused("check", says="locked checks changed")
+
+    def test_a_pass_needs_a_check_of_this_exact_code(self):
+        self.locked()
+        self.refused("check", says="nothing was committed")
+        self.built()
+        self.review(1)
+        self.refused("verdict", "pass", says="hasn't been checked")
+        self.cupid("check")
+        self.built(GOOD + "# more\n")
+        self.refused("verdict", "pass", says="hasn't been checked")
+
+    def test_uncommitted_work_isnt_checked(self):
+        self.locked()
+        self.write("add.py", GOOD)
+        self.refused("check", says="uncommitted")
+
+    def test_a_failed_check_cant_pass(self):
+        self.locked()
+        self.built("print(6)\n")
+        self.assertIn("C1 failed", self.cupid("check"))
+        self.review(1)
+        self.refused("verdict", "pass", says="C1 failed")
+
+    def test_edited_evidence_is_noticed(self):
+        self.locked()
+        self.built()
+        self.cupid("check")
+        self.write(self.rel("evidence/check-1/C1.txt"), "expected 5, got 5!\n")
+        self.review(1)
+        self.refused("verdict", "pass", says="was changed")
+
+    def test_a_review_names_every_criterion(self):
+        self.locked()
+        self.built()
+        self.cupid("check")
+        self.refused("verdict", "pass", says="C1, C2, C3")
+        self.review(1, "C1 ok, C2 ok")
+        self.refused("verdict", "pass", says="missing: C3")
+
+    def test_failed_code_passes_only_after_a_change(self):
+        self.locked()
+        self.built()
+        self.cupid("check")
+        self.review(1, "C1 crashes on words, C2 ok, C3 ok")
+        self.assertIn("same Work", self.cupid("verdict", "fail"))
+        self.cupid("check")
+        self.review(2)
+        self.refused("verdict", "pass", says="already failed")
+        self.built(GOOD + "# fixed\n")
+        self.cupid("check")
+        self.cupid("verdict", "pass")
+
+    def test_three_fails_ask_the_user(self):
+        self.locked()
+        for n in (1, 2, 3):
+            self.built(f"print({n})\n")
+            self.cupid("check")
+            self.review(n)
+            self.cupid("verdict", "fail")
+        self.built()
+        self.refused("check", says="3 tries failed")
+        self.cupid("more", "yes, try again")
+        self.cupid("check")
+        self.refused("more", "yes", says="tries are left")
+
+    def test_code_changed_after_the_pass_isnt_merged(self):
+        self.passed()
+        self.built(GOOD + "# sneaky\n")
+        self.refused("finish", says="changed after Test passed it")
+
+    def test_finish_waits_when_the_users_branch_moved(self):
+        self.passed()
+        mine = self.git("branch", "--show-current")
+        self.git("checkout", "-q", "main")
+        self.write("other.txt", "x\n")
+        self.commit("meanwhile")
+        self.git("checkout", "-q", mine)
+        self.refused("finish", says="main moved on")
+        self.git("merge", "-q", "main", "-m", "merge")
+        self.cupid("check")
+        self.review(2)
+        self.cupid("verdict", "pass")
+        self.cupid("finish")
+        self.assertTrue((self.root / "other.txt").exists() and (self.root / "add.py").exists())
+
+    def test_a_changed_check_is_proven_on_the_old_code_again(self):
+        self.locked()
+        self.built()
+        self.cupid("approve", "yes, fix the check")
+        self.refused("check", says="building")
+        self.write(self.rel("checks/C1.sh"), "test -f add.py\n")
+        self.cupid("lock")  # fails on the old code, though add.py exists now
+        self.assertTrue(self.git("branch", "--show-current").startswith("cupid/"))
+        self.assertTrue((self.root / "add.py").exists())
+
+    def test_stop_keeps_the_work_and_resume_brings_it_back(self):
+        self.locked()
+        self.built()
+        run_id = self.run_dir.name
+        self.write("half.py", "x\n")
+        self.refused("stop", "enough", says="half.py")
+        self.commit("wip")
+        self.cupid("stop", "enough")
+        self.assertFalse((self.root / "add.py").exists())
+        self.cupid("resume", run_id)
+        self.assertTrue((self.root / "half.py").exists())
+        self.cupid("check")
+
+    def test_a_saved_plan_is_picked_up_later(self):
+        self.planned()
+        first = self.run_dir.name
+        self.cupid("start", "other")
+        self.assertIn("planning", self.cupid("resume", first))
+        self.cupid("approve", "yes")
+        self.cupid("go")
+        self.refused("start", "third", says="still being built")
+
+    def test_reading_doesnt_disturb_a_build(self):
+        self.locked()
+        building = self.run_dir.name
+        read = self.cupid("start", "look", "--mode", "read").splitlines()[0]
+        self.assertEqual(self.run_dir.name, building)
+        self.refused("finish", read, says="report.md")
+        self.write(f".cupid/log/{read}/report.md", "# ok\n")
+        self.assertIn("report:", self.cupid("finish", read))
+
+    @unittest.skipIf(os.name == "nt", "Windows can't find a child whose parent already ended")
+    def test_nothing_a_check_started_lives_on(self):
+        self.building()
+        mark = self.tmp / "alive"
+        self.write(self.rel("checks/C1.sh"), f'(sleep 2; touch "{mark}") &\nfalse\n')
+        self.cupid("lock")
+        time.sleep(2.5)
+        self.assertFalse(mark.exists())
+
+    def test_a_check_that_hangs_is_stopped(self):
+        self.env["CUPID_CHECK_TIMEOUT"] = "1"
+        self.building()
+        self.write(self.rel("checks/C1.sh"), "sleep 60\n")
+        self.assertIn("exit timeout", self.cupid("lock"))
+
+
+class PlanTests(Case):
+    def bad(self, old, new, says):
+        self.planned(PLAN.replace(old, new))
+        self.refused("plan", says=says)
+        self.refused("approve", "yes", says=says)
+
+    def test_it_must_require_exec(self):
+        self.bad("Requires /js:exec", "Hello", "first line")
+
+    def test_every_section(self):
+        self.bad("## Risks\nnone\n", "", "`## Risks`")
+
+    def test_a_criterion_nobody_builds(self):
+        self.bad("T1 (C1, C3)", "T1 (C3)", "no task delivers C1")
+
+    def test_a_task_for_nothing(self):
+        self.bad("T1 (C1, C3)", "T1 (C1, C3, C9)", "C9")
+
+    def test_unreadable_lines(self):
+        self.bad("- C2 [keep]", "- C2", "not readable")
+
+    def test_all_manual(self):
+        self.bad("- C1 [new] `python add.py 2 3` prints 5\n- C2 [keep]", "- C1 [manual] a\n- C2 [manual]", "manual")
+
+    def test_a_missing_skill_is_named(self):
+        self.planned(PLAN.replace("## Skills\nnone", "## Skills\n- pixel-art"))
+        self.assertIn("pixel-art: not in Cupid's library", self.cupid("plan"))
+
+
+class HookTests(Case):
+    def ask(self, role, tool="Write", **given):
+        event = {"tool_name": tool, "tool_input": given, "cwd": str(self.root)}
+        if role != "lead":
+            event.update(agent_id="a1", agent_type=role)
+        out = self.cupid("hook", stdin=json.dumps(event))
+        return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+
+    def writes(self, role, path):
+        return self.ask(role, file_path=str(self.root / path)) == ""
+
+    def test_only_work_changes_code_during_a_build(self):
+        self.assertTrue(self.writes("lead", "a.py"))
+        self.planned()
+        self.assertTrue(self.writes("lead", "a.py"))
+        self.cupid("approve", "yes")
+        self.cupid("go")
+        for role, may in (("lead", False), ("js:work", True), ("js:test", False), ("js:brain", False), ("other", False)):
+            self.assertEqual(self.writes(role, "a.py"), may, role)
+        self.assertTrue(self.ask("lead", file_path=str(self.tmp / "elsewhere.md")) == "")
+
+    def test_each_role_keeps_to_its_files(self):
+        self.planned()
+        table = {"run.json": "", "events.jsonl": "", "evidence/check-1/C1.txt": "", "checks/C1.sh": "js:test",
+                 "reviews/1.md": "js:test", "report.md": "lead js:test js:brain", "plan.md": "lead js:brain",
+                 "brief.md": "lead js:brain"}
+        for name, allowed in table.items():
+            for role in ("lead", "js:brain", "js:work", "js:test"):
+                self.assertEqual(self.writes(role, self.rel(name)), role in allowed.split(), f"{role} {name}")
+
+    def test_a_path_with_dots_or_relative_is_still_seen(self):
+        self.planned()
+        self.assertFalse(self.writes("js:work", f"src/../{self.rel('plan.md').as_posix()}"))
+        self.assertIn("never", self.ask("js:brain", file_path="a.py"))
+
+    def test_nobody_grades_their_own_work(self):
+        for command in ("cupid verdict pass", "cd x && cupid check", "X=1; cupid lock"):
+            for role, may in (("lead", False), ("js:work", False), ("js:test", True)):
+                self.assertEqual(self.ask(role, "Bash", command=command) == "", may, f"{role} {command}")
+        self.assertIn("only Lead", self.ask("js:work", "Bash", command="cupid approve 'yes'"))
+        self.assertEqual(self.ask("js:work", "Bash", command="cupid status"), "")
+
+    def test_broken_input_never_blocks_anyone(self):
+        self.assertEqual(self.cupid("hook", stdin="not json").strip(), "")
+
+
+class SkillTests(Case):
+    def add(self, name, *more, kind="coding", ok=True):
+        self.write(f"in/{name}/SKILL.md", f"# {name}\n")
+        return self.cupid("skills", "add", f"in/{name}", "--name", name, "--kind", kind, "--use-when", "coding",
+                          "--source", "here", *more, ok=ok)
+
+    def test_same_kind_must_be_compared(self):
+        self.add("tabs")
+        self.add("posters", kind="web-design")
+        self.assertIn("compare it with tabs", self.add("spaces", ok=False))
+        self.add("spaces", "--beats", "tabs")
+        self.assertIn("wins over tabs", self.cupid("skills", "list"))
+
+    def test_replacing_and_removing_keep_the_old_copy(self):
+        self.add("tabs")
+        self.assertIn("already there", self.add("tabs", ok=False))
+        self.add("tabs", "--replace")
+        self.cupid("skills", "remove", "tabs")
+        self.assertIn("empty", self.cupid("skills", "list"))
+        self.assertEqual(len(list((self.tmp / "home/bin").iterdir())), 2)
+
+    def test_a_name_cant_leave_the_library(self):
+        self.write("in/x/SKILL.md", "# x\n")
+        self.refused("skills", "add", "in/x", "--name", "../../x", "--kind", "a", "--use-when", "b", "--source", "c",
+                     says="small letters")
+
+
+class EvoTests(Case):
+    def test_it_is_off_until_the_owner_turns_it_on(self):
+        self.refused("evo", "list", says="off")
+        self.refused("evo", "add", "--title", "a", "--why", "b", "--fix", "c", says="off")
+
+    def test_ideas_wait_for_the_owner(self):
+        self.cupid("evo", "on")
+        self.cupid("evo", "add", "--title", "Faster", "--why", "run 1", "--fix", "less")
+        self.refused("evo", "done", "1", says="said yes")
+        self.cupid("evo", "yes", "1")
+        self.assertIn("[yes] Faster", self.cupid("evo", "list"))
+        self.cupid("evo", "done", "1")
+        self.assertIn("no ideas", self.cupid("evo", "list"))
+
+    def test_it_follows_every_run(self):
+        self.cupid("evo", "on")
+        self.passed()
+        self.assertIn("evo: now load the js:evo skill", self.cupid("finish"))
+        self.planned()
+        self.assertIn("evo:", self.cupid("stop", "changed my mind"))
+
+
+class PluginFileTests(unittest.TestCase):
+    def test_every_command_the_instructions_name_exists(self):
+        sys.path.insert(0, str(SRC / "lib"))
+        import cupid
+        commands = set(next(a for a in cupid.parser()._actions if a.dest == "command").choices)
+        for path in [*SRC.rglob("*.md"), REPO / "README.md"]:
+            for word in re.findall(r"`cupid ([a-z]+)", path.read_text(encoding="utf-8")):
+                self.assertIn(word, commands, path.name)
+        self.assertLessEqual(cupid.LEAD_ONLY | cupid.TEST_ONLY, commands)
+
+    def test_brains_layout_is_the_one_the_helper_reads(self):
+        sys.path.insert(0, str(SRC / "lib"))
+        import cupid
+        layout = re.search(r"```\n(Requires.+?)```", (SRC / "agents/brain.md").read_text(encoding="utf-8"), re.S)[1]
+        self.assertEqual(cupid.parse_plan(layout)[3], [])
+
+    def test_agents_and_skills_named_exist(self):
+        names = {p.parent.name for p in SRC.glob("skills/*/SKILL.md")} | {p.stem for p in SRC.glob("agents/*.md")}
+        for path in SRC.rglob("*.md"):
+            for name in re.findall(r"js:([a-z]+)", path.read_text(encoding="utf-8")):
+                if name != "doctor":  # the changelog says it's gone
+                    self.assertIn(name, names, path.name)
+
+    def test_the_main_folder_stays_small(self):
+        shown = {p.name for p in REPO.iterdir() if not p.name.startswith(".")}
+        self.assertEqual(shown, {"src", "bin", "tools", "README.md", "CLAUDE.md", "AGENTS.md", "LICENSE"})
+
+
+def cases(suite):
+    for item in suite:
+        yield from cases(item) if isinstance(item, unittest.TestSuite) else (item,)
+
+
+def main():
+    """Run the tests side by side: each has its own folder and spends its time waiting for commands.
+
+    Name tests to run only those: `test_cupid.py RunTests PlanTests.test_every_section`.
+    """
+    loader, here = unittest.defaultTestLoader, sys.modules[__name__]
+    suite = loader.loadTestsFromNames(sys.argv[1:], here) if sys.argv[1:] else loader.loadTestsFromModule(here)
+
+    def one(case):
+        result = unittest.TestResult()
+        case.run(result)
+        return result
+    with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        results = list(pool.map(one, list(cases(suite))))
+    bad = [pair for r in results for pair in r.failures + r.errors]
+    for case, trace in bad:
+        print(f"FAIL {case.id()}\n{trace}")
+    skipped = sum(len(r.skipped) for r in results)
+    print(f"{len(results)} tests, {len(bad)} failed, {skipped} skipped")
+    return 1 if bad or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

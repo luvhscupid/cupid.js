@@ -1,17 +1,5 @@
-# Cupid.js run data in a project (spec section 8, decision D2)
 .cupid/
-
-# Codanna code index (spec section 9.4)
-.codanna/
-
-# OS and editor clutter
-.DS_Store
-Thumbs.db
-
-# Python caches
 __pycache__/
 *.pyc
-
-# Coverage data from tools/coverage.ini
-.coverage
-.coverage.*
+.DS_Store
+Thumbs.db

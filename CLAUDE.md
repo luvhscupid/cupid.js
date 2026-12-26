@@ -1,11 +1,18 @@
 # Working on Cupid.js
 
-This file is for working ON Cupid.js. The plugin never loads it (a CLAUDE.md at a plugin root isn't loaded); role instructions live in `src/skills/` and `src/agents/`.
+For work on this repository. The plugin never loads this file.
 
-- The design is `docs/SPEC.md` (v0.4). `docs/design-evolution.md` is the ledger of every design cycle: read it before changing the design, and add to it when you do. Change behaviour only to match it, or update the spec in the same change.
-- The plugin is `src/` (plugin name `js`, so commands are `/js:think` and so on), and the root `.claude-plugin/marketplace.json` installs it from there: what you change in `src/` is what people get. To try it without installing, run `claude --plugin-dir ./src`.
-- `src/bin/cupid` is on the Bash PATH once installed; its code is `src/lib/`, standard library only: `cupid_cli.py` is the entry point (paths, run state, `cupid state`, the seal, tidy, local, approvals, the HOOKS table), `cupid_verdict.py` holds `cupid lock`, the ficent code checks and `cupid verdict`, `cupid_hooks.py` the hook handlers, `cupid_doctor.py` and `cupid_cache.py` doctor and the cache. `cupid_codanna.py` is the Codanna MCP connector (`.mcp.json` starts it through `server/codanna-mcp`, or its `.cmd` twin on Windows). `cupid_cli` re-exports every name of the split-out modules, so `cupid_cli.<name>` keeps working.
-- Keep it small: six hooks (`src/hooks/hooks.json`; the sixth, `user-prompt`, was the user's call on Dec 22, 2026) and five helpers (`cupid lock`, `cupid verdict`, `cupid state`, `cupid tidy`, `cupid local`). A new rule goes into one of these, not a new mechanism. The one Claude Code mod, `src/hooks/doctor-pane.js` (0.5.0, the user's call on Dec 22, 2026: "make it like claude code"), only draws /js:doctor: it holds no rule, approves nothing and never submits a prompt. `tools/doctor_pane_test.mjs` tests it with a stand-in for Claude Code.
-- Before you push: `tools/validate.sh` (self-tests, `claude plugin validate`).
-- The explainer page (cupidjs.pages.dev) isn't in this repo, by the user's choice on Dec 22, 2026. Its source is kept outside it and deployed to Cloudflare Pages directly; automatic deploys from this repo are off. Don't add it back.
-- `bin/` at the root is a recycle bin, never on PATH.
+- `src/` is the plugin (name `js`). `src/skills/` holds the modes and abilities, `src/agents/` the roles, `src/lib/cupid.py` the helper, `src/hooks/hooks.json` the guard.
+- Merging to `main` ships: the marketplace serves `src/` from there, and an install updates when `version` in `src/.claude-plugin/plugin.json` changes. Add the release to `src/CHANGELOG.md`.
+- Try it without installing: `claude --plugin-dir ./src`.
+- Before a push: `tools/check.sh`.
+
+## Keep it small
+The version before 1.0 grew to thousands of lines of rules and got in its own way. So:
+- The helper holds only what must be true whatever a model says: the user's yes, checks locked before work, results the program recorded itself, no pass without them, no merge without a pass. Anything else is a sentence in a skill, or nothing.
+- One file, standard library only. If a change needs a new state, a new file format or a second hook event, look for what to remove first.
+- Fix a problem a run really had. Don't guard against ones nobody has seen.
+- An instruction is written once, in the role that follows it.
+
+## Tidy
+The main folder holds `src/`, `bin/`, `tools/`, `README.md`, `CLAUDE.md`, `AGENTS.md` and `LICENSE`. `bin/` is the recycle bin. Run logs stay in `.cupid/`, which git ignores.

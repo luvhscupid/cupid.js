@@ -1,3 +1,3 @@
-# bin/ (recycle bin)
+# bin (recycle bin)
 
-Junk and failed files to review before deleting. This is the repo root's `bin/`, not the plugin's: it is never installed and never on PATH. The plugin's own commands live in `src/bin/`.
+Files waiting to be looked at before they're deleted. Nothing here is installed or run. The plugin's own command is in `src/bin/`.

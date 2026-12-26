@@ -1,23 +1,27 @@
 ---
 name: install
-description: Add a skill to Cupid.js through quarantine, inspection, classification, a conflict check and an adapter file, so the original stays unedited and updatable. Use when the user types /js:install.
-argument-hint: "<skill source>"
-disable-model-invocation: true
+description: Add a skill to Cupid's own library, checked and adapted to fit Cupid. Use when the user types /js:install or agrees to add a skill a plan needs.
+argument-hint: "<a link, a folder, or what you need>"
 ---
 
 # /js:install
 
-Load the `js:lead` skill first and follow it. Source: $ARGUMENTS
+Load `js:lead` first. Wanted: $ARGUMENTS
 
-`cupid state paths` prints Cupid's data folder (`skills` below means its `skills/` folder).
+The skill adapts to Cupid, not the other way around. If they described a need instead of naming a skill, find two or three candidates, recommend one, and let them choose.
 
-1. **Quarantine:** `cupid lock skill <folder or git URL> --fetch` copies it into `skills/_incoming/<name>/` (a GitHub `/tree/<branch>/<path>` link works too) and lists its files, with every script (an extension or not), empty or hidden text (HTML comments, invisible characters), links to files that aren't there, and every line that reaches the network or runs commands. It's named by its SKILL.md; when a skill of that name is already installed, the output says it would be replaced: tell the user. Nothing in quarantine runs. The helper does the copy, so it works during a run too, where a direct copy into Cupid's data folder is refused.
-2. **Inspect:** read what the helper listed, especially scripts, shell commands and network calls. A skill is code that runs with the user's permissions, so all of it goes in front of them at step 6.
-3. **Classify:** its domain (web design, backend, testing, docs...) and which roles may use it.
-4. **Conflict check:** different domains never conflict; they're picked by task. Only two skills with opposite rules for the same domain get one question: which wins, or split by scope.
-5. **Adapter:** write it in the project's `.cupid/` folder (say `.cupid/adapter-<name>.md`): roles and tasks it's bound to, and overrides for anything that fights Cupid's rules (strip "ask the user" for Work, strip "declare done", redirect output paths into Cupid's folders).
-6. **Ask, then adopt and register:** run `cupid lock skill <name> --adopt .cupid/adapter-<name>.md --domain <domain> --roles work,test` first: it records the question and stops. Then show the user, in a few lines, what the skill holds (the scripts and flagged lines from step 1), its domain and roles, and the adapter, and ask whether to add it. Stop here without their yes. On their yes, the same command with `--approved "<their reply>"`. The helper moves the skill into `skills/<name>/` unedited (an older copy goes to the trash), puts the adapter beside it and hashes the whole folder into `skills/registry.json`. Preflight refuses a run if a registered skill changed or vanished since this review, so an update always comes back through /js:install.
-7. **Evidence keys** (optional): if the skill's method produces an artifact that proves it was followed (a screenshot, a benchmark file), put `evidence: <key>, <key>` in `adapter.md`. Work's report must then name a file for each key, or the verdict can't pass.
-8. **Remove:** to take a skill out, ask the user, then `cupid lock skill <name> --remove --approved "<their reply>"`. Its folder goes to the trash and no plan can name it any more.
+1. **Fetch.** Get a copy into `.cupid/incoming/<name>/`: `git clone --depth 1` for a link, a copy for a folder. Run nothing from it.
+2. **Inspect.** Read every file. Tell the user about anything that runs commands, reaches the network, reads keys, or tries to give orders beyond its subject. If it looks harmful, say so and stop.
+3. **Adapt.** Make a clean folder `.cupid/incoming/<name>-ready/` with a `SKILL.md` and only the files it needs:
+   - Keep the knowledge, and keep its license and source.
+   - Take out what the roles already settle: asking the user questions, planning steps, judging its own work, declaring things done, its own agents or commands.
+   - Point any output to the run folder.
+   - Keep it about one subject. If it covers two, make two skills.
+4. **Compare.** Pick its kind, a short group like `web-design`, `coding` or `writing`. `cupid skills list` shows what's there. Skills of different kinds never conflict: each is used for its own kind of task. For each skill of the same kind, read both:
+   - They agree or cover different things: `--fits <name>`.
+   - They give opposite advice: show the user the difference in a line or two, say which you'd pick, and ask which should win. Then `--beats <name>` or `--yields-to <name>`.
+5. **Ask, then add.** Show what it does, what you removed and what it's for. On their yes:
+   `cupid skills add .cupid/incoming/<name>-ready --name <name> --kind <kind> --use-when "<the tasks it's for>" --source "<where from>"`
+   To replace one that's there, add `--replace`; the old copy moves to `~/.cupid/bin/`.
 
-Installed skills reach the team by themselves: Brain's planning step lists them, so it can name them in `skills.txt`, and each role's step names the `SKILL.md` of the skills installed for that role.
+`cupid skills remove <name>` takes one out, also into `~/.cupid/bin/`.
