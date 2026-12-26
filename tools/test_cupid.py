@@ -783,6 +783,16 @@ class SqueezeTests(Case):
     def test_short_output_is_left_alone(self):
         self.assertEqual(self.view("print('hi')"), (0, "hi\nexit 0\n"))
 
+    def test_every_item_of_a_numbered_list_is_named(self):
+        sys.path.insert(0, str(SRC / "lib"))
+        from squeeze import squeeze
+        words = [f"{chr(103 + a)}{chr(103 + b)}" for a in range(19) for b in range(19)]
+        text = "\n".join(f"{n}. result_{n} at a.py:{n}\n" + "\n".join(f"   -> calls {w} {'x' * 60}" for w in words[n * 20:n * 20 + 20])
+                         for n in range(1, 6))
+        view = squeeze(text, "out.txt")
+        for n in range(1, 6):
+            self.assertIn(f"result_{n} at", view)
+
     def test_a_view_is_never_longer_than_the_output(self):
         sys.path.insert(0, str(SRC / "lib"))
         from squeeze import squeeze
